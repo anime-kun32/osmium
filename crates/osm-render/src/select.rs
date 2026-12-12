@@ -3037,6 +3037,11 @@ impl SongSelect {
     /// saves `collections`.
     pub fn delete_collection(&mut self, now: f64, name: &str) {
         self.collections.retain(|c| c.0 != name);
+        self.reload(now);
+    }
+
+    /// The carousel rebuilt as on a grouping change, no group open (stable's `LoadTree` on the current grouping).
+    pub fn reload(&mut self, now: f64) {
         self.rebuild(now);
         self.set_open(None, false);
         (self.panels, self.slide) = (HashMap::new(), true);

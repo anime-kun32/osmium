@@ -398,8 +398,8 @@ pub struct Options {
     /// "Options", "Change the way osu! behaves", "Type to search!"
     title: [String; 3],
     open: bool, first: bool,
-    /// scroll to the Skin subsection on the next update
-    jump_skin: bool,
+    /// scroll to a subsection on the next update: the Skin one (true) or the song select star filter (false)
+    jump: Option<bool>,
     /// stable's login-only mode (the panel opened for signing in after the intro): only the General > Sign In section, no section tabs,
     /// no search; cleared by opening the panel normally (Options button, Ctrl+O)
     login_only: bool,
@@ -798,7 +798,7 @@ impl Options {
         let tex = Self::tex_of(skin);
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
+        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump: None, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: DragPan::default(), back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
@@ -976,7 +976,9 @@ impl Options {
     /// A skin was imported: the skin list is read again.
     pub fn refresh_skins(&mut self) { let l = self.lang.clone(); self.apply_language(&l) }
     /// After an `.osk` import: open the panel and scroll to the Skin subsection.
-    pub fn show_skin_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump_skin = true }
+    pub fn show_skin_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump = Some(true) }
+    /// Opened at Gameplay > Song Select (the star rating filter): the song select's filter warning, clicked.
+    pub fn show_song_select_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump = Some(false) }
 
     /// Open the add-on settings overlay on the group `sub`: it takes the input and scrolls on its own until closed.
     fn open_view(&mut self, sub: usize, now: f64) {
@@ -1425,8 +1427,8 @@ impl Options {
             else if matches!(it.kind, Kind::Slider { key: "LetterboxPositionX" | "LetterboxPositionY", .. }) { it.hidden = !lb }
         }
         self.layout(h);
-        // the Skin subsection is the item before the skin preview; same target as a sidebar jump
-        if std::mem::take(&mut self.jump_skin) { if let Some(k) = self.items.iter().position(|it| matches!(it.kind, Kind::SkinPreview)) {
+        // the Skin subsection is the item before the skin preview, Song Select's the one before the minimum stars; same target as a sidebar jump
+        if let Some(skin) = self.jump.take() { if let Some(k) = self.items.iter().position(|it| if skin { matches!(it.kind, Kind::SkinPreview) } else { matches!(it.kind, Kind::Slider { key: "DisplayStarsMinimum", .. }) }) {
             if self.items[k - 1].h < 0.0 { self.search.clear(); self.layout(h) }
             self.scroll.go((self.items[k - 1].y - 70.0 - 48.0).clamp(0.0, self.scroll.max), -0.99);
         } }

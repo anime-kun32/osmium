@@ -53,6 +53,12 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     // 2500 ms, the menu at 5000 ms; a supporter goes to osu!direct instead. (Stable also counts a library of only audio-only entries,
     // editor stubs the port never makes, as empty.)
     sel.no_maps = empty;
+    // a star rating filter set: once per session (play song select), Beige for 10 s, clicking opens the options at it
+    static FILTER_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !ctx.edit_select.get() && !sel.no_maps && sel.stars_range != (0.0, 10.0) && !FILTER_WARNED.swap(true, Relaxed) {
+        let t = ctx.opts.borrow().l("SongSelection_DifficultyFilteredWarning");
+        ctx.notes.borrow_mut().show(&t, [245, 245, 220], 10000.0, Some("options-song-select".into()), ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+    }
     let to_direct = empty && osm_render::bancho::supporter();
     let mut no_maps = (empty && !to_direct).then(|| {
         let now = t0.elapsed().as_secs_f64() * 1000.0;
@@ -129,6 +135,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { sel.loc = ctx.opts.borrow().strings().clone() }
         sel.parallax = ctx.opts.borrow().cfg.bool("MenuParallax", true);
         sel.unicode = show_unicode(&ctx.opts.borrow().cfg);
+        // changing the star range or thumbnails (options open over song select) rebuilds the list
+        let (thumbs, stars) = { let c = &ctx.opts.borrow().cfg; (c.bool("SongSelectThumbnails", true), (c.num("DisplayStarsMinimum", 0.0), c.num("DisplayStarsMaximum", 10.0))) };
+        if (thumbs, stars) != (sel.thumbs, sel.stars_range) { (sel.thumbs, sel.stars_range) = (thumbs, stars); sel.reload(now) }
         // key presses go to the search box (stable keeps it focused)
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         if !ctx.opts_took.get() && leaving.is_none() { for s in sel.search_input(now, win.edits()) { play(&[s]) } }
@@ -454,18 +463,20 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
 /// cfg ShowUnicode; on by default when the language is Chinese, Japanese or Korean.
 pub(crate) fn show_unicode(cfg: &options::Cfg) -> bool { cfg.bool("ShowUnicode", matches!(cfg.str("Language"), Some("zh" | "ja" | "ko"))) }
 
-/// Beatmap options (stable drops the last three in the editor's song select, which the port doesn't have).
+/// Beatmap options (the editor's song select has no Remove from Unplayed / Clear local scores / Edit).
 pub(crate) fn beatmap_options(ctx: &Ctx, d: &osm_render::select::Diff) -> osm_render::dialog::Dialog {
     use osm_render::dialog::*;
     let o = ctx.opts.borrow();
     let lilac = [208, 125, 216];
-    Dialog::new(o.l("SongSelection_ThisBeatmap").replace("{0}", &display_name(d)))
+    let dlg = Dialog::new(o.l("SongSelection_ThisBeatmap").replace("{0}", &display_name(d)))
         .opt(o.l("SongSelection_Collection"), YELLOW_GREEN, Some("collections"))
-        .opt(o.l("SongSelection_Delete"), ORANGE_RED, Some("delete"))
-        .opt(o.l("SongSelection_RemoveFromUnplayed"), lilac, Some("unplayed"))
-        .opt(o.l("SongSelection_ClearLocalScores"), lilac, Some("clear-scores"))
-        .opt(o.l("SongSelection_Edit"), ORANGE_RED, Some("edit"))
-        .opt(o.l("General_Cancel"), GRAY, None)
+        .opt(o.l("SongSelection_Delete"), ORANGE_RED, Some("delete"));
+    let dlg = if ctx.edit_select.get() { dlg } else {
+        dlg.opt(o.l("SongSelection_RemoveFromUnplayed"), lilac, Some("unplayed"))
+            .opt(o.l("SongSelection_ClearLocalScores"), lilac, Some("clear-scores"))
+            .opt(o.l("SongSelection_Edit"), ORANGE_RED, Some("edit"))
+    };
+    dlg.opt(o.l("General_Cancel"), GRAY, None)
 }
 
 /// The delete prompt (beatmap options' Delete..., Shift+Delete): a folder with several maps (not osz2) offers all difficulties, only
