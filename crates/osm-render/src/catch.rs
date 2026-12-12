@@ -98,8 +98,8 @@ struct ComboFx {
     display: i32, text: String, text2: String,
     /// main: alpha (from, to, t0, t1), scale (from, to, t0, t1, easing) tweens and their kept values
     alpha: Vec<(f32, f32, f64, f64)>, scale: Vec<(f32, f32, f64, f64, i32)>, alpha_v: f32, scale_v: f32,
-    /// the additive copy: scale and fade over one span, and its flash colour (colour, from)
-    a2: Option<(f64, f64)>, flash: Option<(Rgb, f64)>,
+    /// the additive copy: scale and fade over one span, and its flash colour (colour, from, to; from a frame back, as stable's flashes)
+    a2: Option<(f64, f64)>, flash: Option<(Rgb, f64, f64)>,
     last_sixty: Option<f64>,
 }
 
@@ -109,9 +109,14 @@ struct Fx {
     plate: Vec<usize>, offsets: Vec<Option<(f32, f32)>>, loose: Vec<Loose>,
     /// missed objects: from when they turn (song time)
     missed: Vec<Option<i32>>, caught: Vec<bool>,
+    /// caught objects' sprite and hyperdash-glow scales: their scale transforms drop at the catch and the size they had then halves
+    /// (a banana's 0.6, the glow wherever its 1.2 -> 1.3 pulse was)
+    held: Vec<(f32, f32)>,
     explosions: Vec<Explosion>, ghosts: Vec<Ghost>, last_trail: Option<f64>, last_trail_x: f32,
     /// the catcher's tint fade (from, to, game time), the background's brightness fade likewise
     tint: (Rgb, Rgb, f64), bg: (f32, f32, f64), hyper: bool,
+    /// the catcher's animation: its frame set and when it started (game time; None: restarts at the next frame)
+    anim: (u8, Option<f64>),
     combo: ComboFx,
     /// failing: per object that came into the manager's range during the fail animation, the tick before its first one and the y its
     /// fall stopped at; the last (fail ticks, song time) seen
@@ -140,7 +145,8 @@ impl CatchScene {
             rot.push(rng.next_single(-0.2, 0.2));
             if o.kind == CatchKind::Banana {
                 spin.push((rng.next_single(-1.0, 1.0), rng.next_single(-1.0, 1.0)));
-                tints.push(match rng.next_range(0, 3) { 1 => (255, 192, 0), 2 => (214, 221, 28), _ => (255, 240, 0) });
+                // the loader gives objects their colours only when the play has combo colours: else a banana stays white (no draw)
+                tints.push(if colours.is_empty() { (255, 255, 255) } else { match rng.next_range(0, 3) { 1 => (255, 192, 0), 2 => (214, 221, 28), _ => (255, 240, 0) } });
             } else {
                 spin.push((0.0, 0.0));
                 tints.push(if colours.is_empty() { (255, 255, 255) } else { colours[o.colour % colours.len()] });
@@ -148,7 +154,7 @@ impl CatchScene {
         }
         let n = objs.len();
         Self { sprites, objs: Arc::new(objs.to_vec()), tints, rot, spin, cs_scale, hidden: mods & 8 != 0, cinema: mods & crate::modselect::CINEMA != 0, mods, width, colours: colours.to_vec(),
-            fx: Mutex::new(Fx { offsets: vec![None; n], missed: vec![None; n], caught: vec![false; n], tint: ((255, 255, 255), (255, 255, 255), 0.0), bg: (1.0, 1.0, 0.0),
+            fx: Mutex::new(Fx { offsets: vec![None; n], missed: vec![None; n], caught: vec![false; n], held: vec![(0.5, 0.5); n], tint: ((255, 255, 255), (255, 255, 255), 0.0), bg: (1.0, 1.0, 0.0),
                 combo: ComboFx { scale_v: 1.0, ..Default::default() }, ..Default::default() }) }
     }
 
@@ -162,12 +168,21 @@ impl CatchScene {
     /// Screen px per 1x texel of a playfield sprite (stable's sprite ratio: the circle size's display size over 128).
     fn unit(&self, ratio: f32) -> f32 { ((512.0 * ratio / 8.0) as f64 * (1.0 - 0.699999988079071 * self.cs_scale)) as f32 / 128.0 }
 
-    /// The catcher's frames for `failed` / kiai.
-    fn catcher_set(&self, failed: bool, kiai: bool) -> (u8, &[Sp]) {
-        let s = &self.sprites;
-        if failed && !s.fail.is_empty() { (1, &s.fail) } else if kiai && !s.kiai.is_empty() { (2, &s.kiai) } else { (0, &s.idle) }
-    }
     fn set(&self, k: u8) -> &[Sp] { match k { 1 => &self.sprites.fail, 2 => &self.sprites.kiai, _ => &self.sprites.idle } }
+
+    /// The catcher's frame set `k` as drawn (a missing set shows the idle one) and its frame at game time `now`.
+    fn catcher_frame(&self, fx: &Fx, now: f64) -> (u8, usize) {
+        let (set, frames) = if self.set(fx.anim.0).is_empty() { (0, self.set(0)) } else { (fx.anim.0, self.set(fx.anim.0)) };
+        let start = fx.anim.1.unwrap_or(now);
+        (set, if frames.is_empty() { 0 } else { ((now - start) / self.sprites.frame_ms).max(0.0) as usize % frames.len() })
+    }
+
+    /// Swap the catcher's frame set: a different set (not just the same frames, as with the old one-animation catcher) restarts the animation.
+    fn swap_set(&self, fx: &mut Fx, k: u8) {
+        let ptr = |k: u8| { let s = if self.set(k).is_empty() { self.set(0) } else { self.set(k) }; s.first().map(|f| Arc::as_ptr(&f.img)) };
+        if ptr(fx.anim.0) != ptr(k) { fx.anim.1 = None }
+        fx.anim.0 = k;
+    }
 
     /// The game-clock effects up to `now` (game ms) at song time `t`: new catches (plate, explosions), glows, dash afterimages, physics,
     /// the catcher's tint and the combo counter.
@@ -178,21 +193,29 @@ impl CatchScene {
         let half = play.catcher_width / 2.0;
         let margin = play.catcher_width * 0.1;
         let cx = play.catcher.x;
-        let (set, frames) = self.catcher_set(play.catcher.failed, kiai);
-        let frame = if frames.is_empty() { 0 } else { ((now / self.sprites.frame_ms).max(0.0) as usize) % frames.len() };
-        // catches, in order
+        // (the sprite's texture is the one its last update picked: these effects take the frame before this update's set changes)
+        let (set, frame) = self.catcher_frame(&fx, now);
+        let frames = self.set(set);
+        // catches, in order; each one sets the catcher's frames (a catch: kiai for a banana or in kiai, else idle; a miss: fail, not for a
+        // banana), and the frame's end puts any but the fail set back to kiai / idle
+        let stand = if kiai { 2 } else { 0 };
         let new: Vec<Catch> = play.catches[fx.seen.min(play.catches.len())..].to_vec();
         fx.seen = play.catches.len();
         for c in new {
             let o = &self.objs[c.obj];
             if !c.caught {
+                if o.kind != CatchKind::Banana { self.swap_set(&mut fx, 1) }
                 fx.missed[c.obj] = Some(c.t);
                 if c.throw { self.throw(&mut fx, play, c, now, t) }
                 continue;
             }
             fx.caught[c.obj] = true;
+            let base = match o.kind { CatchKind::Droplet => 0.8, CatchKind::TinyDroplet => 0.4, CatchKind::Banana => 0.6, CatchKind::Fruit => 1.0 };
+            let glow = match o.kind { CatchKind::Droplet => 0.8, CatchKind::TinyDroplet => 0.4, _ => 1.0 } * (1.2 + 0.1 * loop_at(c.t as f64, (o.start - play.preempt) as f64, 500.0));
+            fx.held[c.obj] = (base * 0.5, glow * 0.5);
+            self.swap_set(&mut fx, if o.kind == CatchKind::Banana { 2 } else { stand });
             let colour = self.tints[c.obj];
-            if c.obj < self.objs.len() { fx.combo.flash = Some((colour, now)) }
+            if c.obj < self.objs.len() { fx.combo.flash = Some((colour, now - elapsed, now + 300.0)) }
             let mut off = (o.x - c.catcher_x, -5.0f32);
             {
                 let mut rng = osm_beatmap::random::shared();
@@ -203,7 +226,7 @@ impl CatchScene {
             }
             fx.offsets[c.obj] = Some(off);
             let ex = off.0.clamp(-half + margin * 3.0, half - margin * 3.0);
-            let base = match o.kind { CatchKind::Droplet => 0.8, CatchKind::TinyDroplet => 0.4, _ => 1.0 } * 0.5;
+            let base = fx.held[c.obj].0;
             match o.kind {
                 CatchKind::Droplet | CatchKind::TinyDroplet => {
                     if o.kind == CatchKind::Droplet { self.explode(&mut fx, o, colour, ex, now, combo) }
@@ -220,15 +243,18 @@ impl CatchScene {
             let dh = frames.get(frame).map_or(0.0, |f| size(f).1.trunc());
             fx.ghosts.push(Ghost { at: now, pos: (x, osm_beatmap::catch::PLATE_Y + dh * 0.18), frame, set, flip, colour: self.sprites.hyper_after, fade: 1200.0, glow: true });
         }
-        // the catcher's tint follows its hyperdash state (100 ms fades)
+        if fx.anim.0 != 1 && !failed { self.swap_set(&mut fx, stand) }
+        // the catcher's tint follows its hyperdash state (100 ms fades, starting a frame back as stable's colour fades do)
         if fx.hyper != play.catcher.hyper && !self.cinema {
             fx.hyper = play.catcher.hyper;
             let cur = self.tint_at(&fx, now);
-            fx.tint = (cur, if fx.hyper { self.sprites.hyper } else { (255, 255, 255) }, now);
+            fx.tint = (cur, if fx.hyper { self.sprites.hyper } else { (255, 255, 255) }, now - elapsed);
             // the background darkens to (100, 100, 100) with it
             let b = Self::fade(fx.bg, now);
-            fx.bg = (b, if fx.hyper { 100.0 / 255.0 } else { 1.0 }, now);
+            fx.bg = (b, if fx.hyper { 100.0 / 255.0 } else { 1.0 }, now - elapsed);
         }
+        // a restarted animation counts from its sprite's first transform (a running colour fade), else from now
+        if fx.anim.1.is_none() { fx.anim.1 = Some(if now < fx.tint.2 + 100.0 { fx.tint.2 } else { now }) }
         // dash afterimages, one per 16 ms of game time
         if play.catcher.dashing && !failed && fx.last_trail.is_none_or(|l| now - l > 16.0) {
             let fade = if cx != fx.last_trail_x { 250.0 } else { 100.0 };
@@ -296,7 +322,7 @@ impl CatchScene {
             let off = fx.offsets[p].unwrap_or((0.0, 0.0));
             let pos = (play.catcher.x + off.0, osm_beatmap::catch::PLATE_Y + off.1);
             let (vel, len) = if banana { ((off.0 * 4.0, -400.0), 2000) } else if c.caught { ((off.0 * 4.0, -120.0), 2000) } else { ((0.0, 0.0), 1000) };
-            let scale = 0.5;
+            let scale = fx.held[p].0;
             fx.loose.push(Loose { obj: p, pos, vel, fade: (t, t + len, 1.0), scale });
         }
         if banana { fx.explosions.push(Explosion { kind: Burst::Throw, at: now, dx: 0.0, colour: (255, 255, 255), length: 0.0 }) }
@@ -473,19 +499,19 @@ impl crate::Scene {
             let o = &c.objs[l.obj];
             let a = hd_alpha(o) * tween(1.0, 0.0, tf, l.fade.0 as f64, l.fade.1 as f64, 0);
             let from = cv.cmds.len();
-            draw_obj(cv, l.obj, l.pos, l.scale, a, rotation(l.obj, o), Some(0.5 * base_scale(o)));
+            draw_obj(cv, l.obj, l.pos, l.scale, a, rotation(l.obj, o), Some(fx.held[l.obj].1));
             if let Some(&(k, _)) = fx.joined.get(&l.obj) { fall.push((from..cv.cmds.len(), Some(l.obj as u32), k)) }
         }
         for &p in &fx.plate {
             let o = &c.objs[p];
             let off = fx.offsets[p].unwrap_or((0.0, 0.0));
             let from = cv.cmds.len();
-            draw_obj(cv, p, (play.catcher.x + off.0, osm_beatmap::catch::PLATE_Y + off.1), 0.5 * base_scale(o), hd_alpha(o), rotation(p, o), Some(0.5 * base_scale(o)));
+            draw_obj(cv, p, (play.catcher.x + off.0, osm_beatmap::catch::PLATE_Y + off.1), fx.held[p].0, hd_alpha(o), rotation(p, o), Some(fx.held[p].1));
             if let Some(&(k, _)) = fx.joined.get(&p) { fall.push((from..cv.cmds.len(), Some(p as u32), k)) }
         }
         // the catcher: origin at its texture's centre, 16 px down; scale 0.7
-        let (_, frames) = c.catcher_set(play.catcher.failed, kiai);
-        let frame = if frames.is_empty() { 0 } else { ((now / c.sprites.frame_ms).max(0.0) as usize) % frames.len() };
+        let (set, frame) = c.catcher_frame(&fx, now);
+        let frames = c.set(set);
         if let Some(s) = frames.get(frame) {
             let (w, _) = size(s);
             put(cv, s, at(play.catcher.x, osm_beatmap::catch::PLATE_Y), ((w as i32 / 2) as f32, 16.0), (unit * 0.7, unit * 0.7), 0.0, play.catcher.flip, c.tint_at(&fx, now), 1.0, false);
@@ -543,8 +569,8 @@ impl crate::Scene {
         };
         text(cv, &cb.text, c.combo_scale(cb, now), (255, 255, 255), c.combo_alpha(cb, now), false);
         if let Some((t0, t1)) = cb.a2 {
-            let tint = cb.flash.filter(|f| now - f.1 < 300.0).map_or((255, 255, 255), |(col, f0)| {
-                let k = ((now - f0) / 300.0) as f32;
+            let tint = cb.flash.filter(|f| now < f.2).map_or((255, 255, 255), |(col, f0, f1)| {
+                let k = ((now - f0) / (f1 - f0)).clamp(0.0, 1.0) as f32;
                 let l = |a: u8| (a as f32 + (255.0 - a as f32) * k) as u8;
                 (l(col.0), l(col.1), l(col.2))
             });
@@ -586,6 +612,30 @@ mod tests {
         c.fail_ticks(&mut fx, 1000, 2600, 96.0, 1200);
         let &(k, y) = fx.joined.get(&3).unwrap();
         assert!((45.0..=50.0).contains(&k) && y == osm_beatmap::catch::PLATE_Y, "{k} {y}");
+    }
+
+    #[test]
+    fn catcher_animation_restarts_on_a_new_set() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false };
+        let mut sprites = CatchSprites::load(&skin, &Default::default());
+        let f = sprites.idle[0].clone();
+        (sprites.idle, sprites.fail, sprites.frame_ms) = (vec![f.clone(), f.clone()], vec![sprites.fail[0].clone(), f], 100.0);
+        let c = CatchScene::new(&[], sprites, &[], 0.0, 0, 100.0);
+        let mut fx = Fx { anim: (0, Some(0.0)), tint: ((255, 255, 255), (255, 255, 255), -1000.0), ..Default::default() };
+        assert_eq!(c.catcher_frame(&fx, 1150.0), (0, 1));
+        c.swap_set(&mut fx, 0);
+        assert_eq!(fx.anim.1, Some(0.0), "same set: runs on");
+        c.swap_set(&mut fx, 1);
+        assert_eq!(fx.anim, (1, None), "new frames: restarts");
+        fx.anim.1 = Some(1150.0);
+        assert_eq!(c.catcher_frame(&fx, 1150.0), (1, 0));
+        // no banana colour without combo colours
+        let bm = osm_beatmap::parse("osu file format v14\n[General]\nMode: 2\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,12,0,1500\n");
+        let objs = osm_beatmap::catch::objects(&bm, 0, 100.0, 0).unwrap();
+        assert_eq!(objs[0].kind, CatchKind::Banana);
+        assert_eq!(CatchScene::new(&objs, CatchSprites::load(&skin, &Default::default()), &[], 0.0, 0, 100.0).tints[0], (255, 255, 255));
     }
 
     #[test]
