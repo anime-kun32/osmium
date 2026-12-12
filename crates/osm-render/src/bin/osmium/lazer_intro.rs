@@ -20,8 +20,26 @@ pub(crate) fn load(ctx: &Ctx, voice: bool) -> Option<(osm_render::intro_triangle
     Some((osm_render::intro_triangles::Triangles::load(&d, seed, voice)?, d.join("triangles")))
 }
 
+/// This run's intro is Triangles (set by the menu once it plays): its voices replace stable's.
+pub(crate) static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// lazer's "welcome" / "seeya" voice (`Samples/Intro`), while this run's intro is Triangles.
+pub(crate) fn voice(inst: &Path, name: &str) -> Option<Arc<osm_audio::Sample>> {
+    if !ACTIVE.load(Relaxed) { return None }
+    osm_audio::decode_compressed(&std::fs::read(dir(inst).join("Samples/Intro").join(format!("{name}.mp3"))).ok()?).map(Arc::new)
+}
+
+/// When the game-wide flash started (ms on the game's clock, f64 bits; NaN: none).
+static FLASH_AT: AtomicU64 = AtomicU64::new(f64::NAN.to_bits());
+pub(crate) fn set_flash(at: f64) { FLASH_AT.store(at.to_bits(), Relaxed) }
+/// The flash's alpha at `now`: drawn over every overlay, under the cursor.
+pub(crate) fn flash(now: f64) -> f32 {
+    let t = now - f64::from_bits(FLASH_AT.load(Relaxed));
+    if t >= 0.0 { osm_render::intro_triangles::flash_alpha(t) } else { 0.0 }
+}
+
 /// All of `FILES` together, in bytes (the pinned commit's).
-const TOTAL: u64 = 4_066_011;
+const TOTAL: u64 = 4_360_388;
 /// Bytes in so far while the download runs, + 1 (0: not downloading).
 static GOT: AtomicU64 = AtomicU64::new(0);
 

@@ -507,7 +507,7 @@ fn fail_fx(cmds: &mut [Cmd], n_all: f32, fall: &[(std::ops::Range<usize>, Option
                 }
                 Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| p.1 = drop(p.1)),
                 // the fall is the playfield's; a video is never in these ranges
-                Cmd::Video { .. } | Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) | Cmd::Blur(_) => {}
+                Cmd::Video { .. } | Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Reveal { .. } => {}
             }
         }
     }

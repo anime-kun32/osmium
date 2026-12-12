@@ -54,6 +54,8 @@ pub struct Gpu {
     dim: Option<(Prog, Option<glow::UniformLocation>)>, game_float: bool,
     /// the hit object highlight boost (`Cmd::Boost`), its `u_Boost` uniform (None: no boost, objects drawn plainly)
     boost: Option<(Prog, Option<glow::UniformLocation>)>,
+    /// `Cmd::Reveal`'s program and its `u_Progress` uniform (None: it didn't build here, nothing is drawn)
+    reveal: Option<(Prog, Option<glow::UniformLocation>)>,
     /// offline renders' RGB -> YUV 4:2:0 pass (`read_yuv420`): its program and uniforms (frame size, plane), the Y / Cb / Cr targets
     /// and the frame size they were made for (None until first used; Err: the program didn't build here)
     to_yuv: Option<Result<ToYuv, ()>>,
@@ -94,7 +96,18 @@ void main(void) {
     vec4 c = v_Colour * texture2D(m_Sampler, v_TexCoord);
     gl_FragColor = vec4(c.rgb * pow(u_Boost, 1.0 / 2.2), c.a);
 }
-";/// The finished frame to an SDR window dimmed (`set_frame_dim`; colours are gamma 2.2, so the light factor d is d^(1/2.2) on them) and
+";/// `Cmd::Reveal` (osu!(lazer)'s logo animation shader): the texture's red channel is when a texel appears, its green channel the alpha.
+const REVEAL_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
+varying vec4 v_Colour;
+varying vec2 v_TexCoord;
+uniform sampler2D m_Sampler;
+uniform float u_Progress;
+void main(void) {
+    vec4 t = texture2D(m_Sampler, v_TexCoord);
+    gl_FragColor = t.r < u_Progress ? vec4(v_Colour.rgb, v_Colour.a * t.g) : vec4(0.0);
+}
+";
+/// The finished frame to an SDR window dimmed (`set_frame_dim`; colours are gamma 2.2, so the light factor d is d^(1/2.2) on them) and
 /// clamped; values past 1.0 (boosted hit objects) come out up to full.
 const DIM_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
 varying vec4 v_Colour;
@@ -399,6 +412,11 @@ pub fn prepare(book: &mut Book, cv: &Canvas) -> Prepared {
                 for p in pts { verts.extend_from_slice(&[p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]) }
                 batch(&mut ops, &verts, TexRef::White, *additive, pts.len());
             }
+            // (its image is tracked like a sprite's, so its texture goes with it)
+            Cmd::Reveal { img, .. } => {
+                book.entries.entry(Arc::as_ptr(img) as usize).or_insert_with(|| Entry { img: img.clone(), first: frame, atlas: None });
+                ops.push(PrepOp::Cmd(i));
+            }
             _ => ops.push(PrepOp::Cmd(i)),
         }
     }
@@ -439,6 +457,7 @@ impl Gpu {
             let hdr_dim = hdr.as_ref().and_then(|p| gl.get_uniform_location(p.id, "u_Dim"));
             let dim = program(&gl, &src("Texture2D_vs")?, DIM_FS).map_err(|e| eprintln!("osmium: dim shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_DimG"); (p, u) });
             let boost = program(&gl, &src("Texture2D_vs")?, BOOST_FS).map_err(|e| eprintln!("osmium: boost shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_Boost"); (p, u) });
+            let reveal = program(&gl, &src("Texture2D_vs")?, REVEAL_FS).map_err(|e| eprintln!("osmium: reveal shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_Progress"); (p, u) });
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
@@ -450,7 +469,7 @@ impl Gpu {
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
             let page_size = Atlas::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, to_yuv: None, accum: None, blur: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, reveal, to_yuv: None, accum: None, blur: None })
         }
     }
 
@@ -771,6 +790,13 @@ impl Gpu {
                 }
                 // GL's scissor box is from the bottom-left
                 Cmd::Boost(k) => ops.push(Op::Boost(*k)),
+                Cmd::Reveal { img, cx, cy, w: qw, h: qh, progress, tint, alpha } => {
+                    let tex = *self.own.entry(Arc::as_ptr(img) as usize).or_insert_with(|| unsafe { texture(&self.gl, img.w, img.h, Some(&img.rgba)) });
+                    let q = |s: f32, t: f32| [cx + (s - 0.5) * qw, cy + (t - 0.5) * qh, tint[0], tint[1], tint[2], *alpha, s, t];
+                    let (a, b, c, d) = (q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0));
+                    ops.push(Op::Reveal { tex, progress: *progress, first: (verts.len() / 8) as i32 });
+                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                }
                 Cmd::Blur(s) => if *s >= 0.3 {
                     // a whole-target quad in clip space (the blur program takes positions as they are)
                     let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -790,7 +816,7 @@ impl Gpu {
             gl.clear(glow::COLOR_BUFFER_BIT);
             if self.proj_size != Some((w, h)) {
                 let proj = ortho(w, h);
-                for p in [&self.p2, &self.p3, &self.bloom.0].into_iter().chain(self.boost.as_ref().map(|b| &b.0)) { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
+                for p in [&self.p2, &self.p3, &self.bloom.0].into_iter().chain(self.boost.as_ref().map(|b| &b.0)).chain(self.reveal.as_ref().map(|r| &r.0)) { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
                 self.proj_size = Some((w, h));
             }
             gl.enable(glow::BLEND);
@@ -829,6 +855,14 @@ impl Gpu {
                     }
                     Op::Clip(r) => { self.clip = *r; self.apply_clip() }
                     Op::Blur { sigma, first } => { self.blur(w, h, *sigma, *first); state = (None, None, None) }
+                    Op::Reveal { tex, progress, first } => if let Some((p, u)) = &self.reveal {
+                        gl.use_program(Some(p.id));
+                        gl.uniform_1_f32(u.as_ref(), *progress);
+                        gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
+                        gl.draw_arrays(glow::TRIANGLES, *first, 6);
+                        state = (Some(p.id), Some(false), Some(*tex));
+                    },
                     Op::Boost(k) => {
                         boost = *k;
                         if let (Some((p, u)), true) = (&self.boost, boost > 1.0) { gl.use_program(Some(p.id)); gl.uniform_1_f32(u.as_ref(), boost); state.0 = Some(p.id) }
@@ -1124,6 +1158,8 @@ enum Op<'a> {
     Boost(f32),
     /// blur what's drawn so far (`Cmd::Blur`), its clip-space quad at vertex `first`
     Blur { sigma: f32, first: i32 },
+    /// `Cmd::Reveal`: its quad at vertex `first`
+    Reveal { tex: glow::Texture, progress: f32, first: i32 },
 }
 
 /// What a rendered slider body depends on (path, radius, gradient, frame size), hashed (FNV-1a over the 32-bit words).

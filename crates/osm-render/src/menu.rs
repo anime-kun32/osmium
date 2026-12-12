@@ -1001,8 +1001,10 @@ impl Menu {
         let mut sounds = vec![];
         let mut action = Action::None;
         let it = self.intro_t(now);
-        // (Triangles' track has the voice in it)
-        if let Some(t) = it { if t >= 100.0 && !self.welcomed { self.welcomed = true; if self.triangles.as_ref().is_none_or(|tr| tr.voice) { sounds.push("!welcome") } } }
+        // (Triangles' track has the voice in it; without the track lazer's voice plays as the sequence starts)
+        let voice_at = if self.triangles.is_some() { 0.0 } else { 100.0 };
+        if let Some(t) = it { if t >= voice_at && !self.welcomed && !self.intro_held { self.welcomed = true; if self.triangles.as_ref().is_none_or(|tr| tr.voice) { sounds.push("!welcome") } } }
+        if let (Some(tr), Some(t), false) = (self.triangles.as_mut(), it, self.intro_held) { tr.update(t) }
         if it.is_some_and(|t| t >= self.lift_ms()) && self.lift.is_none() && !self.intro_held { self.lift = Some((now, dt.floor())) }
         let covered = it.is_some_and(|t| t < self.lift_ms());
         // activity: the mouse moved more than 5 px per frame or something was clicked
@@ -1449,12 +1451,12 @@ impl Menu {
         // the cursor is hidden once exiting
         draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, f64::NEG_INFINITY..self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
-        // Triangles' game-wide flash as the menu appears
-        if let Some(i) = self.intro.filter(|&i| self.triangles.is_some() && now >= i + self.lift_ms()) {
-            let a = crate::intro_triangles::flash_alpha(now - i - self.lift_ms());
-            if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
-        }
         cv
+    }
+
+    /// ms since Triangles' game-wide flash started (the menu appearing), for the caller to draw it over everything but the cursor.
+    pub fn flash_ms(&self, now: f64) -> Option<f64> {
+        self.intro.filter(|_| self.triangles.is_some()).map(|i| now - i - self.lift_ms()).filter(|&t| t >= 0.0)
     }
 
     /// Only the title screen's cookie, centred, as `draw` animates it (beat bounce, ghost logo, shockwaves, the spectrum bars): no

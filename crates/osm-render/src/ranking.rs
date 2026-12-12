@@ -920,7 +920,7 @@ impl Ranking {
 /// A command's colour × `k` (a sprite manager's blackness, its shade black).
 fn darken(c: &mut Cmd, k: f32) {
     match c {
-        Cmd::Sprite { tint, .. } | Cmd::Video { tint, .. } | Cmd::Body { tint, .. } => for v in tint { *v *= k },
+        Cmd::Sprite { tint, .. } | Cmd::Video { tint, .. } | Cmd::Body { tint, .. } | Cmd::Reveal { tint, .. } => for v in tint { *v *= k },
         Cmd::Tris { rgb, .. } => for v in rgb { *v *= k },
         Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) | Cmd::Blur(_) => {}
     }
@@ -928,7 +928,7 @@ fn darken(c: &mut Cmd, k: f32) {
 
 fn shift(c: &mut Cmd, dy: f32) {
     match c {
-        Cmd::Sprite { cy, .. } | Cmd::Video { cy, .. } => *cy += dy,
+        Cmd::Sprite { cy, .. } | Cmd::Video { cy, .. } | Cmd::Reveal { cy, .. } => *cy += dy,
         Cmd::Tris { pts, .. } => for p in pts { p.1 += dy },
         Cmd::Body { path, .. } => for p in path { p.1 += dy },
         Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) | Cmd::Blur(_) => {}

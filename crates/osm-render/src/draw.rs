@@ -26,18 +26,21 @@ pub enum Cmd {
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
+    /// `img` as a `w` x `h` px quad centred at (cx, cy), shown where its (filtered) red channel is below `progress`, in colour `tint`
+    /// at its green channel's alpha x `alpha` (osu!(lazer)'s logo animation shader; osmium's Triangles intro).
+    Reveal { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, progress: f32, tint: [f32; 3], alpha: f32 },
 }
 
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
 pub fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
-    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
+    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } }
 }
 
 /// Move everything drawn since command `from` by (dx, dy) screen px (a sprite layer's position).
 pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
     for c in &mut cv.cmds[from..] {
         match c {
-            Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
+            Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } | Cmd::Reveal { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
             Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) => {}
@@ -50,7 +53,7 @@ pub fn zoom_shift_to(cv: &mut Canvas, to: usize, k: f32, centre: (f32, f32), (dx
     let p = |x: &mut f32, y: &mut f32| { *x = centre.0 + (*x - centre.0) * k + dx; *y = centre.1 + (*y - centre.1) * k + dy };
     for c in &mut cv.cmds[..to] {
         match c {
-            Cmd::Sprite { cx, cy, w, h, .. } | Cmd::Video { cx, cy, w, h, .. } => { p(cx, cy); *w *= k; *h *= k }
+            Cmd::Sprite { cx, cy, w, h, .. } | Cmd::Video { cx, cy, w, h, .. } | Cmd::Reveal { cx, cy, w, h, .. } => { p(cx, cy); *w *= k; *h *= k }
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
@@ -61,7 +64,7 @@ pub fn zoom_shift_to(cv: &mut Canvas, to: usize, k: f32, centre: (f32, f32), (dx
 
 /// Multiply the alpha of the commands `from .. to`.
 pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
-    for c in &mut cv.cmds[from..to] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
+    for c in &mut cv.cmds[from..to] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } }
 }
 
 /// `sh_Bloom_fs`'s tap offsets (the centre tap comes first).
@@ -147,6 +150,16 @@ impl Canvas {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Boost(_) => {}
                 Cmd::Blur(s) => blur(&mut buf, (w, h), *s),
+                Cmd::Reveal { img, cx, cy, w: qw, h: qh, progress, tint, alpha } => {
+                    for y in ((cy - qh / 2.0).floor().max(clip[1].max(0.0)) as usize)..((cy + qh / 2.0).ceil().min(clip[3].min(h as f32)) as usize) {
+                        for x in ((cx - qw / 2.0).floor().max(clip[0].max(0.0)) as usize)..((cx + qw / 2.0).ceil().min(clip[2].min(w as f32)) as usize) {
+                            let (s, t) = ((x as f32 + 0.5 - cx) / qw + 0.5, (y as f32 + 0.5 - cy) / qh + 0.5);
+                            if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
+                            let p = texel(img, s * img.w as f32, t * img.h as f32);
+                            if p[0] / 255.0 < *progress && p[1] > 0.0 { buf[y * w + x] = over(buf[y * w + x], tint.map(|c| c * 255.0), p[1] / 255.0, *alpha) }
+                        }
+                    }
+                }
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => sprite(&mut buf, (w, h), clip, img, (*cx, *cy, *qw, *qh, *ang), *uv, *tint, *alpha, *additive),
                 Cmd::Video { frame, cx, cy, w: qw, h: qh, tint, alpha } => sprite(&mut buf, (w, h), clip, &frame.to_rgba(), (*cx, *cy, *qw, *qh, 0.0), [0.0, 0.0, 1.0, 1.0], *tint, *alpha, false),
                 Cmd::Tris { pts, rgb, alpha, additive } => {

@@ -108,7 +108,9 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         .filter(|(s, _)| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
         // the cookie's hover heartbeat: only with window focus, at the music level (stable's volumeMusicFade)
         .filter(|(s, _)| *s != "heartbeat" || ctx.active.get())
-        .filter_map(|(s, pan)| Some((if voice(s) && !osm_render::extras::supporter_skin() { bank.builtin(s) } else { bank.named(s) }?, pan, if s == "heartbeat" { (ctx.music_k.get() / 100.0) as f32 } else { 1.0 })))
+        // (a Triangles intro: lazer's voices; its farewell is the skin's when it has one, for supporters)
+        .filter_map(|(s, pan)| Some((if voice(s) { (if s == "seeya" && osm_render::extras::supporter_skin() { bank.skin_only(s) } else { None }).or_else(|| super::lazer_intro::voice(ctx.inst, s)) } else { None }
+            .or_else(|| if voice(s) && !osm_render::extras::supporter_skin() { bank.builtin(s) } else { bank.named(s) })?, pan, if s == "heartbeat" { (ctx.music_k.get() / 100.0) as f32 } else { 1.0 })))
         .map(|(s, pan, vol)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol, pan }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = random_song(maps.len(), |r| !maps[r].audio);
@@ -120,18 +122,30 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     // (MenuMusic off: no circles!, and no music at all until the cover lifts, when a random song starts)
     let menu_music = ctx.opts.borrow().cfg.bool("MenuMusic", true);
     // (osmium's "Intro sequence" on Triangles: lazer's intro and its track, once its files are in)
-    let mut tri = if intro && back_to.is_none() { super::lazer_intro::load(ctx, !menu_music) } else { None };
-    let circles = if !(intro && back_to.is_none() && menu_music) { None } else {
-        let themed = tri.as_ref().and_then(|(_, d)| menu::triangles_track(d));
-        if themed.is_none() { tri = None }
-        themed.or_else(|| menu::intro_track(ctx.builtin))
+    // lazer plays its track with MenuMusic off too when there is no beatmap to play instead
+    let themed_wanted = menu_music || maps.is_empty();
+    let mut tri = if intro && back_to.is_none() { super::lazer_intro::load(ctx, !themed_wanted) } else { None };
+    let circles = if !(intro && back_to.is_none()) { None } else {
+        let themed = tri.as_ref().filter(|_| themed_wanted).and_then(|(_, d)| menu::triangles_track(d));
+        if themed_wanted && themed.is_none() { tri = None }
+        themed.or_else(|| if menu_music { menu::intro_track(ctx.builtin) } else { None })
     };
     m.triangles = tri.map(|t| t.0);
+    if m.triangles.is_some() { super::lazer_intro::ACTIVE.store(true, Relaxed) }
+    // Triangles without its track: lazer starts a random set's first beatmap (never the last set) 600 ms in, 2600 ms before its
+    // preview point, fading in over those 2600 ms (`lazer_fade`: the track is due that way, then the fade's start)
+    let mut lazer_fade = (m.triangles.is_some() && circles.is_none()).then_some(f64::INFINITY);
+    if lazer_fade.is_some() {
+        let mut dirs: Vec<Option<&Path>> = maps.iter().map(|e| e.path.parent()).collect();
+        dirs.dedup();
+        let pick = dirs[rng().next_range(0, (dirs.len() as i32 - 1).max(0)) as usize];
+        idx = maps.iter().position(|e| e.path.parent() == pick).unwrap_or(idx);
+    }
     let intro_start = circles.is_some();
     // circles! is still the track (stable's `welcomeMap` check: only the intro's menu, until another track loads)
     let mut welcome = intro_start;
     let mut track = circles;
-    let mut first_track_at = (intro && back_to.is_none() && !menu_music).then_some(f64::INFINITY);
+    let mut first_track_at = (intro && back_to.is_none() && track.is_none()).then_some(f64::INFINITY);
     let play_exit = ctx.play_exit.take();
     if track.is_none() && first_track_at.is_none() { match &back_to { Some(p) => { loader.request(p, true); loader.resume = play_exit }, None => if let Some(e) = maps.get(idx) { loader.request(&e.path, false) } } }
     let mut open_select = back_to.is_some();
@@ -164,7 +178,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let start_transition = |m: &mut menu::Menu, track: &Option<menu::Track>, first_track_at: &mut Option<f64>, now: f64| {
         let start = now;
         m.start_intro(start);
-        if let Some(at) = first_track_at.as_mut() { *at = start + m.lift_ms() }
+        if let Some(at) = first_track_at.as_mut() { *at = start + if m.triangles.is_some() { 600.0 } else { m.lift_ms() } }
         if let Some(t) = track { m.now_playing(np(t), now) }
     };
     if let (false, Some(t)) = (intro, &track) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
@@ -380,6 +394,15 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if let Some(mut e) = engine.take() { e.stop() }
             track = t;
             welcome = false;
+            // (lazer's intro start: the preview point, or 40 % in without one, less 2600 ms)
+            let at = match (&track, lazer_fade) {
+                (Some(t), Some(f)) if f.is_infinite() => {
+                    lazer_fade = Some(now);
+                    let len = t.music.len_ms();
+                    (if (0.0..=len).contains(&t.preview_ms) { t.preview_ms } else { 0.4 * len } - 2600.0).clamp(0.0, len)
+                }
+                _ => { lazer_fade = None; at }
+            };
             engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
             (paused, user_stopped) = (false, false);
             if let Some(t) = &track { m.now_playing(np(t), now) }
@@ -463,6 +486,12 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         }
         if let Some(t) = &track { ctx.np_listening(&t.path, || ctx.np_of(&t.path, &t.bm)) }
         ctx.music_level(engine.as_ref());
+        // (the Triangles intro's random track fading in: volume 0 -> 1 over 2600 ms, cubic in)
+        if let (Some(e), Some(f)) = (&engine, lazer_fade.filter(|f| f.is_finite())) {
+            let k = ((now - f) / 2600.0).clamp(0.0, 1.0);
+            e.music_volume((ctx.music_k.get() / 100.0 * k.powi(3)) as f32);
+            if k >= 1.0 { lazer_fade = None }
+        }
         ctx.preview_hold(engine.as_ref());
         // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)
         if let Some(p) = m.exit_progress(now) {
@@ -471,6 +500,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if p >= 1.0 { return None }
         }
         { let (b, bg) = (ctx.builtin, ctx.menu_bg.get()); if let Some(Some(sp)) = ctx.reskin_bg(move |s| menu::MenuSprites::load(s, b, bg)) { m.reskin(sp); menu_skin = skin_now() } }
+        if let Some(t) = m.flash_ms(now) { super::lazer_intro::set_flash(ctx.t0.elapsed().as_secs_f64() * 1000.0 - t) }
         let mut cv = m.draw(now, (w, h), &ctx.sprites());
         // the Jump To window draws the music controls again over itself
         if jump.active() { jump.draw(&mut cv, now); if jump.taking_input() { m.draw_music_over(&mut cv, now) } }

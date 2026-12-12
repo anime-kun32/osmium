@@ -172,6 +172,8 @@ impl<'a> Bank<'a> {
     }
     /// Beatmap folder, then skin, then built-in.
     pub fn map_named(&self, name: &str) -> Option<Arc<Sample>> { self.map_file(name).or_else(|| self.named(name)) }
+    /// The skin's own sample only, if it has one.
+    pub fn skin_only(&self, name: &str) -> Option<Arc<Sample>> { Self::skin_file(&self.skin_dir.borrow(), name) }
     /// Built-in only (stable's source 1: the welcome / farewell voices for non-supporters).
     pub fn builtin(&self, name: &str) -> Option<Arc<Sample>> {
         let key = format!("!{name}");

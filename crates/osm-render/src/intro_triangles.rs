@@ -6,14 +6,14 @@
 //! Layout is in lazer's units: the screen scaled to fit 1024 x 768 (`min(w / 1024, h / 768)` px per unit), everything centred.
 use crate::draw::{Canvas, Cmd};
 use osm_assets::Image;
-use std::{collections::HashMap, path::Path, sync::{Arc, Mutex}};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 /// Where the files come from: osu-resources at a fixed commit, by path under its `osu.Game.Resources/`.
 pub const SOURCE: &str = "https://raw.githubusercontent.com/ppy/osu-resources/d59e825576c8458869f6d936f488916006f4cce8/osu.Game.Resources/";
 /// The files the intro needs, kept under the same names in `Data/lazer` (`Tracks/triangles.osz` is unpacked into `triangles/`).
 pub const FILES: &[&str] = &["Tracks/triangles.osz", "Textures/Intro/Triangles/logo-highlight.png", "Textures/Intro/Triangles/logo-background.png",
     "Textures/Icons/RulesetOsu.png", "Textures/Icons/RulesetTaiko.png", "Textures/Icons/RulesetCatch.png", "Textures/Icons/RulesetMania.png",
-    "Fonts/Torus/Torus-Light.bin", "Fonts/Torus/Torus-Light_0.png"];
+    "Fonts/Torus/Torus-Light.bin", "Fonts/Torus/Torus-Light_0.png", "Samples/Intro/welcome.mp3", "Samples/Intro/seeya.mp3"];
 
 /// The lazer logo's fade-out: the menu appears and the flash starts (`logo_2`).
 pub const LIFT_MS: f64 = 3000.0;
@@ -27,14 +27,16 @@ const LOGO_SCALE_MS: f64 = 920.0;
 
 struct Glyph { src: [f32; 4], off: (f32, f32), adv: f32 }
 
+/// One glitching triangle: when it appeared (ms), outline only, its size (units) and place (0..1 of the box).
+struct Tri { t0: f64, outline: bool, size: f32, x: f32, y: f32 }
+
 pub struct Triangles {
     font: Arc<Image>, glyphs: HashMap<char, Glyph>, kerning: HashMap<(char, char), f32>,
     icons: Vec<Arc<Image>>,
-    /// both logo layers' (progress, alpha) bytes, highlight then background
-    logo: [Vec<[u8; 2]>; 2], logo_size: (u32, u32),
-    /// the logo as last drawn: (progress step, image)
-    logo_frame: Mutex<Option<(u32, Arc<Image>)>>,
-    seed: u64,
+    /// the logo's layers (progress in red, alpha in green), highlight then background
+    logo: [Arc<Image>; 2],
+    /// the glitching triangles showing, when the last one was due, and the random state
+    tris: Vec<Tri>, last_gen: Option<f64>, rng: u64,
     /// no themed track (MenuMusic off): the menu plays its welcome voice instead
     pub voice: bool,
 }
@@ -48,9 +50,21 @@ impl Triangles {
         let icons = ["Osu", "Taiko", "Catch", "Mania"].iter().map(|r| png(&format!("Textures/Icons/Ruleset{r}.png")).map(Arc::new)).collect::<Option<Vec<_>>>()?;
         let (hl, bg) = (png("Textures/Intro/Triangles/logo-highlight.png")?, png("Textures/Intro/Triangles/logo-background.png")?);
         if (hl.w, hl.h) != (bg.w, bg.h) { return None }
-        // progress in red, alpha in green
-        let rg = |i: &Image| i.rgba.chunks_exact(4).map(|p| [p[0], p[1]]).collect();
-        Some(Self { font: Arc::new(font), glyphs, kerning, icons, logo: [rg(&hl), rg(&bg)], logo_size: (hl.w, hl.h), logo_frame: Mutex::new(None), seed, voice })
+        Some(Self { font: Arc::new(font), glyphs, kerning, icons, logo: [Arc::new(hl), Arc::new(bg)], tris: vec![], last_gen: None, rng: seed, voice })
+    }
+
+    /// Advance to `t` ms from the sequence's start. The glitching triangles (1060 until the rulesets come in at 1450): a new one on
+    /// the first update, then on every update more than 22 ms past the last one's due time (which moves on 22 ms each time, so slow
+    /// frames catch up one triangle per update); each fades out over 120 ms.
+    pub fn update(&mut self, t: f64) {
+        if !(1060.0..1450.0).contains(&t) { self.tris.clear(); return }
+        self.tris.retain(|tri| t - tri.t0 < 120.0);
+        if self.last_gen.is_none_or(|l| t - l > TRIANGLE_EVERY) {
+            self.last_gen = Some(self.last_gen.unwrap_or(t) + TRIANGLE_EVERY);
+            let mut next = || { self.rng = splitmix(self.rng); (self.rng >> 40) as f32 / (1u64 << 24) as f32 };
+            let (outline, size) = (next() < 0.5, (next() + 0.2) * 80.0);
+            self.tris.push(Tri { t0: t, outline, size, x: next(), y: next() });
+        }
     }
 
     /// Draw the sequence at `t` ms from its start (before `LIFT_MS`), over the black cover, on a `w` x `h` px screen.
@@ -58,7 +72,7 @@ impl Triangles {
         let u = (w as f32 / 1024.0).min(h as f32 / 768.0);
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
         // glitching triangles: from 1060 until the rulesets come in (1450)
-        if (1060.0..1450.0).contains(&t) { self.draw_triangles(cv, t, (w as f32 / u, h as f32 / u), u, (cx, cy)) }
+        self.draw_triangles(cv, t, (w as f32 / u, h as f32 / u), u, (cx, cy));
         // "welcome to osu!", typed in four steps; letter spacing 5 then widening to 50 over 5 s from 900
         if t < 1450.0 {
             let text = match t { t if t >= 900.0 => "welcome to osu!", t if t >= 700.0 => "welcome to", t if t >= 400.0 => "welcome", t if t >= 200.0 => "wel", _ => "" };
@@ -89,28 +103,25 @@ impl Triangles {
             let own = 1.2 - 0.8 * late.powi(5);
             let outer = 1.2 - 0.2 * f * f;
             let size = 960.0 * own * outer * u;
-            let img = self.logo_at(f);
-            sprite(cv, &img, cx, cy, size, size, [0.0, 0.0, 1.0, 1.0], [1.0; 3], 1.0, false);
+            // the background (grey 0.6) over the highlight (white)
+            for (img, grey) in self.logo.iter().zip([1.0, 0.6]) {
+                cv.cmds.push(Cmd::Reveal { img: img.clone(), cx, cy, w: size, h: size, progress: f, tint: [grey; 3], alpha: 1.0 });
+            }
         }
     }
 
-    /// One triangle every 22 ms from the start, each white, additive, at a random spot of the centred 40 % x 16 % box (its top-left
-    /// corner), (random + 0.2) x 80 units wide, fading out over 120 ms; half of them only an outline (the inner triangle 5 units smaller).
+    /// The triangles `update` made: white, additive, their top-left corner at a random spot of the centred 40 % x 16 % box,
+    /// (random + 0.2) x 80 units wide; half of them only an outline (the inner triangle 5 units smaller).
     fn draw_triangles(&self, cv: &mut Canvas, t: f64, (sw, sh): (f32, f32), u: f32, (cx, cy): (f32, f32)) {
         let (bw, bh) = (sw * 0.4, sh * 0.16);
         let (x0, y0) = (cx - bw / 2.0 * u, cy - bh / 2.0 * u);
-        let first = (((t - 120.0) / TRIANGLE_EVERY).floor() + 1.0).max(0.0) as u64;
-        for k in first..=(t / TRIANGLE_EVERY).floor() as u64 {
-            let a = 1.0 - ((t - k as f64 * TRIANGLE_EVERY) / 120.0) as f32;
+        for tr in &self.tris {
+            let a = 1.0 - ((t - tr.t0) / 120.0) as f32;
             if a <= 0.0 { continue }
-            let mut r = splitmix(self.seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let mut next = || { r = splitmix(r); (r >> 40) as f32 / (1u64 << 24) as f32 };
-            let outline = next() < 0.5;
-            let s = (next() + 0.2) * 80.0;
-            let (px, py) = (x0 + next() * bw * u, y0 + next() * bh * u);
+            let (px, py, s) = (x0 + tr.x * bw * u, y0 + tr.y * bh * u, tr.size);
             let tri = |inset: f32| { let (l, r, tp, b) = (px + inset * u, px + (s - inset) * u, py + inset * u, py + (s - inset) * u); [((l + r) / 2.0, tp), (l, b), (r, b)] };
             let outer = tri(0.0);
-            let pts = if outline {
+            let pts = if tr.outline {
                 let inner = tri(2.5);
                 (0..3).flat_map(|i| { let j = (i + 1) % 3; [outer[i], outer[j], inner[j], outer[i], inner[j], inner[i]] }).collect()
             } else { outer.to_vec() };
@@ -140,29 +151,6 @@ impl Triangles {
                 sprite(cv, &self.font, left + (gx + gw / 2.0) * u, top + (gy + dy + gh / 2.0) * u, gw * u, gh * u, uv, rgb, a, false);
             }
         }
-    }
-
-    /// The logo at `progress`: each layer shows where its red channel is below it, at its green channel's alpha; the background
-    /// (grey 0.6) over the highlight (white). Rebuilt only when the 8-bit step changes.
-    // shortcut: masked per texel on the CPU, then filtered; lazer thresholds the filtered texture in a shader (slightly softer
-    // edges here), upgrade to a GPU pass if it shows
-    fn logo_at(&self, progress: f32) -> Arc<Image> {
-        let step = (progress * 255.0).ceil() as u32;
-        let mut cache = self.logo_frame.lock().unwrap();
-        if let Some((_, img)) = cache.as_ref().filter(|c| c.0 == step) { return img.clone() }
-        let p = progress * 255.0;
-        let on = |px: [u8; 2]| if (px[0] as f32) < p { px[1] as f32 / 255.0 } else { 0.0 };
-        let mut rgba = Vec::with_capacity(self.logo[0].len() * 4);
-        for (&hl, &bg) in self.logo[0].iter().zip(&self.logo[1]) {
-            let (ah, ab) = (on(hl), on(bg));
-            let a = ab + ah * (1.0 - ab);
-            let c = if a > 0.0 { (0.6 * ab + ah * (1.0 - ab)) / a } else { 0.0 };
-            let c = (c * 255.0).round() as u8;
-            rgba.extend_from_slice(&[c, c, c, (a * 255.0).round() as u8]);
-        }
-        let img = Arc::new(Image { w: self.logo_size.0, h: self.logo_size.1, rgba });
-        *cache = Some((step, img.clone()));
-        img
     }
 }
 
