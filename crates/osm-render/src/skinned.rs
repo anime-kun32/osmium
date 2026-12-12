@@ -1567,7 +1567,8 @@ impl Scene {
                 for (g, _) in self.hp_gains(t).take_while(|&(g, _)| t - g < 120).filter(|&(_, hp)| hp > 180.0) {
                     let e = ease_out((t - g) as f32 / 120.0);
                     let (a, sc) = if add { (0.5 * (1.0 - e), 1.0 + e) } else { (1.0 - e, 1.0 + 0.6 * e) };
-                    sprite(&mut cv, mk, kx, ky, ratio, 0.625 * sc, 0.0, (255, 255, 255), a, add);
+                    // same HUD layer as the knob: hidden with the interface
+                    sprite(&mut cv, mk, kx, ky, ratio, 0.625 * sc, 0.0, (255, 255, 255), a * layer_a * self.layers.2, add);
                 }
             }
             // lazer layouts: the bar's box is `scorebar-bg`; the knob is placed on its own so its copies can be raised over the HUD below
