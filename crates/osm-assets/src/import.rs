@@ -239,7 +239,7 @@ fn move_dir(src: &Path, dst: &Path) -> io::Result<()> {
 
 /// FastZip `ExtractZip(file, dir, ".*")`: an unreadable archive is an error; a bad entry is pushed to `bad` and skipped.
 /// Names without the UTF-8 flag are code page 437 (SharpZipLib's default: the OEM code page, 437 on English Windows).
-fn unzip(zip: &Path, dest: &Path, bad: &mut Vec<String>) -> io::Result<()> {
+pub fn unzip(zip: &Path, dest: &Path, bad: &mut Vec<String>) -> io::Result<()> {
     let mut f = File::open(zip)?;
     let len = f.seek(SeekFrom::End(0))?;
     let tail_len = len.min(22 + 65535);

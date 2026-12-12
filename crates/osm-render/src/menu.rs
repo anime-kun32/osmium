@@ -143,7 +143,17 @@ impl Track {
 /// "nekodex - circles!", the intro track stable plays first: the `bgm_welcome_circles` resource is an osz2 package
 /// with `circles.ogg` + its .osu (first timing point at 2558.8 ms = the intro length). `path` is not a real file.
 pub fn intro_track(res: &[&Resources]) -> Option<Track> {
-    let files = osm_assets::osz2::read(res.iter().find_map(|r| r.bytes("bgm_welcome_circles"))?)?;
+    track_from(osm_assets::osz2::read(res.iter().find_map(|r| r.bytes("bgm_welcome_circles"))?)?)
+}
+
+/// osu!(lazer)'s Triangles intro track (cYsmix - triangles, the menu appears on its first beat at 3011 ms), from the unpacked
+/// `triangles.osz` in `dir` (osmium's "Intro sequence" option).
+pub fn triangles_track(dir: &Path) -> Option<Track> {
+    track_from(std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, std::fs::read(e.path()).ok()?))).collect())
+}
+
+/// A built-in intro track from its package's files (a .osu and its audio). `path` is the .osu's name, not a real file.
+fn track_from(files: Vec<(String, Vec<u8>)>) -> Option<Track> {
     let file = |ext: &str| files.iter().find(|(n, _)| n.ends_with(ext));
     let (name, osu) = file(".osu")?;
     let bm = osm_beatmap::parse(&osm_beatmap::decode(osu));
@@ -549,6 +559,8 @@ pub struct Menu {
     stars: Vec<Star>,
     /// intro start (wall ms), see `start_intro`
     intro: Option<f64>,
+    /// osmium's own "Intro sequence" option on Triangles: lazer's intro over the cover instead of the welcome text (set before the intro)
+    pub triangles: Option<crate::intro_triangles::Triangles>,
     /// `hold_intro`: the intro waits for its transition
     intro_held: bool,
     /// the frame (ms) the welcome text's fade-in starts early by, and the cover lift: (the first update past 2438 ms, that frame's
@@ -668,7 +680,7 @@ impl Menu {
         self.bg_out.retain(|o| now - o.1 < 250.0);
         self.bg_out.push((old, now, a));
         // during the intro the new one waits at alpha 0 for the cover to lift
-        (self.bg_in, self.bg_fade) = match self.intro.filter(|&i| now < i + COVER_OFF) { Some(i) => (i + COVER_OFF, 100.0), None => (now, 50.0) };
+        (self.bg_in, self.bg_fade) = match self.intro.filter(|&i| now < i + self.lift_ms()) { Some(i) => (i + self.lift_ms(), self.lift_fade()), None => (now, 50.0) };
     }
 
     pub fn skin_bg(&self) -> Option<Arc<Image>> { self.sp.skin_bg.clone() }
@@ -702,7 +714,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -711,19 +723,26 @@ impl Menu {
     /// welcome text, no cursor, no background, no sound; `start_intro` begins it.
     pub fn hold_intro(&mut self) { self.intro = Some(f64::INFINITY); self.intro_held = true; self.cursor_a = 0.0; self.bg_in = f64::INFINITY; self.direct_at = f64::INFINITY }
 
+    /// When the intro's cover lifts (ms from its start): 120 ms before stable's intro length, or as lazer's Triangles logo goes.
+    pub fn lift_ms(&self) -> f64 { if self.triangles.is_some() { crate::intro_triangles::LIFT_MS } else { COVER_OFF } }
+    fn intro_ms(&self) -> f64 { self.lift_ms() + 120.0 }
+    fn intro_end(&self) -> f64 { if self.triangles.is_some() { self.lift_ms() + 22.0 * TICK } else { INTRO_END } }
+    /// The background's fade-in as the cover lifts: 100 ms, at once with Triangles (lazer shows it as its flash starts).
+    fn lift_fade(&self) -> f64 { if self.triangles.is_some() { 1e-3 } else { 100.0 } }
+
     pub fn start_intro(&mut self, now: f64) {
         self.intro_held = false;
         (self.intro_lead, self.lift) = (self.frame_ms.floor(), None);
-        self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF; self.direct_at = now + COVER_OFF;
+        self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + self.lift_ms(); self.direct_at = now + self.lift_ms();
         // the background is hidden under the cover and fades in over 100 ms as it lifts
-        (self.bg_in, self.bg_fade) = (now + COVER_OFF, 100.0);
-        self.login_due = Some(now + COVER_OFF + 800.0);
+        (self.bg_in, self.bg_fade) = (now + self.lift_ms(), self.lift_fade());
+        self.login_due = Some(now + self.lift_ms() + 800.0);
     }
 
     /// Where to move the OS cursor, once, as the intro cover lifts: (w/2, h/2 + (int)(60·ratio)) just below the logo (only with the
     /// window active and cursor inside it). This is why stable's parallax doesn't jump when the intro stage ends.
     pub fn cursor_warp(&mut self, now: f64, (w, h): (usize, usize)) -> Option<(f32, f32)> {
-        if !self.warp_due || self.intro_t(now).is_none_or(|t| t < COVER_OFF) { return None }
+        if !self.warp_due || self.intro_t(now).is_none_or(|t| t < self.lift_ms()) { return None }
         self.warp_due = false;
         // the warp also resets the previous cursor position: no trail from the old spot
         self.inputs.clear();
@@ -731,30 +750,30 @@ impl Menu {
     }
 
     /// Input is handled: the intro's cover has lifted (stable turns `InputManager.HandleInput` on there), or there was no intro.
-    pub fn handles_input(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + COVER_OFF) }
+    pub fn handles_input(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + self.lift_ms()) }
 
     /// The welcome sequence (the intro, from its hold to the end of its fade-in) is over, or there was none.
     /// When a close asked for at `at` may start the Exit: stable defers a mode change asked for before the intro's end (`IntroLength`)
     /// to 170 ms after it; None while the intro is held.
     pub fn exit_due(&self, at: f64) -> Option<f64> {
         if self.intro_held { return None }
-        Some(match self.intro { Some(s) if at < s + INTRO_MS => s + INTRO_MS + 170.0, _ => at })
+        Some(match self.intro { Some(s) if at < s + self.intro_ms() => s + self.intro_ms() + 170.0, _ => at })
     }
 
-    pub fn welcome_done(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + INTRO_END) }
+    pub fn welcome_done(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + self.intro_end()) }
 
     /// ms since the intro started, while it runs.
-    fn intro_t(&self, now: f64) -> Option<f64> { if self.intro_held { return Some(0.0) } self.intro.map(|t| now - t).filter(|&t| t < INTRO_END + 500.0) }
+    fn intro_t(&self, now: f64) -> Option<f64> { if self.intro_held { return Some(0.0) } self.intro.map(|t| now - t).filter(|&t| t < self.intro_end() + 500.0) }
 
     /// stable's intro stage counter (`initialFadeLevel`): −1 until the cover lifts (and while held), then +5 on every 60 Hz tick from the
     /// lift's own update on (ticks on a grid from the intro start); 101 without an intro.
     fn stage(&self, now: f64) -> f32 {
         if self.intro_held { return -1.0 }
         let Some(i) = self.intro else { return 101.0 };
-        if now - i < COVER_OFF { return -1.0 }
+        if now - i < self.lift_ms() { return -1.0 }
         // stable's 60 Hz ticks run on the game clock
         let g = now - self.game_start;
-        let ticks = (g / TICK).floor() - ((i + COVER_OFF - self.game_start) / TICK).ceil() + 1.0;
+        let ticks = (g / TICK).floor() - ((i + self.lift_ms() - self.game_start) / TICK).ceil() + 1.0;
         (5.0 * ticks.max(0.0)).min(1000.0) as f32
     }
 
@@ -982,9 +1001,10 @@ impl Menu {
         let mut sounds = vec![];
         let mut action = Action::None;
         let it = self.intro_t(now);
-        if let Some(t) = it { if t >= 100.0 && !self.welcomed { self.welcomed = true; sounds.push("!welcome") } }
-        if it.is_some_and(|t| t >= COVER_OFF) && self.lift.is_none() && !self.intro_held { self.lift = Some((now, dt.floor())) }
-        let covered = it.is_some_and(|t| t < COVER_OFF);
+        // (Triangles' track has the voice in it)
+        if let Some(t) = it { if t >= 100.0 && !self.welcomed { self.welcomed = true; if self.triangles.as_ref().is_none_or(|tr| tr.voice) { sounds.push("!welcome") } } }
+        if it.is_some_and(|t| t >= self.lift_ms()) && self.lift.is_none() && !self.intro_held { self.lift = Some((now, dt.floor())) }
+        let covered = it.is_some_and(|t| t < self.lift_ms());
         // activity: the mouse moved more than 5 px per frame or something was clicked
         let gate = covered || self.exit_at.is_some();
         let music_press = !gate && (raw & 3) & !self.prev_buttons != 0;
@@ -1274,7 +1294,7 @@ impl Menu {
 
     /// Show the now-playing banner for `text` (a new track); during the intro it waits for the cover to lift.
     pub fn now_playing(&mut self, text: String, now: f64) {
-        let at = self.intro.map_or(now, |i| now.max(i + COVER_OFF));
+        let at = self.intro.map_or(now, |i| now.max(i + self.lift_ms()));
         self.music.now_playing(text, at);
     }
 
@@ -1361,7 +1381,12 @@ impl Menu {
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
-        if let Some(t) = it {
+        let triangles = self.triangles.as_ref().zip(it).filter(|&(_, t)| t < self.lift_ms());
+        if let Some((tr, t)) = triangles {
+            // lazer's Triangles: black until its logo goes, then the menu at once (under the flash)
+            cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false);
+            if !self.intro_held { tr.draw(&mut cv, t, (w, h)) }
+        } else if let Some(t) = it.filter(|_| self.triangles.is_none()) {
             // cover: FadeOut(240) and welcome_text FadeOut(120) from the first update past 2438 ms, a frame early
             let fade = |d: f64| self.lift.map_or(1.0, |(at, lead)| (1.0 - ((now - at + lead) / (d + lead)).clamp(0.0, 1.0)) as f32);
             if fade(240.0) > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], fade(240.0), false) }
@@ -1378,17 +1403,19 @@ impl Menu {
                 }
             }
         }
-        if early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
+        // (no visualiser over lazer's intro)
+        if early && triangles.is_none() { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         let exit_fade = self.exit_progress(now).unwrap_or(0.0);
         // top / bottom bars: alpha 0 during the intro, FadeTo(0.4, 500) when the menu appears
-        let bar_a = it.map_or(0.4, |t| 0.4 * ((t - COVER_OFF) / 500.0).clamp(0.0, 1.0) as f32);
+        let bar_a = it.map_or(0.4, |t| 0.4 * ((t - self.lift_ms()) / 500.0).clamp(0.0, 1.0) as f32);
         let layer = cv.cmds.len();
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
         cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
         cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
-        if let Some(c) = &self.sp.copyright {
+        // (not over lazer's intro, which shows nothing else)
+        if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none()) {
             let (tint, s) = self.ppy_look(now);
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
             // with a hover sprite: no tint; the image fades into the hover one as far as the tint has gone from white to its hover colour
@@ -1411,7 +1438,7 @@ impl Menu {
         for b in &self.banner_flashes { draw_banner(&mut cv, b, now, (w, h), true) }
         self.draw_info(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
-        if it.is_some_and(|t| t < COVER_OFF) { return cv }
+        if it.is_some_and(|t| t < self.lift_ms()) { return cv }
         let layer = cv.cmds.len();
         self.music.draw(&mut cv, now, ratio, self.progress);
         let user = cv.cmds.len();
@@ -1422,6 +1449,11 @@ impl Menu {
         // the cursor is hidden once exiting
         draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, f64::NEG_INFINITY..self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
+        // Triangles' game-wide flash as the menu appears
+        if let Some(i) = self.intro.filter(|&i| self.triangles.is_some() && now >= i + self.lift_ms()) {
+            let a = crate::intro_triangles::flash_alpha(now - i - self.lift_ms());
+            if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
+        }
         cv
     }
 
@@ -1540,7 +1572,7 @@ impl Menu {
         // (the intro alpha runs on game time, not the intro's)
         let base_a = if self.stage(now) < 100.0 { 0.2 * ((now - self.game_start) / INTRO_MS) as f32 } else { (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
         // InQuad(1 - v) from 1.05 + pop to 1.08 + pop (= easing 3)
-        let r = (1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < COVER_OFF) { 8.0 } else { 0.0 };
+        let r = (1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < self.lift_ms()) { 8.0 } else { 0.0 };
         // the centre is only taken over when the radius changes (stable moves the bars in the radius setter alone)
         // the bars' centre is WidthScaled / 2 (the logo's is the real width's middle)
         let (sx, sy) = (crate::half_width_scaled(cv.w as f32 / ratio) * ratio, cv.h as f32 / 2.0);

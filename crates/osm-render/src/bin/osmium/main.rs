@@ -21,6 +21,7 @@ mod online_ui;
 mod library;
 mod platform;
 mod menu_screen;
+mod lazer_intro;
 mod direct_screen;
 mod wizard;
 mod edit;

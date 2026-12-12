@@ -17,6 +17,8 @@ fn main() {
     }
     let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
     // OSM_INTRO=1: the startup welcome sequence from 0 ms
+    // OSM_TRIANGLES=<Data/lazer dir>: with OSM_INTRO, lazer's Triangles intro
+    m.triangles = std::env::var_os("OSM_TRIANGLES").and_then(|d| osm_render::intro_triangles::Triangles::load(d.as_ref(), 1, false));
     if std::env::var_os("OSM_INTRO").is_some() { m.start_intro(0.0) }
     // OSM_SNOW=1: MenuSnow on
     m.snow_on = std::env::var_os("OSM_SNOW").is_some();

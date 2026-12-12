@@ -119,7 +119,14 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     // the intro plays circles! from its start; the menu moves on to Songs/ when it ends
     // (MenuMusic off: no circles!, and no music at all until the cover lifts, when a random song starts)
     let menu_music = ctx.opts.borrow().cfg.bool("MenuMusic", true);
-    let circles = if intro && back_to.is_none() && menu_music { menu::intro_track(ctx.builtin) } else { None };
+    // (osmium's "Intro sequence" on Triangles: lazer's intro and its track, once its files are in)
+    let mut tri = if intro && back_to.is_none() { super::lazer_intro::load(ctx, !menu_music) } else { None };
+    let circles = if !(intro && back_to.is_none() && menu_music) { None } else {
+        let themed = tri.as_ref().and_then(|(_, d)| menu::triangles_track(d));
+        if themed.is_none() { tri = None }
+        themed.or_else(|| menu::intro_track(ctx.builtin))
+    };
+    m.triangles = tri.map(|t| t.0);
     let intro_start = circles.is_some();
     // circles! is still the track (stable's `welcomeMap` check: only the intro's menu, until another track loads)
     let mut welcome = intro_start;
@@ -157,7 +164,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let start_transition = |m: &mut menu::Menu, track: &Option<menu::Track>, first_track_at: &mut Option<f64>, now: f64| {
         let start = now;
         m.start_intro(start);
-        if let Some(at) = first_track_at.as_mut() { *at = start + 2558.0 - 120.0 }
+        if let Some(at) = first_track_at.as_mut() { *at = start + m.lift_ms() }
         if let Some(t) = track { m.now_playing(np(t), now) }
     };
     if let (false, Some(t)) = (intro, &track) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
@@ -166,6 +173,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let mut track_offsets: Option<(PathBuf, i32)> = None;
     loop {
         win.update();
+        super::lazer_intro::fetch_if_wanted(ctx);
         // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs or the welcome sequence
         // does: then it closes at once (osmium's own). Stable (extras off) defers the Exit until the welcome sequence ends.
         // (a mode change asked for before the intro's end runs 170 ms after it)

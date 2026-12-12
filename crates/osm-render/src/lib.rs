@@ -48,6 +48,7 @@ mod cafe_glsl;
 pub mod hitcircle;
 #[cfg(feature = "window")]
 pub mod intro_card;
+pub mod intro_triangles;
 pub mod hud_layout;
 pub mod jump_to;
 pub mod keybinds;
