@@ -1120,7 +1120,7 @@ impl Scene {
         // the countdown (field 10, the Player's below-hit-objects layer)
         if let Some(c) = &self.countdown { c.draw(&mut cv, &sp.countdown, sp.new_style(), t) }
         let fade_from = cv.cmds.len();
-        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at, &mut fall, fail) } else if let Some(ts) = &self.taiko { self.draw_taiko(&mut cv, ts, sp, t, w, h, &mut fall) } else {
+        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, sp.lighting.as_ref(), t, ratio, &at, &mut fall, fail) } else if let Some(ts) = &self.taiko { self.draw_taiko(&mut cv, ts, sp, t, w, h, &mut fall) } else {
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
         if !sp.followpoint.is_empty() {
             // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)

@@ -352,6 +352,11 @@ impl CatchScene {
 /// How far (0..1) into its current pass a transform looping every `period` ms from `t0` is at `t`.
 fn loop_at(t: f64, t0: f64, period: f64) -> f32 { if t <= t0 { 0.0 } else { ((t - t0) % period / period) as f32 } }
 
+/// Hidden: everything fades out over [start − 0.6 preempt, start − 0.44 preempt].
+fn hd_alpha_at(c: &CatchScene, o: &CatchObject, pre: i32, t: f64) -> f32 {
+    if c.hidden { tween(1.0, 0.0, t, (o.start - (pre as f64 * 0.6) as i32) as f64, (o.start - (pre as f64 * 0.44) as i32) as f64, 0) } else { 1.0 }
+}
+
 /// An object's falling y at song time `t`: from −100 at its appearance to the plate at its time, and on (20 % of the preempt more).
 pub fn fall_y(o: &CatchObject, t: i32, preempt: i32) -> f32 {
     let (t0, t1) = (o.start - preempt, o.start + (preempt as f32 * 0.2) as i32);
@@ -365,7 +370,9 @@ impl crate::Scene {
     /// `fall`: gets each object's command range (the fail animation drops and turns object sprites only; the catcher and effects just fade).
     /// `fail`: 60 Hz ticks into the fail animation (0: not failing).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn draw_catch(&self, cv: &mut Canvas, c: &CatchScene, t: i32, ratio: f32, at: &dyn Fn(f32, f32) -> (f32, f32), fall: &mut Vec<(std::ops::Range<usize>, Option<u32>, f32)>, fail: f32) {
+    /// `lighting`: the skin's `lighting` (the kiai beat flash).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_catch(&self, cv: &mut Canvas, c: &CatchScene, lighting: Option<&Sp>, t: i32, ratio: f32, at: &dyn Fn(f32, f32) -> (f32, f32), fall: &mut Vec<(std::ops::Range<usize>, Option<u32>, f32)>, fail: f32) {
         let Some(play) = self.judged.catch.clone() else { return };
         let now = self.clock.as_ref().map_or(t as f64, |c| c.1);
         let combo = self.judged.combo_at(t).0;
@@ -400,7 +407,7 @@ impl crate::Scene {
             if let Some(s) = over { let (w, h) = size(s); put(cv, s, p, (w / 2.0, h / 2.0), (unit * scale, unit * scale), rot, false, (255, 255, 255), alpha, false) }
         };
         // Hidden: everything fades out over [start − 0.6 preempt, start − 0.44 preempt]
-        let hd_alpha = |o: &CatchObject| if c.hidden { tween(1.0, 0.0, tf, (o.start - (pre as f64 * 0.6) as i32) as f64, (o.start - (pre as f64 * 0.44) as i32) as f64, 0) } else { 1.0 };
+        let hd_alpha = |o: &CatchObject| hd_alpha_at(c, o, pre, tf);
         let base_scale = |o: &CatchObject| match o.kind { CatchKind::Droplet => 0.8, CatchKind::TinyDroplet => 0.4, _ => 1.0 };
         let rotation = |i: usize, o: &CatchObject| {
             let (t0, t1) = ((o.start - pre) as f64, (o.start + 2000) as f64);
@@ -411,6 +418,24 @@ impl crate::Scene {
                 CatchKind::Fruit => c.rot[i],
             }
         };
+        // kiai beat flash (stable's ruleset kiai update, as in osu! mode): on each beat in kiai, every shown object not yet caught or missed
+        // with its time still ahead gets a `lighting` at its catch point (x, plate line; scale 1.2, its colour, additive) fading
+        // 0 -> 0.5 over 50 ms then -> 0 at 2n, and an additive copy of its fruit sprite (falling with it, over it) tinted colour + max(25,
+        // 300-R-G-B), fading 0.3·alpha -> 0 over n; n = min(0.75 beat / rate, time to the object)
+        let mut flashes: Vec<(usize, i32, i32)> = vec![];
+        for &(b, len) in self.kiai_beats.iter().filter(|&&(b, len)| t >= b && t < b + 2 * len.max(25)) {
+            for (i, o) in c.objs.iter().enumerate().skip(c.objs.partition_point(|o| o.start < b)) {
+                if o.start - pre > b { break }
+                if hd_alpha_at(c, o, pre, b as f64) <= 0.0 || play.catches.iter().any(|k| k.obj == i && k.t <= b) { continue }
+                let n = len.min(o.start - b);
+                if let Some(l) = lighting.filter(|_| self.hit_lighting) {
+                    let a = if t < b + 50 { tween(0.0, 0.5, tf, b as f64, (b + 50) as f64, 0) } else { tween(0.5, 0.0, tf, (b + 50) as f64, (b + 2 * n) as f64, 0) };
+                    let (lx, ly) = at(o.x, osm_beatmap::catch::PLATE_Y);
+                    crate::skinned::sprite(cv, l, lx, ly, ratio, 0.625 * 1.2, 0.0, c.tints[i], a, true);
+                }
+                if t < b + n { flashes.push((i, b, n)) }
+            }
+        }
         for i in order.into_iter().rev() {
             let o = &c.objs[i];
             if fx.caught[i] || on_plate(i) || loose.iter().any(|l| l.obj == i) { continue }
@@ -431,6 +456,17 @@ impl crate::Scene {
             let from = cv.cmds.len();
             draw_obj(cv, i, (o.x, y), scale, hd_alpha(o), rot, Some(gs));
             if let Some((k, _)) = joined { fall.push((from..cv.cmds.len(), Some(i as u32), k)) }
+        }
+        for &(i, b, n) in &flashes {
+            let o = &c.objs[i];
+            let Some(s) = &c.sprites.of(o).0 else { continue };
+            let col = c.tints[i];
+            let add = 25.max(300 - col.0 as i32 - col.1 as i32 - col.2 as i32);
+            let bright = |v: u8| (v as i32 + add).min(255) as u8;
+            let scale = if o.kind == CatchKind::Banana { tween(o.banana_scale, 0.6, tf, (o.start - pre) as f64, o.start as f64, 0) } else { base_scale(o) };
+            let a = tween(0.3 * hd_alpha_at(c, o, pre, b as f64), 0.0, tf, b as f64, (b + n) as f64, 0);
+            let (w, h) = size(s);
+            put(cv, s, at(o.x, fall_y(o, t, pre)), (w / 2.0, h / 2.0), (unit * scale, unit * scale), rotation(i, o), false, (bright(col.0), bright(col.1), bright(col.2)), a, true);
         }
         // thrown / bounced fruit (physics), then the fruit on the plate (following the catcher)
         for l in &loose {
@@ -550,5 +586,28 @@ mod tests {
         c.fail_ticks(&mut fx, 1000, 2600, 96.0, 1200);
         let &(k, y) = fx.joined.get(&3).unwrap();
         assert!((45.0..=50.0).contains(&k) && y == osm_beatmap::catch::PLATE_Y, "{k} {y}");
+    }
+
+    #[test]
+    fn kiai_beats_flash_the_fruit_ahead() {
+        use osm_beatmap::judge::{CatchOpts, Opts, Session};
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false };
+        // kiai from 0, 500 ms beats; one fruit at 2000 (AR 5: shown from 800)
+        let bm = osm_beatmap::parse("osu file format v14\n[General]\nMode: 2\n[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,1\n[HitObjects]\n100,192,2000,5,0\n");
+        let mut s = Session::new(&bm, 0, Opts { catch: Some(CatchOpts { combo_colours: 4 }), ..Opts::default() });
+        (s.replay, s.generated) = (true, true);
+        let w = osm_beatmap::catch::catcher_width(&bm, 0, 480);
+        for i in osm_beatmap::catch::judge::auto_inputs(s.catch_objects(), 0, w, 0) { s.push(i) }
+        s.advance_to(s.t_end);
+        let mut scene = crate::Scene::from_judged(&bm, 0, s.snapshot(&bm, false));
+        scene.set_catch(Some(CatchScene::new(s.catch_objects(), CatchSprites::load(&skin, &Default::default()), &[(255, 0, 0)], 0.0, 0, w)));
+        let sp = crate::skinned::Sprites::load(&skin).unwrap();
+        let additive = |scene: &crate::Scene, t: i32| scene.draw_skinned(t, 640, 480, &sp).cmds.iter().filter(|c| matches!(c, Cmd::Sprite { additive: true, .. })).count();
+        // 20 ms after the beat at 1000: the lighting and the fruit's copy; before the fruit shows (beat 500), nothing
+        assert_eq!(additive(&scene, 1020) - additive(&scene, 520), 2);
+        scene.hit_lighting = false;
+        assert_eq!(additive(&scene, 1020) - additive(&scene, 520), 1);
     }
 }
