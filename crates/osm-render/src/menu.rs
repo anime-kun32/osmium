@@ -9,6 +9,8 @@ use std::{path::{Path, PathBuf}, sync::Arc};
 
 pub const BARS: usize = 1024;
 const IDLE_MS: f64 = 6000.0;
+/// In `update`'s keys: one per key pressed this frame (whatever the key; the play tier's idle wake-up).
+pub const ANY_KEY: char = '\u{F0FF}';
 /// Intro length; the cover lifts 120 ms before it
 const INTRO_MS: f64 = 2558.0;
 const COVER_OFF: f64 = INTRO_MS - 120.0;
@@ -32,6 +34,8 @@ pub enum Action { None, Solo, /// the Edit button: song select for the editor
     Options,
     /// Esc / Q on the main tier, or Exit with `confirm_exit`: ask first, then call `exit` if confirmed
     ConfirmExit,
+    /// F on the main tier: the FPS counter on / off
+    ToggleFps,
     /// a feature this port doesn't have yet (multiplayer): "Not implemented"
     NotImplemented,
     /// the user panel was clicked: sign in, or the profile
@@ -1069,15 +1073,19 @@ impl Menu {
         if let Some(i) = clicked_btn { let n = self.sp.buttons[i].0; activate(self, n, now, &mut sounds, &mut action) }
         else if logo_hit {
             self.pop -= 0.08;
-            if self.idle { sounds.push("menuhit"); self.last_active = now; self.set_idle(false, now) }
+            if self.idle { sounds.push("menu-osu|menuhit"); self.last_active = now; self.set_idle(false, now) }
             else { let n = if self.tier == Tier::Main { "play" } else { "freeplay" }; activate(self, n, now, &mut sounds, &mut action) }
         }
         for k in keys {
-            // idle: a button shortcut only wakes the menu (with "menuhit") and is consumed
-            if self.idle && matches!(k, 'p' | 'e' | 'o') { sounds.push("menuhit"); self.last_active = now; self.set_idle(false, now); continue }
+            // idle: the main tier's P / E / O only wake the menu ("menu-osu", else "menuhit"); on the play tier every key press does (and
+            // does nothing else here; `ANY_KEY` is one per key pressed)
+            if self.idle && (matches!(k, 'p' | 'e' | 'o') && self.tier == Tier::Main || *k == ANY_KEY && self.tier != Tier::Main) {
+                sounds.push("menu-osu|menuhit"); self.last_active = now; self.set_idle(false, now); continue
+            }
+            if self.idle && self.tier != Tier::Main { continue }
             if self.tier == Tier::Main {
-                match k { 'p' => activate(self, "play", now, &mut sounds, &mut action), 'e' => activate(self, "edit", now, &mut sounds, &mut action), 'o' => activate(self, "options", now, &mut sounds, &mut action), 'q' | '\x1b' => action = Action::ConfirmExit, _ => {} }
-            } else { match k { 'p' => activate(self, "freeplay", now, &mut sounds, &mut action), '\x1b' => activate(self, "back", now, &mut sounds, &mut action), _ => {} } }
+                match k { 'p' => activate(self, "play", now, &mut sounds, &mut action), 'e' => activate(self, "edit", now, &mut sounds, &mut action), 'o' => activate(self, "options", now, &mut sounds, &mut action), 'q' | '\x1b' => action = Action::ConfirmExit, 'f' => action = Action::ToggleFps, _ => {} }
+            } else { match k { 'p' => activate(self, "freeplay", now, &mut sounds, &mut action), 'm' => activate(self, "multiplayer", now, &mut sounds, &mut action), '\x1b' | 'b' => activate(self, "back", now, &mut sounds, &mut action), _ => {} } }
         }
         // top-right music controls (hidden by the intro cover; their manager is visible whenever the bars layer is)
         let (mm, mp) = if self.music_over_dialog { (mouse, music_press) } else { (hm, pressed && !taken) };
@@ -1912,6 +1920,25 @@ mod tests {
     }
 
     #[test]
+    fn idle_play_tier_wakes_on_any_key() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        for i in 0..200 { m.update(i as f64 * 16.0, (5.0, 5.0), 0, &[], (1280, 720), &audio, false); }
+        (m.tier, m.idle) = (Tier::Play, true);
+        // P (+ its any-key marker): one wake-up sound, no Solo
+        let (sounds, action) = m.update(4000.0, (5.0, 5.0), 0, &['p', ANY_KEY], (1280, 720), &audio, false);
+        assert_eq!((sounds, action, m.idle, m.tier), (vec!["menu-osu|menuhit"], Action::None, false, Tier::Play));
+        // awake: P is Solo
+        let (_, action) = m.update(4016.0, (5.0, 5.0), 0, &['p', ANY_KEY], (1280, 720), &audio, false);
+        assert_eq!(action, Action::Solo);
+    }
+
+    #[test]
     fn idle_menu_wakes_only_on_logo_click() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
@@ -1931,7 +1958,7 @@ mod tests {
         m.update(1000.0, (640.0, 360.0), 0, &[], size, &audio, false);
         let (sounds, action) = m.update(1016.0, (640.0, 360.0), 1, &[], size, &audio, false);
         assert!(!m.idle);
-        assert_eq!((sounds, action), (vec!["menuhit"], Action::None));
+        assert_eq!((sounds, action), (vec!["menu-osu|menuhit"], Action::None));
         // after the logo moved left, a click where it overlaps the Play button hits the logo (Play tier), not the button underneath
         for i in 0..40 { m.update(1032.0 + i as f64 * 16.0, (565.0, 210.0), 0, &[], size, &audio, false); }
         assert_eq!(m.tier, Tier::Main);

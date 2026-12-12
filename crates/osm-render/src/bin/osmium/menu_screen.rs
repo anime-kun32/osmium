@@ -213,7 +213,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         let mut keys = vec![];
         for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),
             (Key::KeyV, 'v'), (Key::KeyR, 'r'), (Key::KeyJ, 'j'), (Key::KeyD, 'd'), (Key::ArrowLeft, '\u{2190}'), (Key::ArrowRight, '\u{2192}'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'),
-            (Key::F3, '\u{F003}'), (Key::F4, '\u{F004}'), (Key::F5, '\u{F005}'), (Key::F6, '\u{F006}')] { if win.is_key_pressed(k) { keys.push(c) } }
+            (Key::F3, '\u{F003}'), (Key::F4, '\u{F004}'), (Key::F5, '\u{F005}'), (Key::F6, '\u{F006}'), (Key::KeyF, 'f'), (Key::KeyM, 'm'), (Key::KeyB, 'b')] { if win.is_key_pressed(k) { keys.push(c) } }
+        keys.extend(std::iter::repeat_n(menu::ANY_KEY, win.xna_keys().1.len()));
         ctx.alt_enter(win);
         // arrows the volume overlay used are not track changes
         if taken.keys { keys.retain(|c| !"\u{2190}\u{2192}".contains(*c)) }
@@ -280,6 +281,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             menu::Action::Solo => ctx.fade_out(false),
             // stable's SelectEdit: song select whose pick opens the editor
             menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
+            menu::Action::ToggleFps => { let mut o = ctx.opts.borrow_mut(); let on = o.cfg.bool("FpsCounter", false); o.cfg.set("FpsCounter", if on { "0" } else { "1" }.into()) }
             menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
             menu::Action::Exit => {}
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),
