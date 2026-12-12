@@ -1377,7 +1377,11 @@ impl Ctx<'_> {
                 let doing = if stage == Stage::Render { "Rendering" } else { "Compressing" };
                 notice.progress(&format!("{doing} MP4, please wait... ({pct}%)\nThis might slow down your computer."), now, h);
             }
-            None => notice.end_progress(now),
+            // (else the Triangles intro's download, while it runs)
+            None => match super::lazer_intro::progress() {
+                Some(pct) => notice.progress(&format!("Downloading intro sequence ({pct}%)"), now, h),
+                None => notice.end_progress(now),
+            },
         }
     }
 
