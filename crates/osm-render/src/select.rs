@@ -752,7 +752,7 @@ pub struct SongSelect {
     pub offline: bool, pub friends: std::collections::HashSet<i32>,
     pub lb: crate::leaderboard::Session, pub score_request: Option<(u64, String)>,
     score_info: Vec<(i32, i32)>, score_replays: Vec<bool>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
-    personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: RowHover, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
+    personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: RowHover, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>, top_icon: TopIcon,
     /// the avatars to download (`a.<server>/<id>`) for the caller, when each arrived (this screen's clock); when the rows were shown;
     /// the game clock minus this screen's (the session's requests are timed on it)
     pub avatar_requests: Vec<i32>, avatar_at: HashMap<i32, f64>, rows_at: f64, pub clock_offset: f64,
@@ -952,7 +952,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
-            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: RowHover::IDLE, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: RowHover::IDLE, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, top_icon: TopIcon::default(), avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, cursor_pk: (0, 0), detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -1773,7 +1773,7 @@ impl SongSelect {
         chrome |= on_user;
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)
-        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at) = (self.sel, now); self.show_scores(now, false) }
+        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at) = (self.sel, now); self.update_top_icon(now); self.show_scores(now, false) }
         // rolling clears the beatmap: no leaderboard
         if self.roll.is_some() && (!self.scores.is_empty() || self.personal.is_some() || self.status_icon.is_some() || self.spinner.0) {
             if let Some((i, t)) = self.status_icon.take() { self.status_old = Some((i, t, now, Self::icon_alpha(t, now))) }
@@ -2707,7 +2707,7 @@ impl SongSelect {
         };
         (self.scores, self.score_info, self.online_rows) = (scores, info, self.rank != "Local");
         let n = self.scores.len();
-        if n == 0 { (self.status_icon, self.update_at, self.icon_hover) = (Some((self.status_icon_for(&map), now)), None, (false, now, 0.0)); return }
+        if n == 0 { (self.status_icon, self.update_at, self.icon_hover) = (Some((self.status_icon_for(&map), now)), None, (false, now, 0.0)); return self.update_top_icon(now) }
         if online {
             // the personal best's grade becomes the map's in this mode (not from a Selected Mods leaderboard)
             if let Some(Some(pb)) = personal.as_ref().filter(|_| self.rank != "SelectedMod") {
@@ -2725,6 +2725,13 @@ impl SongSelect {
         let progress = self.clock.map_or(0.0, |(song, off, b)| ((song - off) / b).rem_euclid(1.0));
         let step = (2.0 * beat).clamp(100.0, 5250.0);
         self.pulse = (now + beat * (1.0 - progress) - 150.0, (1050.0 / step).ceil() * step);
+        self.update_top_icon(now);
+    }
+
+    /// stable's `UpdateStatusIcon` (on a beatmap change and after the leaderboard is shown): the top-left icon by the map's status.
+    fn update_top_icon(&mut self, now: f64) {
+        let status = self.lb_map().and_then(|m| self.lb.boards.get(&m).map(|b| b.status)).unwrap_or_else(|| self.selected().map_or(0, |d| d.status as i32));
+        self.top_icon.retarget(status, now);
     }
 
     /// stable's `ClearScores`: the rows go at once, the personal best section fades out over 500 ms.
@@ -3125,13 +3132,15 @@ impl SongSelect {
         let shown = self.roll.as_ref().map(|r| r.info).and_then(|(s, d)| self.sets.get(s)?.get(d));
         let Some(d) = shown.or(self.selected()) else { return self.text(cv, "No beatmaps in Songs/", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
         let head = d.display_title_full(self.unicode);
-        let by = format!("Mapped by {}", d.creator);
+        // (no creator: no line)
+        let by = if d.creator.is_empty() { String::new() } else { self.l("SongSelection_BeatmapInfoCreator").replace("{0}", &d.creator) };
         let len = d.length_ms / rate;
         let (min, sec) = ((len / 60000.0) as i64, ((len % 60000.0) / 1000.0) as i64);
         let b = |v: f64| (v * rate).round();
         let bpm = if d.bpm.0 == d.bpm.1 { format!("{}", b(d.bpm.0)) } else { format!("{}-{} ({})", b(d.bpm.0), b(d.bpm.1), b(d.bpm.2)) };
-        let l3 = format!("Length: {min:02}:{sec:02} BPM: {bpm} Objects: {}", d.circles + d.sliders + d.spinners);
-        let l4 = format!("Circles: {} Sliders: {} Spinners: {}", d.circles, d.sliders, d.spinners);
+        let l3 = self.l("SongSelection_BeatmapInfo").replace("{0:00}", &format!("{min:02}")).replace("{1:00}", &format!("{sec:02}")).replace("{2:0}", &bpm)
+            .replace("{3}", &(d.circles + d.sliders + d.spinners).to_string());
+        let l4 = self.l("SongSelection_BeatmapInfo2").replace("{0}", &d.circles.to_string()).replace("{1}", &d.sliders.to_string()).replace("{2}", &d.spinners.to_string());
         let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
         let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.mania_keys_with(mods)) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
         l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
@@ -3141,8 +3150,12 @@ impl SongSelect {
         let sign = |v: i32| if v > 0 { "+" } else { "" };
         let l6 = (d.offsets != (0, 0)).then(|| self.l("SongSelection_CustomOffset").replace("{0}", sign(d.offsets.0)).replace("{1}", &d.offsets.0.to_string())
             .replace("{2}", sign(d.offsets.1)).replace("{3}", &d.offsets.1.to_string()));
-        let status = match d.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
-        if let Some(sp) = self.tex.status[status].clone() { put(cv, &sp, 12.0, 12.0, (0.5, 0.5), 1.0, WHITE, 1.0, r) }
+        let (tex, alpha, scale, ang) = self.top_icon.at(now);
+        if let Some(sp) = self.tex.status[tex].clone().filter(|_| alpha > 0.0) {
+            let n = cv.cmds.len();
+            put(cv, &sp, 12.0, 12.0, (0.5, 0.5), scale, WHITE, alpha, r);
+            if let Some(Cmd::Sprite { ang: a, .. }) = cv.cmds.get_mut(n) { *a = ang }
+        }
         let a = [fade(0.0, 400.0), fade(100.0, 500.0), fade(200.0, 600.0), fade(200.0, 700.0), fade(300.0, 800.0)];
         self.text(cv, &head, 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, a[0]);
         self.text(cv, &by, 12.0, false, 23.0, 12.0, (0.0, 0.0), WHITE, a[1]);
@@ -4841,3 +4854,59 @@ mod tests {
     }
 }
 
+
+/// The top-left ranked-status icon (stable's `UpdateStatusIcon`): starts transparent on the ranked texture. Every update clears its
+/// animations: ranked / qualified / loved pop (scale 0.92 → 1.4 → 1, 200 ms each, ease in), approved turns in (−0.4 rad → 0, scale
+/// 1.4 → 1, 400 ms, ease out), not submitted fades out (500 ms) shrinking 1 → 0.8 (ease out); the rest keep their scale (0.8 stays
+/// after a not-submitted map, as in stable). Not fading out: a new texture fades in from 0, the same one from its alpha, over 400 ms.
+#[derive(Clone, Copy, Debug)]
+struct TopIcon { tex: usize, at: f64, a0: f32, s0: f32, kind: u8 }
+
+// (kind 4: still, before the first update)
+impl Default for TopIcon { fn default() -> Self { Self { tex: 0, at: f64::NEG_INFINITY, a0: 0.0, s0: 1.0, kind: 4 } } }
+
+impl TopIcon {
+    /// (texture: ranked, approved, loved, unknown; alpha, scale, rotation) at `now`
+    fn at(&self, now: f64) -> (usize, f32, f32, f32) {
+        let t = |ms: f64| ((now - self.at) / ms).clamp(0.0, 1.0) as f32;
+        let ease_in = |x: f32| x * x;
+        let ease_out = |x: f32| x * (2.0 - x);
+        let fade_in = self.a0 + (1.0 - self.a0) * t(400.0);
+        match self.kind {
+            1 => { let s = if now - self.at < 200.0 { 0.92 + 0.48 * ease_in(t(200.0)) } else { 1.4 - 0.4 * ease_in(((now - self.at - 200.0) / 200.0).clamp(0.0, 1.0) as f32) }; (self.tex, fade_in, s, 0.0) }
+            2 => { let e = ease_out(t(400.0)); (self.tex, fade_in, 1.4 - 0.4 * e, -0.4 * (1.0 - e)) }
+            3 => (self.tex, self.a0 * (1.0 - t(500.0)), 1.0 - 0.2 * ease_out(t(500.0)), 0.0),
+            4 => (self.tex, self.a0, self.s0, 0.0),
+            _ => (self.tex, fade_in, self.s0, 0.0),
+        }
+    }
+
+    fn retarget(&mut self, status: i32, now: f64) {
+        let (_, a, s, _) = self.at(now);
+        let tex = match status { 5 | 6 => 1, 4 => 0, 7 => 2, _ => 3 };
+        let kind = match status { 4 | 6 | 7 => 1, 5 => 2, 1 => 3, _ => 0 };
+        *self = if kind == 3 { Self { tex: self.tex, at: now, a0: a, s0: s, kind } } else { Self { tex, at: now, a0: if tex != self.tex { 0.0 } else { a }, s0: s, kind } };
+    }
+}
+
+#[cfg(test)]
+mod top_icon_tests {
+    use super::TopIcon;
+    #[test]
+    fn status_icon_animates_like_stable() {
+        let mut i = TopIcon::default();
+        assert_eq!(i.at(0.0).1, 0.0, "starts transparent");
+        i.retarget(4, 0.0);
+        let (tex, a, s, _) = i.at(200.0);
+        assert_eq!(tex, 0); assert!((a - 0.5).abs() < 1e-6 && (s - 1.4).abs() < 1e-6);
+        assert_eq!(i.at(1000.0), (0, 1.0, 1.0, 0.0));
+        // not submitted: same texture fades out, shrinking to 0.8, which the next unknown map keeps
+        i.retarget(1, 1000.0);
+        assert_eq!(i.at(1500.0), (0, 0.0, 0.8, 0.0));
+        i.retarget(0, 1500.0);
+        assert_eq!(i.at(1700.0), (3, 0.5, 0.8, 0.0));
+        // approved turns in from −0.4 rad at 1.4
+        i.retarget(5, 2000.0);
+        assert_eq!(i.at(2000.0), (1, 0.0, 1.4, -0.4));
+    }
+}
