@@ -2079,6 +2079,8 @@ pub(crate) fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys:
     let unranked = mods & (AUTO | TARGET | osm_render::modselect::LAZER) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k)) || osm_beatmap::score::custom_rate(mods)
         || osm_render::addons::altered();
     if not_submitted || unranked { return false }
+    // a submittable play takes the map off the unplayed list (offline or signed out too): its set's panel turns orange
+    if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == map_path) { d.played = true }
     // offline (no server) nothing is submitted, so no "Loading results..." either; signed out, stable still waits for one
     if !ui.net.enabled() { return false }
     // only with a sign-in does it go anywhere

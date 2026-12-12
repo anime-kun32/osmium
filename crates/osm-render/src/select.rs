@@ -1519,7 +1519,7 @@ impl SongSelect {
             let has = self.groups[g].1.clone().any(|i| self.sets[i].iter().enumerate().any(|(d, m)| self.shown(i, d) && Some(&m.path) == cur));
             return if self.is_open(g) { HEAD_OPEN } else if has { HEAD_SEL } else { HEAD_BLUE };
         }
-        match k.1 { Some(d) if (k.0, d) == self.sel => WHITE, Some(_) => BLUE, None => if self.sets[k.0][0].played { ORANGE } else { PINK } }
+        match k.1 { Some(d) if (k.0, d) == self.sel => WHITE, Some(_) => BLUE, None => if self.sets[k.0].iter().any(|d| d.played) { ORANGE } else { PINK } }
     }
 
     /// the keyboard cursor's panel is brightened ×1.4
