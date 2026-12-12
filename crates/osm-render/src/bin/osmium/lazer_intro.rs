@@ -10,7 +10,10 @@ pub(crate) fn dir(inst: &Path) -> PathBuf { inst.join("Data").join("lazer") }
 pub(crate) fn wanted(ctx: &Ctx) -> bool { osm_render::extras::enabled() && ctx.opts.borrow().cfg.str("IntroSequence") == Some("Triangles") }
 
 /// Every file is in (the track unpacked into `triangles/`).
-fn ready(dir: &Path) -> bool { FILES.iter().all(|f| dir.join(f).is_file()) && dir.join("triangles").join("audio.mp3").is_file() }
+fn ready(dir: &Path) -> bool { current(dir) && FILES.iter().all(|f| dir.join(f).is_file()) && dir.join("triangles").join("audio.mp3").is_file() }
+
+/// The folder's files are from the source in use now (its `source` file says so; written when a download starts).
+fn current(dir: &Path) -> bool { std::fs::read_to_string(dir.join("source")).is_ok_and(|s| s == SOURCE) }
 
 /// The Triangles intro for this start (files in, option on), else `None` (Circles).
 pub(crate) fn load(ctx: &Ctx, voice: bool) -> Option<(osm_render::intro_triangles::Triangles, PathBuf)> {
@@ -39,7 +42,7 @@ pub(crate) fn flash(now: f64) -> f32 {
 }
 
 /// All of `FILES` together, in bytes (the pinned commit's).
-const TOTAL: u64 = 4_360_388;
+const TOTAL: u64 = 4_658_301;
 /// Bytes in so far while the download runs, + 1 (0: not downloading).
 static GOT: AtomicU64 = AtomicU64::new(0);
 
@@ -81,6 +84,11 @@ pub(crate) fn fetch_if_wanted(ctx: &Ctx) {
     if ready(&d) || STARTED.swap(true, Relaxed) { return }
     GOT.store(1, Relaxed);
     std::thread::spawn(move || {
+        // files from another source (an older build's download): all of them go, this folder holds nothing else
+        if !current(&d) {
+            let _ = std::fs::remove_dir_all(&d);
+            if std::fs::create_dir_all(&d).is_err() || std::fs::write(d.join("source"), SOURCE).is_err() { GOT.store(0, Relaxed); return }
+        }
         for f in FILES {
             let path = d.join(f);
             // (one already in counts as done)

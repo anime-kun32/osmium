@@ -8,11 +8,12 @@ use crate::draw::{Canvas, Cmd};
 use osm_assets::Image;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-/// Where the files come from: osu-resources at a fixed commit, by path under its `osu.Game.Resources/`.
-pub const SOURCE: &str = "https://raw.githubusercontent.com/ppy/osu-resources/d59e825576c8458869f6d936f488916006f4cce8/osu.Game.Resources/";
+/// Where the files come from: osu-resources at a fixed commit (the last one with the logo lazer had until early 2024; the ruleset
+/// icons were glyphs of its icon font then), by path under its `osu.Game.Resources/`.
+pub const SOURCE: &str = "https://raw.githubusercontent.com/ppy/osu-resources/900a23eb70dbbe4516834f29ca51b4947b27eaa6/osu.Game.Resources/";
 /// The files the intro needs, kept under the same names in `Data/lazer` (`Tracks/triangles.osz` is unpacked into `triangles/`).
 pub const FILES: &[&str] = &["Tracks/triangles.osz", "Textures/Intro/Triangles/logo-highlight.png", "Textures/Intro/Triangles/logo-background.png",
-    "Textures/Icons/RulesetOsu.png", "Textures/Icons/RulesetTaiko.png", "Textures/Icons/RulesetCatch.png", "Textures/Icons/RulesetMania.png",
+    "Fonts/osuFont.bin", "Fonts/osuFont_0.png",
     "Fonts/Torus/Torus-Light.bin", "Fonts/Torus/Torus-Light_0.png", "Samples/Intro/welcome.mp3", "Samples/Intro/seeya.mp3"];
 
 /// The lazer logo's fade-out: the menu appears and the flash starts (`logo_2`).
@@ -47,8 +48,17 @@ impl Triangles {
         let png = |p: &str| osm_assets::decode_png(&std::fs::read(dir.join(p)).ok()?);
         let font = png("Fonts/Torus/Torus-Light_0.png")?;
         let (glyphs, kerning) = bmfont(&std::fs::read(dir.join("Fonts/Torus/Torus-Light.bin")).ok()?)?;
-        let icons = ["Osu", "Taiko", "Catch", "Mania"].iter().map(|r| png(&format!("Textures/Icons/Ruleset{r}.png")).map(Arc::new)).collect::<Option<Vec<_>>>()?;
-        let (hl, bg) = (png("Textures/Intro/Triangles/logo-highlight.png")?, png("Textures/Intro/Triangles/logo-background.png")?);
+        // the ruleset icons, in ruleset order (osu!, taiko, catch, mania): the icon font's glyphs, cut out of its atlas
+        let (atlas, icon_glyphs) = (png("Fonts/osuFont_0.png")?, bmfont(&std::fs::read(dir.join("Fonts/osuFont.bin")).ok()?)?.0);
+        let icons = ['\u{e000}', '\u{e003}', '\u{e002}', '\u{e001}'].iter().map(|c| {
+            let [x, y, w, h] = icon_glyphs.get(c)?.src.map(|v| v as usize);
+            if w == 0 || h == 0 || x + w > atlas.w as usize || y + h > atlas.h as usize { return None }
+            let rgba = (y..y + h).flat_map(|row| atlas.rgba[(row * atlas.w as usize + x) * 4..][..w * 4].iter().copied()).collect();
+            Some(Arc::new(Image { w: w as u32, h: h as u32, rgba }))
+        }).collect::<Option<Vec<_>>>()?;
+        // the logo's layers: grey = when a texel appears, alpha = its alpha; kept as red / green for `Cmd::Reveal`
+        let layer = |p: &str| { let mut i = png(p)?; for t in i.rgba.chunks_exact_mut(4) { (t[1], t[3]) = (t[3], 255) } Some(i) };
+        let (hl, bg) = (layer("Textures/Intro/Triangles/logo-highlight.png")?, layer("Textures/Intro/Triangles/logo-background.png")?);
         if (hl.w, hl.h) != (bg.w, bg.h) { return None }
         Some(Self { font: Arc::new(font), glyphs, kerning, icons, logo: [Arc::new(hl), Arc::new(bg)], tris: vec![], last_gen: None, rng: seed, voice })
     }
@@ -177,7 +187,9 @@ fn bmfont(b: &[u8]) -> Option<(HashMap<char, Glyph>, HashMap<(char, char), f32>)
     let (mut glyphs, mut kerning) = (HashMap::new(), HashMap::new());
     let mut p = 4;
     while p + 5 <= b.len() {
-        let (kind, n) = (b[p], u32_(b, p + 1) as usize);
+        let (kind, mut n) = (b[p], u32_(b, p + 1) as usize);
+        // (the info block ends with its font name; the icon font's states a byte too many)
+        if kind == 1 { n = 14 + b.get(p + 19..)?.iter().position(|&c| c == 0)? + 1 }
         let d = b.get(p + 5..p + 5 + n)?;
         p += 5 + n;
         match kind {
@@ -200,8 +212,10 @@ mod tests {
 
     #[test]
     fn bmfont_reads_glyphs_and_kerning() {
-        // header, a chars block with 'w' and a kerning block (w, o, -3)
+        // header, an info block, a chars block with 'w' and a kerning block (w, o, -3)
         let mut b = b"BMF\x03".to_vec();
+        // an info block stating one byte more than it has, as the icon font's does
+        b.push(1); b.extend(18u32.to_le_bytes()); b.extend([0; 14]); b.extend(b"ab\0");
         let mut ch = vec![];
         for v in [119u32.to_le_bytes().to_vec(), [544u16, 674, 54, 43].iter().flat_map(|v| v.to_le_bytes()).collect(), [3i16, 41, 59].iter().flat_map(|v| v.to_le_bytes()).collect(), vec![0, 15]] { ch.extend(v) }
         b.push(4); b.extend((ch.len() as u32).to_le_bytes()); b.extend(&ch);
