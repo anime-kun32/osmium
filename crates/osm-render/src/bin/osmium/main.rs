@@ -445,9 +445,13 @@ impl Ctx<'_> {
     fn exit_prompt(&self) {
         use osm_render::dialog::*;
         let o = self.opts.borrow();
-        let text = if self.downloading() { "Exiting will cancel all active downloads!\nAre you sure you want to exit osu!?" } else { "Are you sure you want to exit osu!?" };
+        let text = if self.downloading() { "Exiting will cancel all active downloads!\nAre you sure you want to exit osu!?" }
+            else if self.chat.borrow().unread_private() { "You have unread chat messages.\nAre you sure you want to exit osu!?" } else { "Are you sure you want to exit osu!?" };
         self.dialogs.borrow_mut().show(Dialog::new(osm_render::addons::brand(text)).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
     }
+    /// Exiting asks first: `force` (Esc / Q, the Exit button with the chat open), ConfirmExit, osu!direct downloads queued or running,
+    /// or unread private messages.
+    fn exit_needs_confirm(&self, force: bool) -> bool { force || self.opts.borrow().cfg.bool("ConfirmExit", false) || self.downloading() || self.chat.borrow().unread_private() }
     /// osu!direct downloads queued or running: exiting asks first, whatever ConfirmExit says
     fn downloading(&self) -> bool { self.downloads.borrow().active() }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).

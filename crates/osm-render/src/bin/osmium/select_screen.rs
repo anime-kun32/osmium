@@ -101,7 +101,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         win.update();
         // closing the window runs the Exit transition over song select, then quits; a close during it goes through
         if !ctx.exiting.get() && win.take_close_request() {
-            if ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading() { if !ctx.dialogs.borrow().active() { ctx.exit_prompt() } } else { play(&["!seeya"]); ctx.start_exit() }
+            if ctx.exit_needs_confirm(false) { if !ctx.dialogs.borrow().active() { ctx.exit_prompt() } } else { play(&["!seeya"]); ctx.start_exit() }
         }
         if !win.is_open() { break None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;

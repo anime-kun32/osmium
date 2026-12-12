@@ -560,6 +560,8 @@ impl Chat {
         self.mark_read(now);
     }
 
+    /// A private chat tab (not a #channel) is flashing with unread messages: exiting asks first.
+    pub fn unread_private(&self) -> bool { self.tabs.iter().any(|t| t.alert && !t.name.starts_with('#')) }
     fn set_alert(&mut self, name: &str) { let active = self.active_name(); if let Some(t) = self.tabs.iter_mut().find(|t| t.name == name && t.name != active) { t.alert = true } }
 
     // ---- messages --------------------------------------------------------------------------------------------------------------

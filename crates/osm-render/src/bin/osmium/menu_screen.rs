@@ -239,12 +239,13 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             keys.retain(|c| "zxcvrj\u{2190}\u{2192}\u{F001}\u{F002}\u{F003}\u{F004}\u{F005}\u{F006}".contains(*c));
         }
         m.music_over_dialog = jump.taking_input();
-        m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading();
+        // (the Exit button forces the prompt while the chat is open)
+        m.confirm_exit = ctx.exit_needs_confirm(ctx.chat.borrow().visible());
         m.snow_on = ctx.opts.borrow().cfg.bool("MenuSnow", false);
         m.parallax_on = ctx.opts.borrow().cfg.bool("MenuParallax", true);
         let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out() || jump.taking_input() || !win.mouse_inside());
         play(&sounds);
-        if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
+        if std::mem::take(&mut close) { if ctx.exit_needs_confirm(false) { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
         if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
         // a restart (CompatibilityContext) exits first
         if ctx.restart.get() && m.exit_progress(now).is_none() { play(&m.exit(now)) }
