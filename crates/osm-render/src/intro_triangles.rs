@@ -11,10 +11,15 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 /// Where the files come from: osu-resources at a fixed commit (the last one with the logo lazer had until early 2024; the ruleset
 /// icons were glyphs of its icon font then), by path under its `osu.Game.Resources/`.
 pub const SOURCE: &str = "https://raw.githubusercontent.com/ppy/osu-resources/900a23eb70dbbe4516834f29ca51b4947b27eaa6/osu.Game.Resources/";
+/// The text's font, Exo 2.0 Light (lazer's default typeface when the Triangles intro was made, until it moved to Torus in March
+/// 2020): from the last commit that had it.
+const FONT_SOURCE: &str = "https://raw.githubusercontent.com/ppy/osu-resources/b8fdc589377be1a3e6410196a4c60ba79c5be300/osu.Game.Resources/";
+/// Where `file` (one of `FILES`) is fetched from.
+pub fn url(file: &str) -> String { format!("{}{file}", if file.starts_with("Fonts/Exo2.0") { FONT_SOURCE } else { SOURCE }) }
 /// The files the intro needs, kept under the same names in `Data/lazer` (`Tracks/triangles.osz` is unpacked into `triangles/`).
 pub const FILES: &[&str] = &["Tracks/triangles.osz", "Textures/Intro/Triangles/logo-highlight.png", "Textures/Intro/Triangles/logo-background.png",
     "Fonts/osuFont.bin", "Fonts/osuFont_0.png",
-    "Fonts/Torus/Torus-Light.bin", "Fonts/Torus/Torus-Light_0.png", "Samples/Intro/welcome.mp3", "Samples/Intro/seeya.mp3"];
+    "Fonts/Exo2.0-Light.bin", "Fonts/Exo2.0-Light_0.png", "Samples/Intro/welcome.mp3", "Samples/Intro/seeya.mp3"];
 
 /// The lazer logo's fade-out: the menu appears and the flash starts (`logo_2`).
 pub const LIFT_MS: f64 = 3000.0;
@@ -46,8 +51,8 @@ impl Triangles {
     /// The intro from the files in `dir` (`Data/lazer`); `None` if any is missing or broken.
     pub fn load(dir: &Path, seed: u64, voice: bool) -> Option<Self> {
         let png = |p: &str| osm_assets::decode_png(&std::fs::read(dir.join(p)).ok()?);
-        let font = png("Fonts/Torus/Torus-Light_0.png")?;
-        let (glyphs, kerning) = bmfont(&std::fs::read(dir.join("Fonts/Torus/Torus-Light.bin")).ok()?)?;
+        let font = png("Fonts/Exo2.0-Light_0.png")?;
+        let (glyphs, kerning) = bmfont(&std::fs::read(dir.join("Fonts/Exo2.0-Light.bin")).ok()?)?;
         // the ruleset icons, in ruleset order (osu!, taiko, catch, mania): the icon font's glyphs, cut out of its atlas
         let (atlas, icon_glyphs) = (png("Fonts/osuFont_0.png")?, bmfont(&std::fs::read(dir.join("Fonts/osuFont.bin")).ok()?)?.0);
         let icons = ['\u{e000}', '\u{e003}', '\u{e002}', '\u{e001}'].iter().map(|c| {
@@ -139,7 +144,7 @@ impl Triangles {
         }
     }
 
-    /// The text centred (its 10-unit bottom padding lifts it 5 units), Torus Light 42 with a 20 % black shadow 0.06 x size below.
+    /// The text centred (its 10-unit bottom padding lifts it 5 units), Exo 2.0 Light 42 with a 20 % black shadow 0.06 x size below.
     fn draw_text(&self, cv: &mut Canvas, text: &str, spacing: f32, u: f32, (cx, cy): (f32, f32)) {
         let k = TEXT_SIZE / 100.0;
         let mut quads = vec![];

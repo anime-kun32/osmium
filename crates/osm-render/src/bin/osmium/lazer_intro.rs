@@ -42,7 +42,7 @@ pub(crate) fn flash(now: f64) -> f32 {
 }
 
 /// All of `FILES` together, in bytes (the pinned commit's).
-const TOTAL: u64 = 4_658_301;
+const TOTAL: u64 = 4_574_821;
 /// Bytes in so far while the download runs, + 1 (0: not downloading).
 static GOT: AtomicU64 = AtomicU64::new(0);
 
@@ -93,7 +93,7 @@ pub(crate) fn fetch_if_wanted(ctx: &Ctx) {
             let path = d.join(f);
             // (one already in counts as done)
             if let Ok(m) = path.metadata() { GOT.fetch_add(m.len(), Relaxed); continue }
-            if fetch(&format!("{SOURCE}{f}"), &path).is_none() { eprintln!("Triangles intro: couldn't fetch {f}"); GOT.store(0, Relaxed); return }
+            if fetch(&osm_render::intro_triangles::url(f), &path).is_none() { eprintln!("Triangles intro: couldn't fetch {f}"); GOT.store(0, Relaxed); return }
         }
         let mut bad = vec![];
         match osm_assets::import::unzip(&d.join("Tracks/triangles.osz"), &d.join("triangles"), &mut bad) {
