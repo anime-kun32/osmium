@@ -1178,6 +1178,17 @@ impl Window {
     /// Files dropped on the window (stable's `DragDrop` handler) since the last call; `push_dropped` queues more.
     pub fn take_dropped(&mut self) -> Vec<std::path::PathBuf> { std::mem::take(&mut self.sh.lock().unwrap().dropped) }
     pub fn push_dropped(&mut self, p: std::path::PathBuf) { self.sh.lock().unwrap().dropped.push(p) }
+    /// For another thread: queues a file as a drop and, when the window is minimized, restores and raises it (stable's IPC
+    /// `HandleArguments` from a second launch).
+    // shortcut: stable restores only when the file is accepted (its mode isn't Unknown); this restores for any file, upgrade if it matters
+    pub fn opener(&self) -> impl Fn(std::path::PathBuf) + Send + 'static {
+        let sh = self.sh.clone();
+        move |p| {
+            let mut g = sh.lock().unwrap();
+            g.dropped.push(p);
+            if let Some(w) = g.gl.as_ref().map(|g| g.window.clone()).filter(|w| w.is_minimized() == Some(true)) { w.set_minimized(false); w.focus_window() }
+        }
+    }
     /// A close request (X / Alt+F4) not taken yet: clears it and reopens the window, for callers that run stable's exit sequence instead
     /// (stable's close handler cancels FormClosing outside Exit mode).
     pub fn take_close_request(&mut self) -> bool {

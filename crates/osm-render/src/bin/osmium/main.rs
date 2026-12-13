@@ -29,6 +29,8 @@ mod select_screen;
 mod play;
 mod rank;
 mod addons;
+#[cfg(all(unix, not(target_os = "android")))]
+mod single_instance;
 
 use frame::*;
 use online_ui::*;
@@ -717,6 +719,9 @@ fn game_main() {
             Err(e) => eprintln!("osmium: couldn't copy itself to the default folder ({e}); running from here"),
         }
     }
+    // a game already running gets the start-up file and this launch ends (not for a video export, which runs beside it)
+    #[cfg(all(unix, not(target_os = "android")))]
+    let instance = if a.first().is_some_and(|f| f == "--render") { None } else { single_instance::claim(a.first().filter(|s| s.parse::<usize>().is_err()).map(String::as_str)) };
     // the data folder (Songs, Skins, cfg, dbs): `OSMIUM_DATA` when set (e.g. a stable install), else osmium's own. The osu! install the
     // game files come from is separate (`OSU_PATH`, `osm_assets::local`).
     let inst = match osm_assets::env_var("OSMIUM_DATA").map(PathBuf::from).map_or_else(default_dir, Ok).and_then(data_folder) {
@@ -757,6 +762,8 @@ fn game_main() {
     // the window first: the sprite resolution depends on its height. CompatibilityContext asks for GLES (stable's ANGLE)
     #[cfg_attr(any(target_os = "wasi", target_os = "cafe"), allow(unused_mut))]
     let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), hdr_output(&cfg), builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    #[cfg(all(unix, not(target_os = "android")))]
+    if let Some(l) = instance { single_instance::serve(l, win.opener()) }
     if hdr_output(&cfg) { eprintln!("osmium: HDR output {}", if win.hdr() { "on (scRGB)" } else { "unavailable here (SDR)" }) }
     // Threading mode (as in lazer). Multi-threaded: this thread keeps the window's events (input), the game runs on the update
     // thread and GL on the draw thread. Single-threaded: all of it here.
