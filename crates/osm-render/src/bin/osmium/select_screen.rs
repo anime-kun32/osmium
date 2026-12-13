@@ -374,6 +374,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
                 // starting with Ctrl held adds Autoplay (Ctrl+Shift: Cinema too); the Player checks the mods against the play mode
                 use osm_render::modselect::{normalize_in, AUTO, CINEMA};
                 if ctrl { ctx.mods.set(normalize_in(ctx.mods.get() | AUTO | if sel.shift { CINEMA } else { 0 }, 0, sel.play_mode)) }
+                // an instant mode change marks the fade idle first, so a fade-in in progress goes on from its level in the player
+                let (v, _, ft) = ctx.fade.get();
+                ctx.fade.set((v, Fade::Idle, ft));
                 sel.start_play(now); break Some(p)
             }
             Action::Back => { ctx.edit_select.set(false); leaving = Some(None); ctx.fade_out(false) }
