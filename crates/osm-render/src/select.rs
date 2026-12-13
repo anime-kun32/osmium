@@ -229,7 +229,8 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> { rescan(inst, sort, vec!
 
 /// One .osu file's map: its header and difficulty from the file, ids, offsets, grades, ratings, dates and flags from osu!.db's entry `e`.
 pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> Option<Diff> {
-    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(path).ok()?));
+    let bytes = std::fs::read(path).ok()?;
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
     let d = path.parent()?;
     let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
     let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -253,7 +254,8 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
     Some(Diff { search, ids, drain: [bm.drain_length, bm.real_drain_length], db_drain: e.map(|e| e.drain_time), title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
         db_visual: e.map_or([false; 5], |e| [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override]),
-        md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or_else(|| file_ticks(path), |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
+        // a map new to osu!.db gets its file's checksum at once (stable's header pass), so replays / scores find it before a restart
+        md5: e.map_or_else(|| crate::bancho::md5_hex(&bytes), |e| e.md5.clone()), date: e.map_or_else(|| file_ticks(path), |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
         top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
         title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
         title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
