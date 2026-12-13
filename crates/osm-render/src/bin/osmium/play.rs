@@ -1019,6 +1019,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             let mut events = if loaded_at.is_some() { replay_overlay.update(now, &input) } else { vec![] };
             let typing = typing || replay_overlay.typing();
             if (replaying || generated) && !taken.keys && !typing && win.is_key_pressed(Key::KeyF) { events.push(Event::Clicked(Button::Speed)) }
+            // osmium's F3 while watching: the Export button (render to a video), unless mania's scroll speed keys own F3
+            let f3_speed = mania && { let b = &ctx.opts.borrow().binds; [b.key(MANIA_FASTER), b.key(MANIA_SLOWER)].contains(&"F3") };
+            if (replaying || generated) && !taken.keys && !typing && !f3_speed && loaded_at.is_some() && win.is_key_pressed(Key::F3) { events.push(Event::Clicked(Button::Export)) }
             // the music's position before a playback rate change this frame (restarted there at the new rate below)
             let mut retempo = None;
             // while watching, the mod icons are clickable: Flashlight / the speed mods toggle off and on ("bypassed": the icon at half
