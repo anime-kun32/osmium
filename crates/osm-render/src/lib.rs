@@ -299,6 +299,12 @@ struct EventCache {
     meter: Vec<(i32, [u8; 3])>,
     /// per event: index of the first event of its combo run (all combos > 0, or all 0)
     runs: Vec<usize>,
+    /// osu! circle and slider head hits for a lazer layout's `AimErrorMeter`
+    aim: Vec<skinned::AimHit>,
+    /// (time, grade) of each judgement that changed the running grade (the live rank display)
+    grades: Vec<(i32, osm_beatmap::score::Grade)>,
+    /// per event: the highest combo up to it
+    best_combo: Vec<i32>,
 }
 
 impl Scene {
@@ -446,6 +452,12 @@ impl Scene {
             } else { ev.iter().filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0 && e.obj < self.objs.len()).map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect() },
             meter: ev.iter().filter(|e| e.code != 0 && !(mania && e.code == osm_beatmap::mania::judge::HOLD_BREAK)).filter_map(|e| Some((e.t, skinned::meter_colour(e.code)?))).collect(),
             runs,
+            aim: self.aim_hits(),
+            best_combo: ev.iter().scan(0, |m, e| { *m = (*m).max(e.combo); Some(*m) }).collect(),
+            grades: {
+                let mut cur = osm_beatmap::score::grade(1, 0, 0, 0, self.mods);
+                ev.iter().filter(|e| self.judged_count(e) > 0).filter_map(|e| { let g = self.grade_of(e); (g != cur).then(|| { cur = g; (e.t, g) }) }).collect()
+            },
         }
     }
 

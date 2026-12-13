@@ -1957,19 +1957,18 @@ impl Scene {
     /// The live rank display's grade at `t` and when it last changed (lazer's `LegacyRankDisplay`: a new grade shows once 1500 ms passed since
     /// the last change; nothing judged yet = the grade of a perfect start).
     fn shown_rank(&self, t: i32) -> (osm_beatmap::score::Grade, Option<i32>) {
-        let ev = &self.judged.events;
         let perfect = osm_beatmap::score::grade(1, 0, 0, 0, self.mods);
         let (mut shown, mut last, mut cur, mut since) = (perfect, None::<i32>, perfect, i32::MIN / 2);
         let settle = |shown: &mut osm_beatmap::score::Grade, last: &mut Option<i32>, cur, since: i32, x: i32| if cur != *shown {
             let when = last.map_or(since, |l| since.max(l + 1500));
             if when <= x { (*shown, *last) = (cur, Some(when)) }
         };
-        for e in &ev[..ev.partition_point(|e| e.t <= t)] {
-            if self.judged_count(e) <= 0 { continue }
-            settle(&mut shown, &mut last, cur, since, e.t);
-            let g = self.grade_of(e);
-            if g != cur { (cur, since) = (g, e.t) }
-            settle(&mut shown, &mut last, cur, since, e.t);
+        // (settling at only the grade changes is the same as at every judgement: the time a grade shows doesn't depend on when it's checked)
+        let changes = &self.ev.grades;
+        for &(at, g) in &changes[..changes.partition_point(|c| c.0 <= t)] {
+            settle(&mut shown, &mut last, cur, since, at);
+            if g != cur { (cur, since) = (g, at) }
+            settle(&mut shown, &mut last, cur, since, at);
         }
         settle(&mut shown, &mut last, cur, since, t);
         (shown, last)
@@ -2075,8 +2074,8 @@ impl Scene {
         // to its right, bottoms lined up, all in #ffffdd; lazer's Venera Bold drawn as stable's Aller Bold (as the text items)
         let longest = self.places(sp, Hud::LongestCombo);
         if longest.iter().any(|p| *p != Place::Native) {
-            let shown = &self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)];
-            let best = shown.iter().map(|e| e.combo).max().unwrap_or(0).max(0);
+            let shown = self.judged.events.partition_point(|e| e.t <= t);
+            let best = shown.checked_sub(1).and_then(|i| self.ev.best_combo.get(i)).copied().unwrap_or(0).max(0);
             for p in longest {
                 let Place::At(item) = p else { continue };
                 let k = s * item.scale.1.abs().max(1e-3);
@@ -2152,41 +2151,20 @@ impl Scene {
         if places.is_empty() { return }
         const INNER: f32 = 0.85;
         let out_quint = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(5);
-        let radius = osm_beatmap::judge::lazer::radius(self.cs_scale * 5.0 + 5.0);
         let (s, _) = hud_layout::units(cv.w, cv.h);
+        // unit circle steps: (sin, cos) of π i/8 (capsule ends), (cos, sin) of τ i/64 (discs)
+        let half_turn: [(f32, f32); 9] = std::array::from_fn(|i| (std::f32::consts::PI * i as f32 / 8.0).sin_cos());
+        let full_turn: [(f32, f32); 65] = std::array::from_fn(|i| { let (sn, cs) = (std::f32::consts::TAU * i as f32 / 64.0).sin_cos(); (cs, sn) });
         for p in places {
             let Place::At(item) = p else { continue };
             let set = item.aim;
-            // the markers: (hit time, position (−0.5..0.5 of the box), colour, quick fade start)
-            struct Marker { at: i32, pos: (f32, f32), rgb: [f32; 3], quick: Option<i32> }
-            let mut markers: Vec<Marker> = vec![];
-            let (mut average, mut avg_move): (Option<(f32, f32)>, ((f32, f32), (f32, f32), i32)) = (None, ((0.0, 0.0), (0.0, 0.0), i32::MIN));
-            let mut last_obj: Option<(f32, f32)> = None;
-            let ends = |m: &Marker| m.quick.map_or(m.at + 5100, |q| q + 300);
-            for e in &self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)] {
-                let Some(aim) = e.aim.filter(|_| e.code > 0 && matches!(e.part, osm_beatmap::judge::Part::Circle | osm_beatmap::judge::Part::Head)) else { continue };
-                let Some(o) = self.objs.get(e.obj) else { continue };
-                if markers.iter().filter(|m| ends(m) > e.t).count() > 30 {
-                    if let Some(old) = markers.iter_mut().find(|m| ends(m) > e.t + 330) { old.quick = Some(e.t) }
-                }
-                let hit = match last_obj.filter(|_| set.normalised) {
-                    Some(prev) => {
-                        let a1 = (o.y - aim.1).atan2(aim.0 - o.x) as f64;
-                        let a2 = (o.y - prev.1).atan2(prev.0 - o.x) as f64;
-                        let a = a2 - a1 - 45f64.to_radians();
-                        let d = (aim.0 - o.x).hypot(aim.1 - o.y) / radius;
-                        (-d * a.cos() as f32 * INNER / 2.0, -d * a.sin() as f32 * INNER / 2.0)
-                    }
-                    None => ((aim.0 - o.x) / radius / 2.0 * INNER, (aim.1 - o.y) / radius / 2.0 * INNER),
-                };
-                let hit = (hit.0.clamp(-0.5, 0.5), hit.1.clamp(-0.5, 0.5));
-                let d = hit.0.hypot(hit.1);
-                let rgb = if d >= 0.5 * INNER { [237.0, 17.0, 33.0] } else if d >= 0.35 * INNER { [255.0, 204.0, 34.0] } else if d >= 0.2 * INNER { [136.0, 179.0, 0.0] } else { [102.0, 204.0, 255.0] };
-                markers.push(Marker { at: e.t, pos: hit, rgb, quick: None });
-                let now = { let (f, to, at) = avg_move; let k = out_quint((e.t - at) as f32 / 800.0); (f.0 + (to.0 - f.0) * k, f.1 + (to.1 - f.1) * k) };
-                let avg = average.map_or(hit, |a| (0.1 * hit.0 + 0.9 * a.0, 0.1 * hit.1 + 0.9 * a.1));
-                (average, avg_move, last_obj) = (Some(avg), (now, avg, e.t), Some((o.x, o.y)));
-            }
+            // the markers shown at `t` (hits from the last 5.1 s; a quick fade only once it began), and the average marker's last move
+            let hits = &self.ev.aim[..self.ev.aim.partition_point(|h| h.t <= t)];
+            let style = set.normalised as usize;
+            let avg_move = hits.last().map_or(((0.0, 0.0), (0.0, 0.0), i32::MIN), |h| (h.avg[style].0, h.avg[style].1, h.t));
+            let quick = |h: &AimHit| h.quick.filter(|q| *q <= t);
+            let ends = |h: &AimHit| quick(h).map_or(h.t + 5100, |q| q + 300);
+            let markers = &hits[hits.partition_point(|h| h.t + 5100 <= t)..];
             // Absolute: the meter upright about its box centre
             let n = Native { at: (0.0, 0.0), k: s, rot: 0.0 };
             let b = Bounds::new(100.0, 100.0);
@@ -2206,19 +2184,18 @@ impl Scene {
                 let r = thick.min(len) / 2.0;
                 let half = (len / 2.0 - r).max(0.0);
                 let (ax, ay) = (ang.sin(), -ang.cos());
-                let mut pts = vec![];
+                let mut pts = Vec::with_capacity(18);
                 for (end, dir) in [(half, 0.0f32), (-half, std::f32::consts::PI)] {
-                    for i in 0..=8 {
-                        let a = ang - std::f32::consts::FRAC_PI_2 + dir + std::f32::consts::PI * i as f32 / 8.0;
-                        pts.push((c.0 + ax * end + r * a.sin(), c.1 + ay * end - r * a.cos()));
-                    }
+                    let (sb, cb) = (ang - std::f32::consts::FRAC_PI_2 + dir).sin_cos();
+                    // (each end's half circle: its start angle plus the table's steps)
+                    for &(si, ci) in &half_turn { pts.push((c.0 + ax * end + r * (sb * ci + cb * si), c.1 + ay * end - r * (cb * ci - sb * si))) }
                 }
                 let tris = (1..pts.len() - 1).flat_map(|i| [pts[0], pts[i], pts[i + 1]]).collect();
                 cv.cmds.push(Cmd::Tris { pts: tris, rgb, alpha: alpha * layer_a, additive: false });
             };
             let disc = |cv: &mut Canvas, r0: f32, r1: f32, rgb: [f32; 3], alpha: f32| {
                 let c = at(0.0, 0.0);
-                let pt = |r: f32, i: usize| { let a = std::f32::consts::TAU * i as f32 / 64.0; (c.0 + r * k * a.cos(), c.1 + r * k * a.sin()) };
+                let pt = |r: f32, i: usize| (c.0 + r * k * full_turn[i].0, c.1 + r * k * full_turn[i].1);
                 let tris = (0..64).flat_map(|i| [pt(r0, i), pt(r1, i), pt(r1, i + 1), pt(r0, i), pt(r1, i + 1), pt(r0, i + 1)]).collect();
                 cv.cmds.push(Cmd::Tris { pts: tris, rgb, alpha: alpha * layer_a, additive: false });
             };
@@ -2239,24 +2216,70 @@ impl Scene {
             for (thick, alpha, a) in [(2.0, 0.5, 0.0), (2.0, 0.5, 90.0), (1.0, 0.2, 45.0), (1.0, 0.2, 135.0)] {
                 capsule(cv, at(0.0, 0.0), 100.0 * INNER * 0.9, thick, turn + deg(a), [255.0; 3], alpha);
             }
-            for m in &markers {
-                let dt = (t - m.at) as f32;
+            for m in markers {
+                let dt = (t - m.t) as f32;
                 if t >= ends(m) { continue }
+                let pos = m.pos[style];
+                let d = pos.0.hypot(pos.1);
+                let rgb = if d >= 0.5 * INNER { [237.0, 17.0, 33.0] } else if d >= 0.35 * INNER { [255.0, 204.0, 34.0] } else if d >= 0.2 * INNER { [136.0, 179.0, 0.0] } else { [102.0, 204.0, 255.0] };
                 // grows in over 100 ms, then fades out over 5 s; a quick fade stops it where it was and fades that out over 300 ms
                 let frame = |x: f32| if x < 100.0 { (out_quint(x / 100.0), out_quint(x / 100.0)) } else { (1.0 - (x - 100.0) / 5000.0, 1.0) };
-                let (alpha, size) = match m.quick {
-                    Some(q) => { let (a, sz) = frame((q - m.at) as f32); (a * (1.0 - (t - q) as f32 / 300.0), sz) }
+                let (alpha, size) = match quick(m) {
+                    Some(q) => { let (a, sz) = frame((q - m.t) as f32); (a * (1.0 - (t - q) as f32 / 300.0), sz) }
                     None => frame(dt),
                 };
                 let size = size * set.hit_size;
-                let c = at(m.pos.0 * 100.0, m.pos.1 * 100.0);
-                for a in [-45.0, 45.0] { capsule(cv, c, size, size * 0.25, deg(a + if set.hit_plus { 45.0 } else { 0.0 }), m.rgb, alpha.max(0.0)) }
+                let c = at(pos.0 * 100.0, pos.1 * 100.0);
+                for a in [-45.0, 45.0] { capsule(cv, c, size, size * 0.25, deg(a + if set.hit_plus { 45.0 } else { 0.0 }), rgb, alpha.max(0.0)) }
             }
             let (f, to, at0) = avg_move;
             let kk = if at0 == i32::MIN { 1.0 } else { out_quint((t - at0) as f32 / 800.0) };
             let c = at((f.0 + (to.0 - f.0) * kk) * 100.0, (f.1 + (to.1 - f.1) * kk) * 100.0);
             for a in [0.0, 90.0] { capsule(cv, c, set.average_size, set.average_size * 0.25, deg(a + if set.average_plus { 0.0 } else { 45.0 }), [255.0; 3], 1.0) }
         }
+    }
+
+    /// `AimErrorMeter`'s markers for the whole event list (`EventCache::aim`; nothing here depends on the frame's time).
+    pub(crate) fn aim_hits(&self) -> Vec<AimHit> {
+        const INNER: f32 = 0.85;
+        let out_quint = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(5);
+        let radius = osm_beatmap::judge::lazer::radius(self.cs_scale * 5.0 + 5.0);
+        let ends = |h: &AimHit| h.quick.map_or(h.t + 5100, |q| q + 300);
+        let mut hits: Vec<AimHit> = vec![];
+        // the markers still showing (a marker that has ended never shows or counts again)
+        let mut live: Vec<usize> = vec![];
+        let mut average: [Option<(f32, f32)>; 2] = [None; 2];
+        let mut avg_move = [((0.0, 0.0), (0.0, 0.0), i32::MIN); 2];
+        let mut last_obj: Option<(f32, f32)> = None;
+        for e in self.judged.events.iter() {
+            let Some(aim) = e.aim.filter(|_| e.code > 0 && matches!(e.part, osm_beatmap::judge::Part::Circle | osm_beatmap::judge::Part::Head)) else { continue };
+            let Some(o) = self.objs.get(e.obj) else { continue };
+            live.retain(|&i| ends(&hits[i]) > e.t);
+            if live.len() > 30 {
+                if let Some(&old) = live.iter().find(|&&i| ends(&hits[i]) > e.t + 330) { hits[old].quick = Some(e.t) }
+            }
+            let absolute = ((aim.0 - o.x) / radius / 2.0 * INNER, (aim.1 - o.y) / radius / 2.0 * INNER);
+            let normalised = last_obj.map_or(absolute, |prev| {
+                let a1 = (o.y - aim.1).atan2(aim.0 - o.x) as f64;
+                let a2 = (o.y - prev.1).atan2(prev.0 - o.x) as f64;
+                let a = a2 - a1 - 45f64.to_radians();
+                let d = (aim.0 - o.x).hypot(aim.1 - o.y) / radius;
+                (-d * a.cos() as f32 * INNER / 2.0, -d * a.sin() as f32 * INNER / 2.0)
+            });
+            let pos = [absolute, normalised].map(|h| (h.0.clamp(-0.5, 0.5), h.1.clamp(-0.5, 0.5)));
+            let avg = [0, 1].map(|s| {
+                let (f, to, at) = avg_move[s];
+                let k = out_quint((e.t - at) as f32 / 800.0);
+                let now = (f.0 + (to.0 - f.0) * k, f.1 + (to.1 - f.1) * k);
+                let a = average[s].map_or(pos[s], |a| (0.1 * pos[s].0 + 0.9 * a.0, 0.1 * pos[s].1 + 0.9 * a.1));
+                (average[s], avg_move[s]) = (Some(a), (now, a, e.t));
+                (now, a)
+            });
+            last_obj = Some((o.x, o.y));
+            live.push(hits.len());
+            hits.push(AimHit { t: e.t, pos, quick: None, avg });
+        }
+        hits
     }
 
     pub(crate) fn draw_break_rank(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, layer_a: f32, acc_y: f32) {
@@ -2318,6 +2341,11 @@ fn meter_alpha(t: i32, last: i32) -> (f32, f32) {
     let a = (1.0 - 0.04 * ((t - last - 4000).max(0) as f32 / (1000.0 / 60.0))).max(0.0);
     (a, 1.0 - (0.8 - 4.0 * a).max(0.0))
 }
+
+/// One `AimErrorMeter` marker: a circle or slider head hit at `t`, where the cursor was against the object (−0.5..0.5 of the meter) as hit
+/// and relative to the movement into it (`[Absolute, Normalised]`), when a quick fade began (more than 30 showing), and the average
+/// marker's move at it (from, to).
+pub(crate) struct AimHit { pub t: i32, pub pos: [(f32, f32); 2], pub quick: Option<i32>, pub avg: [((f32, f32), (f32, f32)); 2] }
 
 /// A score change's colour on the Colour meter: misses red, hits by result (osu!, taiko and catch codes, mania judgements); None for changes
 /// without one (ticks, slider heads / ends, spinner spins).

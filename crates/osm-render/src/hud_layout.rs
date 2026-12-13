@@ -140,7 +140,7 @@ impl Item {
             Kind::AttributeText => {
                 let a = self.text.attribute.min(13);
                 let mut s = self.text.text.replace("{Label}", ATTRIBUTES[a].1).replace("{Value}", &info.attributes[a]);
-                for (i, (key, _)) in ATTRIBUTES.iter().enumerate() { s = s.replace(&format!("{{{key}}}"), &info.attributes[i]) }
+                if s.contains('{') { for (i, (key, _)) in ATTRIBUTES.iter().enumerate() { s = s.replace(&format!("{{{key}}}"), &info.attributes[i]) } }
                 s
             }
             _ => return None,
@@ -374,8 +374,14 @@ pub fn places<'a>(l: Option<&'a Layout>, rs: &str, kind: Kind) -> Vec<Place<'a>>
 /// Replaces the commands from `from` (one item drawn the stable way, as `native` says) with a copy per place.
 pub fn place(cv: &mut Canvas, from: usize, places: &[Place], native: Native, b: Bounds) {
     if places == [Place::Native] { return }
-    let drawn: Vec<Cmd> = cv.cmds.drain(from..).collect();
     let (s, parent) = units(cv.w, cv.h);
+    // (one copy, the common case: moved where they are, no copying)
+    if let [Place::At(item)] = places {
+        let m = transform(item, native, b, s, parent);
+        for c in &mut cv.cmds[from..] { *c = apply(&m, std::mem::replace(c, Cmd::Blur(0.0))) }
+        return
+    }
+    let drawn: Vec<Cmd> = cv.cmds.drain(from..).collect();
     for p in places {
         let Place::At(item) = p else { cv.cmds.extend(drawn.iter().cloned()); continue };
         let m = transform(item, native, b, s, parent);
@@ -418,11 +424,11 @@ fn transform(item: &Item, n: Native, b: Bounds, s: f32, parent: (f32, f32)) -> A
     let anchor = (frac(item.anchor, 8) * parent.0, frac(item.anchor, 1) * parent.1);
     // a legacy counter standing in for a lazer one: its text as tall as the lazer one's
     let fit = item.fit_height.filter(|_| b.h > 0.0).map_or(1.0, |f| f / b.h);
-    let item = &Item { scale: (item.scale.0 * fit, item.scale.1 * fit), ..item.clone() };
+    let scale = (item.scale.0 * fit, item.scale.1 * fit);
     let (sr, cr) = item.rot.to_radians().sin_cos();
     let (sn, cn) = (-n.rot).sin_cos();
     // R S Rn⁻¹ · s / k
-    let rs = [cr * item.scale.0, -sr * item.scale.1, sr * item.scale.0, cr * item.scale.1];
+    let rs = [cr * scale.0, -sr * scale.1, sr * scale.0, cr * scale.1];
     let ninv = [cn, -sn, sn, cn];
     let k = s / n.k;
     let l = [(rs[0] * ninv[0] + rs[1] * ninv[2]) * k, (rs[0] * ninv[1] + rs[1] * ninv[3]) * k, (rs[2] * ninv[0] + rs[3] * ninv[2]) * k, (rs[2] * ninv[1] + rs[3] * ninv[3]) * k];
