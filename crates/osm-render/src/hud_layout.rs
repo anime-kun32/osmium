@@ -347,6 +347,30 @@ pub fn rounded_fill(img: &osm_assets::Image, w: u32, h: u32, r: f32) -> osm_asse
     osm_assets::Image { w, h, rgba }
 }
 
+/// The Argon wedge's shape baked white at `kx` x `ky` px per unit: a `bw` x `bh` unit box with 10 unit corners, its rows shifted by
+/// `−shear · y` units (y down from the top), alpha rising from 0 at the top to 0.25 at the bottom; edges antialiased by pixel coverage.
+/// The image's left edge is at x = min(0, −shear · bh) units.
+pub fn wedge(bw: f32, bh: f32, shear: f32, kx: f32, ky: f32) -> osm_assets::Image {
+    let x0 = (-shear * bh).min(0.0);
+    let (w, h) = (((bw + shear.abs() * bh) * kx).ceil().max(1.0) as u32, (bh * ky).ceil().max(1.0) as u32);
+    let radius = 10.0f32.min(bw / 2.0).min(bh / 2.0);
+    let (hx, hy) = (0.5 / kx, 0.5 / ky);
+    let overlap = |c: f32, half: f32, lo: f32, hi: f32| ((c + half).min(hi) - (c - half).max(lo)).clamp(0.0, 2.0 * half) / (2.0 * half);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for j in 0..h {
+        let v = (j as f32 + 0.5) / ky;
+        // the rounded corners: inset near the top and bottom
+        let d = (radius - v).max(v - (bh - radius)).max(0.0);
+        let inset = radius - (radius * radius - d * d).max(0.0).sqrt();
+        let row = overlap(v, hy, 0.0, bh) * 0.25 * v.clamp(0.0, bh) / bh;
+        for i in 0..w {
+            let x = x0 + (i as f32 + 0.5) / kx + shear * v;
+            rgba.extend_from_slice(&[255, 255, 255, (255.0 * row * overlap(x, hx, inset, bw - inset)).round() as u8]);
+        }
+    }
+    osm_assets::Image { w, h, rgba }
+}
+
 /// `img` fitted inside a `w` x `h` px box over `bg` (centred, aspect kept: lazer's `FillMode.Fit`; the team flag's dark backing).
 pub fn fit_on(img: &osm_assets::Image, w: u32, h: u32, bg: [u8; 3]) -> osm_assets::Image {
     let k = (img.w.max(1) as f32 / w as f32).max(img.h.max(1) as f32 / h as f32); // source texels per output px
@@ -533,6 +557,11 @@ mod tests {
         assert_eq!((a.kind, a.size, a.corner_radius), (Kind::Avatar, (Some(80.0), Some(60.0)), 0.5));
         let flag = Layout::parse(r#"[ { "Type": "osu.Game.Screens.Play.HUD.PlayerFlag, osu.Game", "Width": 60.0 } ]"#).unwrap();
         assert_eq!(flag.global.as_ref().unwrap()[0].kind, Kind::Flag);
+        // the wedge: transparent at the top, 0.25 at the bottom middle, its sheared-off corner empty
+        let wg = wedge(40.0, 20.0, 0.8, 1.0, 1.0);
+        assert_eq!((wg.w, wg.h), (56, 20));
+        let a = |x: u32, y: u32| wg.rgba[((y * wg.w + x) * 4 + 3) as usize];
+        assert!(a(28, 0) < 5 && (55..=64).contains(&a(28, 19)) && a(0, 0) == 0 && a(55, 19) == 0, "{} {}", a(28, 0), a(28, 19));
         assert_eq!(most_common_beat_length(&[tp(500.0, 500.0), tp(1000.0, 300.0)], 4000.0), 300.0);
     }
 

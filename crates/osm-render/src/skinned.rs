@@ -65,7 +65,9 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// rendered layout texts by (text, face, px bits)
     layout_texts: std::sync::Mutex<std::collections::HashMap<(String, usize, u32), Option<Arc<Image>>>>,
     /// rounded avatars by (source image, w px, h px, radius bits)
-    layout_avatars: std::sync::Mutex<std::collections::HashMap<(usize, u32, u32, u32), Arc<Image>>> }
+    layout_avatars: std::sync::Mutex<std::collections::HashMap<(usize, u32, u32, u32), Arc<Image>>>,
+    /// baked Argon wedges by (width, height, px per unit x / y, inverted shear)
+    layout_wedges: std::sync::Mutex<std::collections::HashMap<(u32, u32, u32, u32, bool), Arc<Image>>> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -149,7 +151,7 @@ impl Sprites {
             head: circle_pair("sliderstartcircle")?, tail: circle_pair("sliderendcircle")?,
             target: circle_pair("target")?, target_pieces: (1..=5).map(|i| (get(&format!("target-pt-{i}")), get(&format!("targetoverlay-pt-{i}")))).collect(),
             layout_sprites: layout.iter().flat_map(|l| l.sprite_names()).filter_map(|n| get(n.trim_end_matches(".png")).map(|s| (n.to_owned(), s))).collect(),
-            layout, layout_texts: Default::default(), layout_avatars: Default::default(), ini, default_skin: skin.skin_dir.is_none(),
+            layout, layout_texts: Default::default(), layout_avatars: Default::default(), layout_wedges: Default::default(), ini, default_skin: skin.skin_dir.is_none(),
         })
     }
 }
@@ -1984,7 +1986,7 @@ impl Scene {
         let s = (cv.w as f32 / 1024.0).min(cv.h as f32 / 768.0);
         // `ArgonWedgePiece` (lazer's own: nothing in stable stands for it): its Width x Height box (400 x 100 by default) with 10 unit corners,
         // sheared 0.8 about its origin point (the top leaning right; `invert_shear` the other way), a vertical gradient of its colour from
-        // alpha 0 at the top to 0.25 at the bottom; drawn in 1 unit strips
+        // alpha 0 at the top to 0.25 at the bottom
         for p in self.places(sp, Hud::Wedge) {
             let Place::At(item) = p else { continue };
             let (bw, bh) = (item.size.0.unwrap_or(400.0), item.size.1.unwrap_or(100.0));
@@ -1992,19 +1994,14 @@ impl Scene {
             let oy = frac(item.origin, 1) * bh;
             let shear = if item.invert_shear { -0.8 } else { 0.8 };
             let [r, g, b, a] = item.text.colour;
-            let radius = 10.0f32.min(bw / 2.0).min(bh / 2.0);
+            // baked at the final px size (one sprite, not a strip per unit)
+            let (kx, ky) = (s * item.scale.0.abs().max(1e-3), s * item.scale.1.abs().max(1e-3));
+            let key = (bw.to_bits(), bh.to_bits(), kx.to_bits(), ky.to_bits(), item.invert_shear);
+            let img = sp.layout_wedges.lock().unwrap().entry(key).or_insert_with(|| Arc::new(hud_layout::wedge(bw, bh, shear, kx, ky))).clone();
+            let (iw, ih) = (img.w as f32 / kx, img.h as f32 / ky);
+            let x0 = (-shear * bh).min(0.0) + shear * oy;
             let from = cv.cmds.len();
-            let n = bh.ceil() as usize;
-            for i in 0..n {
-                let (y0, y1) = (bh * i as f32 / n as f32, bh * (i + 1) as f32 / n as f32);
-                let ym = (y0 + y1) / 2.0;
-                // the rounded corners: inset near the top and bottom
-                let d = (radius - ym).max(ym - (bh - radius)).max(0.0);
-                let inset = radius - (radius * radius - d * d).max(0.0).sqrt();
-                let x = |x: f32, y: f32| ((x - shear * (y - oy)) * s, y * s);
-                let (p0, p1, p2, p3) = (x(inset, y0), x(bw - inset, y0), x(bw - inset, y1), x(inset, y1));
-                cv.cmds.push(Cmd::Tris { pts: vec![p0, p1, p2, p0, p2, p3], rgb: [r * 255.0, g * 255.0, b * 255.0], alpha: a * 0.25 * ym / bh * layer_a, additive: false });
-            }
+            cv.cmds.push(Cmd::Sprite { img, cx: (x0 + iw / 2.0) * s, cy: ih / 2.0 * s, w: iw * s, h: ih * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [r, g, b], alpha: a * layer_a, additive: false });
             hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
         }
         for kind in [Hud::Text, Hud::AttributeText, Hud::PlayerName] {

@@ -558,7 +558,10 @@ impl Scene {
         if self.judged.catch.is_some() { return osm_beatmap::catch::judge::grade(e, self.mods) }
         if let Some(m) = &self.judged.mania { return osm_beatmap::mania::judge::grade(e, m.v2, self.mods) }
         if let Some(l) = &self.judged.lazer {
-            let i = self.judged.events.iter().rposition(|x| std::ptr::eq(x, e)).or_else(|| self.judged.events.partition_point(|x| x.t <= e.t).checked_sub(1));
+            // (an event of the list: its index from its address; anything else: the last event by then)
+            let ev = &self.judged.events;
+            let at = (e as *const judge::Event as usize).wrapping_sub(ev.as_ptr() as usize) / std::mem::size_of::<judge::Event>();
+            let i = Some(at).filter(|&i| ev.get(i).is_some_and(|x| std::ptr::eq(x, e))).or_else(|| ev.partition_point(|x| x.t <= e.t).checked_sub(1));
             return osm_beatmap::judge::lazer::grade(i.and_then(|i| l.accuracy.get(i)).copied().unwrap_or(1.0), e.miss, self.mods);
         }
         // (Target Practice: the score isn't perfect until the play completes)
