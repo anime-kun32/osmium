@@ -743,7 +743,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let status = ctx.status_warning(map_path, now0, h as f32, !instant);
     let mut status_listen = matches!(status, 0 | 2);
     // osmium extra (not in stable): the osu!mania, osu!catch and osu!taiko ports are new, so their plays open with a warning like the Loved one (after it, when shown)
-    let mut alpha_notice = ((mania || catch || taiko) && !instant && osm_render::extras::enabled()).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
+    let mut alpha_notice = ((catch || taiko) && !instant && osm_render::extras::enabled()).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
     // the interface toggle (Shift + Toggle Scoreboard): its own setting under Relax / Autopilot (local play only); hidden, a reminder once per run
