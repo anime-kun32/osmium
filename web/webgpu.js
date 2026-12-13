@@ -399,6 +399,7 @@
       scissor(x, y, w, h) { st.scissor = [x, y, w, h] },
       uniform_1_i32(id, x) { uloc(id, (l, p) => { if (l.sampler) p.units.set(l.sampler, x); else if (l.u.type === 'bool') p.uu32[l.u.offset >> 2] = x ? 1 : 0; else if (l.u.type === 'int') p.ui32[l.u.offset >> 2] = x; else p.uf32[l.u.offset >> 2] = x }) },
       uniform_1_f32(id, x) { uloc(id, (l, p) => { if (l.u) { if (l.u.type === 'bool') p.uu32[l.u.offset >> 2] = x ? 1 : 0; else p.uf32[l.u.offset >> 2] = x } }) },
+      uniform_2_f32(id, x, y) { uloc(id, (l, p) => { if (l.u) p.uf32.set([x, y], l.u.offset >> 2) }) },
       uniform_4_f32(id, x, y, z, w) { uloc(id, (l, p) => { if (l.u) p.uf32.set([x, y, z, w], l.u.offset >> 2) }) },
       uniform_matrix_4_f32(id, transpose, ptr, n) {
         uloc(id, (l, p) => {

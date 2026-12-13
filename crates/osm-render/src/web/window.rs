@@ -13,7 +13,7 @@ macro_rules! keys { ($($k:ident)*) => {
 } }
 keys!(KeyA KeyB KeyC KeyD KeyE KeyF KeyG KeyH KeyI KeyJ KeyK KeyL KeyM KeyN KeyO KeyP KeyQ KeyR KeyS KeyT KeyU KeyV KeyW KeyX KeyY KeyZ
     Digit0 Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Numpad0 Numpad1 Numpad2 Numpad3 Numpad4 Numpad5 Numpad6 Numpad7 Numpad8 Numpad9
-    F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 F13 F14 F15 F16 F17 F18 F19 F20 F21 F22 F23 F24
+    F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 F13 F14 F15 F16 F17 F18 F19 F20 F21 F22 F23 F24 F35
     Escape Space Enter NumpadEnter Tab Backspace ArrowLeft ArrowRight ArrowUp ArrowDown Insert Delete Home End PageUp PageDown CapsLock NumLock ScrollLock
     PrintScreen Pause ShiftLeft ShiftRight ControlLeft ControlRight AltLeft AltRight SuperLeft SuperRight ContextMenu
     Backquote Minus Equal BracketLeft BracketRight Backslash Semicolon Quote Comma Period Slash IntlBackslash
@@ -265,6 +265,7 @@ impl Window {
     pub fn is_mouse_pressed(&self, b: MouseButton) -> bool { self.st.clicked.contains(&b) }
     pub fn is_key_pressed(&self, k: KeyCode) -> bool { self.st.pressed.contains(&k) }
     pub fn key_repeats(&self, k: KeyCode) -> usize { self.st.repeated.iter().filter(|&&r| r == k).count() }
+    pub fn wheel_notches(&self) -> f32 { self.st.wheel }
     pub fn wheel(&self) -> f32 { if self.st.wheel == 0.0 { 0.0 } else { self.st.wheel.signum() } }
     pub fn typed(&self) -> &str { &self.st.typed }
     pub fn set_title(&self, t: &str) { unsafe { sys::win_title(t.as_ptr(), t.len()) } }

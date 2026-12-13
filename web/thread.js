@@ -239,6 +239,7 @@ const glImports = {
   draw_arrays: (m, f, c) => gl.drawArrays(m, f, c),
   viewport: (x, y, w, h) => gl.viewport(x, y, w, h), scissor: (x, y, w, h) => gl.scissor(x, y, w, h),
   uniform_1_i32: (l, x) => gl.uniform1i(obj(l), x), uniform_1_f32: (l, x) => gl.uniform1f(obj(l), x),
+  uniform_2_f32: (l, x, y) => gl.uniform2f(obj(l), x, y),
   uniform_4_f32: (l, x, y, z, w) => gl.uniform4f(obj(l), x, y, z, w),
   uniform_matrix_4_f32: (l, t, p, n) => { views(); gl.uniformMatrix4fv(obj(l), !!t, new Float32Array(memory.buffer, p, n).slice()) },
   tex_parameter_i32: (t, k, v) => gl.texParameteri(t, k, v),

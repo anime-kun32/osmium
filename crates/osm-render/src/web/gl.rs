@@ -78,6 +78,7 @@ mod sys {
         pub fn scissor(x: i32, y: i32, w: i32, h: i32);
         pub fn uniform_1_i32(loc: u32, x: i32);
         pub fn uniform_1_f32(loc: u32, x: f32);
+        pub fn uniform_2_f32(loc: u32, x: f32, y: f32);
         pub fn uniform_4_f32(loc: u32, x: f32, y: f32, z: f32, w: f32);
         pub fn uniform_matrix_4_f32(loc: u32, transpose: u32, v: *const f32, len: usize);
         pub fn tex_parameter_i32(target: u32, parameter: u32, value: i32);
@@ -141,6 +142,7 @@ pub trait HasContext {
     unsafe fn create_buffer(&self) -> Result<Buffer, String> { made(sys::create(BUFFER, 0), Buffer, "buffer") }
     unsafe fn create_framebuffer(&self) -> Result<Framebuffer, String> { made(sys::create(FRAMEBUFFER_, 0), Framebuffer, "framebuffer") }
     unsafe fn create_renderbuffer(&self) -> Result<Renderbuffer, String> { made(sys::create(RENDERBUFFER_, 0), Renderbuffer, "renderbuffer") }
+    unsafe fn delete_program(&self, p: Program) { sys::delete(PROGRAM, p.0) }
     unsafe fn delete_texture(&self, t: Texture) { sys::delete(TEXTURE, t.0) }
     unsafe fn delete_framebuffer(&self, f: Framebuffer) { sys::delete(FRAMEBUFFER_, f.0) }
     unsafe fn delete_renderbuffer(&self, r: Renderbuffer) { sys::delete(RENDERBUFFER_, r.0) }
@@ -161,6 +163,7 @@ pub trait HasContext {
     unsafe fn scissor(&self, x: i32, y: i32, w: i32, h: i32) { sys::scissor(x, y, w, h) }
     unsafe fn uniform_1_i32(&self, l: Option<&UniformLocation>, x: i32) { sys::uniform_1_i32(loc(l), x) }
     unsafe fn uniform_1_f32(&self, l: Option<&UniformLocation>, x: f32) { sys::uniform_1_f32(loc(l), x) }
+    unsafe fn uniform_2_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32) { sys::uniform_2_f32(loc(l), x, y) }
     unsafe fn uniform_4_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32, z: f32, w: f32) { sys::uniform_4_f32(loc(l), x, y, z, w) }
     unsafe fn uniform_matrix_4_f32_slice(&self, l: Option<&UniformLocation>, transpose: bool, v: &[f32]) { sys::uniform_matrix_4_f32(loc(l), transpose as u32, v.as_ptr(), v.len()) }
     unsafe fn tex_parameter_i32(&self, target: u32, parameter: u32, value: i32) { sys::tex_parameter_i32(target, parameter, value) }
@@ -183,6 +186,7 @@ pub trait HasContext {
     unsafe fn active_texture(&self, unit: u32) { sys::active_texture(unit) }
     unsafe fn pixel_store_i32(&self, parameter: u32, value: i32) { sys::pixel_store_i32(parameter, value) }
     unsafe fn get_error(&self) -> u32 { sys::get_error() }
+    unsafe fn blend_func(&self, src: u32, dst: u32) { sys::blend_func_separate(src, dst, src, dst) }
     unsafe fn blend_func_separate(&self, src_rgb: u32, dst_rgb: u32, src_a: u32, dst_a: u32) { sys::blend_func_separate(src_rgb, dst_rgb, src_a, dst_a) }
     unsafe fn buffer_data_u8_slice(&self, target: u32, data: &[u8], usage: u32) { sys::buffer_data(target, data.as_ptr(), data.len(), usage) }
     unsafe fn enable_vertex_attrib_array(&self, index: u32) { sys::enable_vertex_attrib_array(index) }
