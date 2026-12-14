@@ -470,7 +470,7 @@ pub(crate) struct OnlineUi { pub(crate) net: online::Online, pub(crate) overlay:
     pub(crate) connected: bool }
 
 impl OnlineUi {
-    pub(crate) fn draw(&mut self, cv: &mut osm_render::draw::Canvas, now: f64, playing: bool, no_input: bool) { self.overlay.draw(cv, now, playing, no_input) }
+    pub(crate) fn draw(&mut self, cv: &mut osm_render::draw::Canvas, now: f64, playing: bool, no_input: bool, ups: f64) { self.overlay.draw(cv, now, playing, no_input, ups) }
 }
 
 /// `Ctx::pickup` messages: the lookup's answer (None: nothing found), the dialog's large thumbnail and preview file.

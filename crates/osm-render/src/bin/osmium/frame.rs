@@ -530,9 +530,9 @@ impl Ctx<'_> {
             cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [255.0; 3], flash, true);
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
-        // the connection status box: its layer fades out during a play and the exit; in stable also while input is off (the intro).
-        // osmium's own: it shows through every intro, over everything else (the flash too)
-        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() && !osm_render::extras::enabled() || exiting);
+        // the connection status box: its layer fades in only while input is handled and no play runs (the welcome sequence and the
+        // exit fade it out), by 0.01 per update; drawn over the flash too
+        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() || exiting, self.frame_rate(win).0);
         // after the cursor
         self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
         // transition overlay: per 60 fps frame, out +10 up to 100 (then the screen changes), in −4 down to 0;
