@@ -114,6 +114,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         let beat = music_beat(track.as_ref(), engine.as_ref());
         (ctx.opts.borrow_mut().beat, sel.beat) = (beat, beat);
         sel.clock = track.as_ref().zip(engine.as_ref()).and_then(|(t, e)| menu::audio_clock(&t.bm, t.offset, e.song_time())).map(|c| (c.time, c.offset, c.beat_len));
+        sel.animate_cookie(now, track.as_ref().zip(engine.as_ref()).map(|(t, e)| (t, e.song_time())));
         ctx.screen.set(Screen::Select);
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
         // Maintenance actions run on the list song select holds; a deletion on a copy that replaces it when the screen reloads (its panels

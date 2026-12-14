@@ -168,7 +168,8 @@ fn track_from(files: Vec<(String, Vec<u8>)>) -> Option<Track> {
 /// `level`: the music level 0..1 (/ 100, the screen-fade volume, not the volume setting)
 pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool, pub level: f32 }
 
-pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, /// the skin's `menu-background.jpg` (no per-track cycling)
+pub struct MenuSprites { logo: Sp, /// osmium's own: the logo taken apart, for what moves inside it
+    face: crate::cookie::FaceCell, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, /// the skin's `menu-background.jpg` (no per-track cycling)
     pub skin_bg: Option<Arc<Image>>, user: UserPanel, /// Aller, Aller Light (tips)
     fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp>,
     /// the osu!direct tab: `menu-osudirect` and its `-over` (built-in only)
@@ -254,7 +255,7 @@ impl MenuSprites {
         Some(Self {
             // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
             // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu), else built-in
-            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), perm_icons: [builtin("menu-bat"), builtin("menu-subscriber")], copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), credit_blends: Default::default(), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
+            logo, face: Default::default(), outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), perm_icons: [builtin("menu-bat"), builtin("menu-subscriber")], copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), credit_blends: Default::default(), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
                 // offline: no multiplayer; solo and back close up around the same centre
@@ -584,6 +585,8 @@ pub struct Menu {
     /// exit animation of the logo: rotation (rad), alpha
     rot: f32,
     logo_a: f32,
+    /// osmium's own: what moves inside the logo
+    floating: crate::cookie::Floating,
     /// when the bars start fading from blue to grey (200 ms)
     vis_grey_at: f64,
 }
@@ -726,7 +729,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
+            floating: Default::default(), shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -1216,6 +1219,8 @@ impl Menu {
         self.prev_mouse = mouse;
         // raw: a press an overlay took is not a new press here once the overlay lets go
         self.prev_buttons = raw & 3;
+
+        self.floating.update(&self.sp.logo, &self.sp.face, now, audio.track.filter(|_| audio.playing).map(|t| (t, audio.song_ms)), self.logo_a.max(0.0));
 
         // --- audio reactive part ---
         // music not running (paused / stopped): the logo beats every 1000 ms of (integer) game time (`GameBase.Time`, not this menu's clock). The level reads 32768 without
@@ -1711,7 +1716,9 @@ impl Menu {
             blit(cv, over, px, py, ratio, 0.625, (255, 255, 255), a * hov.over_a(now));
         }
         // logo (the shockwaves are in the back layer, see `draw`)
-        blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, self.rot, (255, 255, 255), self.logo_a.max(0.0));
+        let logo_a = self.logo_a.max(0.0);
+        blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, self.rot, (255, 255, 255), logo_a);
+        self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, self.rot, logo_a);
         // ghost logo (second `menu-osu`, depth 0.981 above the logo): fades out and grows as the beat value v rises,
         // alpha OutQuad(v) from 0.4 (0.1 in kiai) to 0 times the smoothed level, scale OutQuad(v) from 1.05 + pop to 1.08 + pop, additive in kiai.
         // Its alpha is set absolutely every frame, so the exit fade does not apply (the rotation does).
@@ -1719,7 +1726,9 @@ impl Menu {
         let ga = if self.kiai { 0.1 } else { 0.4 } * (1.0 - e) * self.ghost_level;
         let gs = 1.05 + self.pop + 0.03 * e;
         // (MyPcSucks: bypassed)
-        if !self.my_pc_sucks { crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai) }
+        if !self.my_pc_sucks && !self.floating.draw_copy(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * gs, self.rot, ga, self.kiai) {
+            crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai)
+        }
     }
 }
 

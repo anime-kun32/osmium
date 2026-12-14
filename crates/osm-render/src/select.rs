@@ -708,7 +708,8 @@ fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Face { Light, Regular, Bold, Awesome }
 
-struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
+struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>, /// osmium's own: the cookie taken apart, for what moves inside it
+    face: crate::cookie::FaceCell,
     status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], mode_btn: [Option<Sp>; 4], tab: Option<Sp>, mode_big: [Option<Sp>; 4], lb_icons: [Option<Sp>; 6], lb_spinner: Option<Sp>,
     /// the mode menu's icons (`mode-*-med`) and whether each is the built-in one
     mode_med: [Option<(Sp, bool)>; 4],
@@ -830,6 +831,8 @@ pub struct SongSelect {
     /// music clock, set by the caller each frame: (song ms, current timing point's offset, beat length); drives the big mode icon's and
     /// the cookie's beat pulse and the star bursts
     pub clock: Option<(f64, f64, f64)>,
+    /// osmium's own: what moves inside the cookie
+    floating: crate::cookie::Floating,
     /// star bursts (born, screen y, distance, rotation from → to); song time at the last update
     stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64,
     /// search text; when the filter runs (300 ms after the last change); search mode on/off since;
@@ -965,7 +968,7 @@ impl SongSelect {
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: RowHover::IDLE, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, top_icon: TopIcon::default(), avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, cursor_pk: (0, 0), detached: None, pending_preview: false,
             back, beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
-            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
+            loc: HashMap::new(), sort: "Title".into(), clock: None, floating: Default::default(), stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_pan: Default::default(), score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, score_bar_drawn: None, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
@@ -1262,7 +1265,7 @@ impl SongSelect {
             panel: get("menu-button-background")?, star: get("star"), top: get("songselect-top"), bottom: get("songselect-bottom"),
             buttons: ["mode", "mods", "random", "options"].iter().filter_map(|n| Some((get(&format!("selection-{n}"))?, get(&format!("selection-{n}-over"))))).collect(),
             // built-in only (source flag 1), like the mode icons below
-            cookie: builtin("menu-osu"),
+            cookie: builtin("menu-osu"), face: Default::default(),
             status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(builtin),
             ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
             // built-in only (source flag 1): a skin's mode-*-small is never used here
@@ -1302,6 +1305,11 @@ impl SongSelect {
     /// Beatmap-change flash: a full-screen additive white pixel, Fade 0.1 → 0 over
     /// 500 ms each time the selected difficulty changes (and on entry: starts true). Its alpha also drives the bloom pass.
     pub fn flash(&self, now: f64) -> f32 { if self.lb_at.is_nan() { 0.0 } else { 0.1 * (1.0 - ((now - self.lb_at) / 500.0).clamp(0.0, 1.0) as f32) } }
+
+    /// osmium's own, each frame: what moves inside the cookie, to the music playing (its map and song time).
+    pub fn animate_cookie(&mut self, now: f64, music: Option<(&crate::menu::Track, f64)>) {
+        if let Some(c) = &self.tex.cookie { self.floating.update(c, &self.tex.face, now, music, 1.0) }
+    }
 
     /// beat phase 0..1 of the music clock (1000 ms cycles without one)
     fn beat_phase(&self, now: f64) -> f32 {
@@ -2294,7 +2302,11 @@ impl SongSelect {
         if let Some(c) = self.tex.cookie.clone() {
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
-            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
+            let (x, y) = ((vw - 40.0) * r, 450.0 * r);
+            self.floating.draw(&mut cv, &self.tex.face, x, y, r, 0.625 * q(0.45, 0.4), 0.0, 1.0);
+            if !self.floating.draw_copy(&mut cv, &self.tex.face, x, y, r, 0.625 * q(0.45, 0.49), 0.0, q(0.7, 0.0), false) {
+                put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
+            }
         }
         // the back button (0.9 / 0.91, added after the cookie) sits under the user panel and the buttons: a skin's whole-bar
         // `selection-mode` covers its right edge
@@ -2335,7 +2347,10 @@ impl SongSelect {
         self.draw_search_box(&mut cv, vw);
         sides.push((cv.cmds.len(), DOWN));
         // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
-        if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
+        if let Some(c) = self.tex.cookie.clone() {
+            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r);
+            self.floating.draw(&mut cv, &self.tex.face, (vw - 40.0) * r, 450.0 * r, r, 0.625 * 0.55, 0.0, self.over_alpha(5, now));
+        }
         sides.push((cv.cmds.len(), UP));
         // (both at depth 1: over every skin element, a skin's whole-screen `selection-mode` included; only the dropdowns are above)
         // the mania scroll speed: 20 pt white α128 (drawn at 64: a colour's partial alpha applies twice), TopRight at (5, −1) from the top-right corner (under the calculation status)

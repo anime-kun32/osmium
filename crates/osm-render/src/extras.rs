@@ -41,7 +41,8 @@
 //! - the editor's menu bar as the platform's own (Windows: the window's menu bar; macOS: the menu bar at the top of the screen): stable's
 //!   WinForms menu strip, drawn in the window's top 24 px (Linux and the other builds always draw it) (`menubar`, `window::native_menu`)
 //! - add-ons (Lua scripts in the data folder's `Add-ons`, their Options section, mods, rulesets, replaced assets / strings and drawing):
-//!   none load, no section (`addons::supported`); so the built-in "osmium! branding" add-on (osmium's logo for `menu-osu`, "osu!" -> "osmium!" in the text) is off too
+//!   none load, no section (`addons::supported`); so the built-in "osmium! branding" add-on (osmium's logo for `menu-osu`, "osu!" -> "osmium!" in the text) is off too, as is
+//!   "Logo animation" (light over the facets of osmium's logo, osu!(lazer)'s triangles inside the cookie, on the title screen and in song select, `cookie`): the still cookie
 //! - Discord Rich Presence showing "osmium!(alpha)" as the game name: the application's own "osu!" (`discord::activity`)
 //! - the Options skin preview showing a skin's first animation frame (`hit50-0`) when it has one: the static image only (`options::Preview::load`)
 //! - the "Intro sequence" option (cfg IntroSequence, Circles by default) playing osu!(lazer)'s Welcome or Triangles intro (`intro_welcome`,

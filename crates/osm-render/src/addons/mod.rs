@@ -105,6 +105,28 @@ pub struct FrameInput<'a> {
     pub cfg: &'a dyn Fn(&str) -> Option<String>,
 }
 
+/// What the logo's animation (`osmium.logo.animate`) gets each frame.
+pub struct LogoFrame {
+    /// the width of the square it draws in
+    pub size: f32,
+    /// ms since the last one
+    pub dt: f64,
+    /// a beat came, and the music's level just before it (0..1)
+    pub beat: bool, pub beat_level: f32,
+    /// the music's level now (0..1)
+    pub level: f32,
+    pub kiai: bool, pub playing: bool,
+    /// the logo's own alpha (applied to what is drawn)
+    pub alpha: f32,
+    /// it is osmium's own logo
+    pub osmium: bool,
+    /// the logo's colour, and a lighter and a darker shade of it (0..255)
+    pub colours: [[f32; 3]; 3],
+}
+
+/// What the logo's animation drew: something new, or (it returned false) the same as last time.
+pub enum LogoDraw { New(Vec<crate::draw::Cmd>), Same }
+
 /// Something an add-on asked the game to do; the game binary carries them out (`frame` returns them).
 pub enum Out {
     /// a notification (bottom right) in a colour

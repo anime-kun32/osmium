@@ -250,6 +250,9 @@ pub fn set_override(name: &str, bytes: Option<Vec<u8>>) {
 /// Whether the built-in entry `name` is replaced now (`set_override`).
 pub fn has_override(name: &str) -> bool { overridden(name).is_some() }
 
+/// Whether `bytes` is what replaces the built-in entry `name` now.
+pub fn override_is(name: &str, bytes: &[u8]) -> bool { overridden(name).is_some_and(|b| b[..] == *bytes) }
+
 /// Drop every replacement (`set_override`).
 pub fn clear_overrides() { *OVERRIDES.write().unwrap() = None }
 

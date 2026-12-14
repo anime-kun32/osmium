@@ -4,6 +4,11 @@ use osm_render::{menu::{Audio, Menu, MenuSprites}, skinned::Sprites};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+    // OSM_ADDONS=<dir>: the add-ons in it and the built-in ones (OSM_ADDONS_OFF=<id,...>: without these)
+    if let Some(d) = std::env::var_os("OSM_ADDONS") {
+        let off = std::env::var("OSM_ADDONS_OFF").unwrap_or_default();
+        osm_render::addons::load(d.as_ref(), &|k| k.strip_prefix("Addon.").filter(|k| !k.contains('.')).map(|k| if off.split(',').any(|o| o == k) { "0" } else { "1" }.into()));
+    }
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: h >= 800 };

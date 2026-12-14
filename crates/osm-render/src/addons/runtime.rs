@@ -17,13 +17,15 @@ const ASSET_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "wav", "ogg", "mp3", "ttf",
 
 pub fn supported() -> bool { crate::extras::enabled() }
 
-/// An add-on built into the game: replaced assets only, no script; on until the player switches it off.
-struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])] }
+/// An add-on built into the game: replaced assets and / or a script; on until the player switches it off.
+struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])], script: &'static str }
 
-const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look & feel.",
+const BUILTINS: [Builtin; 2] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look & feel.",
     assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png")),
         ("menu-copyright", include_bytes!("../../assets/osmium-logo/menu-copyright.png")), ("menu-copyright@2x", include_bytes!("../../assets/osmium-logo/menu-copyright@2x.png")),
-        ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png"))] }];
+        ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png"))], script: "" },
+    Builtin { id: "logo-triangles", name: "Logo animation", description: "The logo moves to the beat: light plays over the facets of osmium!'s, triangles float up inside the osu! one as in osu!(lazer) until early 2024.",
+        assets: &[], script: "local facets, triangles = osmium.logo.facets(), osmium.logo.triangles()\nosmium.logo.animate(function(logo) return (logo.osmium and facets or triangles)(logo) end)" }];
 
 /// Whether the add-on `id` may run: its `Addon.<id>` flag is "1"; a built-in one runs while it has no flag yet too.
 fn flag_on(id: &str, cfg: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -69,6 +71,8 @@ struct St {
     /// (with the settings a replay records for it: None = all of the add-on's options)
     mods: Vec<(ModDecl, Table, Option<Vec<String>>)>,
     rulesets: Vec<(String, String, Table)>,
+    /// `osmium.logo.animate`'s function
+    logo: Option<Function>,
     input: InputSnap,
     samples: HashMap<String, Arc<osm_audio::Sample>>,
     loading: bool,
@@ -104,7 +108,7 @@ fn colour(v: &Value) -> mlua::Result<[f32; 3]> {
             Ok([(n >> 16) as f32, (n >> 8 & 255) as f32, (n & 255) as f32])
         }
         Value::Table(t) => {
-            let c = |i: i64, k: &str| -> mlua::Result<f32> { Ok(t.get::<Option<f32>>(i)?.or(t.get::<Option<f32>>(k)?).unwrap_or(255.0).clamp(0.0, 255.0)) };
+            let c = |i: i64, k: &str| -> mlua::Result<f32> { Ok(match t.get::<Option<f32>>(i)? { Some(v) => v, None => t.get::<Option<f32>>(k)?.unwrap_or(255.0) }.clamp(0.0, 255.0)) };
             Ok([c(1, "r")?, c(2, "g")?, c(3, "b")?])
         }
         _ => Err(err("a colour is {r, g, b} or \"#rrggbb\"")),
@@ -201,6 +205,14 @@ fn install(lua: &Lua) -> mlua::Result<()> {
         let tris = (1..p.len() - 1).flat_map(|i| [p[0], p[i], p[i + 1]]).collect();
         push_draw(lua, Cmd::Tris { pts: tris, rgb: colour(&c)?, alpha: a.unwrap_or(1.0).clamp(0.0, 1.0), additive: false })
     })?)?;
+    d.set("triangle", lua.create_function(|lua, (x0, y0, x1, y1, x2, y2, c, a): (f32, f32, f32, f32, f32, f32, Value, Option<f32>)| {
+        let (t, rgb, alpha) = ([(x0, y0), (x1, y1), (x2, y2)], colour(&c)?, a.unwrap_or(1.0).clamp(0.0, 1.0));
+        // in a row of the same colour: one draw
+        if let Some(Cmd::Tris { pts, rgb: r, alpha: a, additive: false }) = st(lua).draw.as_mut().and_then(|d| d.last_mut()) {
+            if (*r, *a) == (rgb, alpha) { pts.extend(t); return Ok(()) }
+        }
+        push_draw(lua, Cmd::Tris { pts: t.into(), rgb, alpha, additive: false })
+    })?)?;
     d.set("text", lua.create_function(|lua, (s, x, y, opt): (String, f32, f32, Option<Table>)| {
         let get = |k: &str| -> mlua::Result<Value> { opt.as_ref().map_or(Ok(Value::Nil), |t| t.get(k)) };
         let size = get("size")?.as_f32().unwrap_or(16.0).clamp(4.0, 200.0);
@@ -237,6 +249,11 @@ fn install(lua: &Lua) -> mlua::Result<()> {
         push_draw(lua, Cmd::Clip(match (x0, y0, x1, y1) { (Some(a), Some(b), Some(c), Some(d)) => Some([a, b, a + c, b + d]), _ => None }))
     })?)?;
     o.set("draw", d)?;
+
+    // what moves inside the logo
+    let l = lua.create_table()?;
+    l.set("animate", lua.create_function(|lua, f: Option<Function>| { st(lua).logo = f; Ok(()) })?)?;
+    o.set("logo", l)?;
 
     // images
     o.set("image", lua.create_function(|lua, path: String| {
@@ -433,7 +450,8 @@ fn install(lua: &Lua) -> mlua::Result<()> {
         Ok(v)
     })?)?;
     g.set("osmium", o)?;
-    Ok(())
+    lua.load(include_str!("logo_triangles.lua")).set_name("=logo_triangles").exec()?;
+    lua.load(include_str!("logo_facets.lua")).set_name("=logo_facets").exec()
 }
 
 static CURRENT_SCREEN: RwLock<&'static str> = RwLock::new("menu");
@@ -643,8 +661,8 @@ fn manifest(dir: &Path) -> HashMap<String, String> {
         .filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string())).collect()
 }
 
-/// A new Lua state for the add-on in `dir`, with its `main` run.
-fn start(id: &str, name: &str, dir: &Path, main: &str, cfg: &dyn Fn(&str) -> Option<String>) -> Result<Lua, String> {
+/// A new Lua state for the add-on in `dir`, with its script `src` (the file `main`) run.
+fn start(id: &str, name: &str, dir: &Path, main: &str, src: &[u8], cfg: &dyn Fn(&str) -> Option<String>) -> Result<Lua, String> {
     let lua = Lua::new_with(StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH | StdLib::OS, LuaOptions::default()).map_err(|e| e.to_string())?;
     lua.set_memory_limit(MEMORY).map_err(|e| e.to_string())?;
     lua.set_app_data(Deadline(Cell::new(Some(Instant::now() + LOAD_LIMIT))));
@@ -657,10 +675,9 @@ fn start(id: &str, name: &str, dir: &Path, main: &str, cfg: &dyn Fn(&str) -> Opt
     }).map_err(|e| e.to_string())?;
     let data = dir.join("data");
     lua.set_app_data(St { id: id.into(), name: name.into(), dir: dir.into(), data, handlers: HashMap::new(), out: vec![], draw: None, size: (0.0, 0.0), cfg: HashMap::new(), options: vec![],
-        buttons: vec![], mods: vec![], rulesets: vec![], input: InputSnap::default(), samples: HashMap::new(), loading: true });
+        buttons: vec![], mods: vec![], rulesets: vec![], logo: None, input: InputSnap::default(), samples: HashMap::new(), loading: true });
     install(&lua).map_err(|e| e.to_string())?;
     load_cfg(&lua, cfg);
-    let src = sandbox::read(dir, main)?;
     lua.load(src).set_name(format!("@{main}")).set_mode(mlua::chunk::ChunkMode::Text).exec().map_err(|e| e.to_string())?;
     // the settings its options declared, now that they exist
     load_cfg(&lua, cfg);
@@ -723,6 +740,12 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
         let enabled = flag_on(b.id, cfg);
         if b.id == "osmium-logo" { set_branding(enabled) }
         if enabled { for (name, bytes) in b.assets { osm_assets::set_override(name, Some(bytes.to_vec())) } }
+        if enabled && !b.script.is_empty() {
+            match start(b.id, b.name, &root.join(b.id), "main.lua", b.script.as_bytes(), cfg) {
+                Ok(lua) => h.addons.push(Addon { id: b.id.into(), name: b.name.into(), lua, errors: 0, dead: false }),
+                Err(e) => eprintln!("[add-on {}] failed to load: {e}", b.id),
+            }
+        }
         h.flags.push((b.id.into(), enabled));
         h.listing.push(Listing { id: b.id.into(), name: b.name.into(), description: b.description.into(), enabled, builtin: true, ..Default::default() });
     }
@@ -746,7 +769,7 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
         if enabled {
             let errs = load_assets(&dir);
             load_strings(&dir);
-            match start(&id, &name, &dir, &main, cfg) {
+            match sandbox::read(&dir, &main).and_then(|src| start(&id, &name, &dir, &main, &src, cfg)) {
                 Ok(lua) => {
                     h.addons.push(Addon { id: id.clone(), name: name.clone(), lua, errors: 0, dead: false });
                     if let Some(e) = errs.first() { out.push(Out::Notify(format!("Add-on \"{name}\": {e}"), [255, 80, 80])) }
@@ -881,6 +904,42 @@ pub fn frame(cv: &mut Canvas, i: &FrameInput) -> Vec<Out> {
 }
 
 use mlua::IntoLuaMulti;
+
+/// The add-on whose logo animation runs: the last one loaded with one (so any add-on's comes before the built-in one).
+fn logo_addon(h: &Host) -> Option<(usize, Function)> {
+    h.addons.iter().enumerate().rev().filter(|(_, a)| !a.dead).find_map(|(i, a)| Some((i, a.lua.app_data_ref::<St>()?.logo.clone()?)))
+}
+
+/// The logo is the built-in add-on's (osmium's), not replaced by another add-on's.
+pub fn osmium_logo() -> bool {
+    BUILTINS[0].assets.iter().filter(|a| a.0.starts_with("menu-osu")).all(|(name, bytes)| osm_assets::override_is(name, bytes))
+}
+
+/// An add-on animates the logo.
+pub fn logo_animated() -> bool { HOST.lock().unwrap().as_ref().is_some_and(|h| logo_addon(h).is_some()) }
+
+/// One frame of the logo's animation: what it drew, in a square `i.size` wide. None: there is none, or it failed.
+pub fn logo_frame(i: &LogoFrame) -> Option<LogoDraw> {
+    let mut g = HOST.lock().unwrap();
+    let h = g.as_mut()?;
+    let (a, f) = logo_addon(h)?;
+    let screen = {
+        let mut s = h.addons[a].lua.app_data_mut::<St>()?;
+        s.draw = Some(vec![]);
+        std::mem::replace(&mut s.size, (i.size, i.size))
+    };
+    let ok = h.run(a, CALL_LIMIT, |lua| {
+        let t = lua.create_table()?;
+        t.set("size", i.size)?; t.set("dt", i.dt)?; t.set("beat", i.beat)?; t.set("beat_level", i.beat_level)?; t.set("level", i.level)?;
+        t.set("kiai", i.kiai)?; t.set("playing", i.playing)?; t.set("alpha", i.alpha)?; t.set("osmium", i.osmium)?;
+        for (k, c) in ["colour", "light", "dark"].into_iter().zip(i.colours) { t.set(k, lua.create_sequence_from(c)?)? }
+        f.call::<Value>(t)
+    });
+    let mut s = h.addons[a].lua.app_data_mut::<St>()?;
+    s.size = screen;
+    let cmds = s.draw.take()?;
+    Some(if ok?.as_boolean() == Some(false) { LogoDraw::Same } else { LogoDraw::New(cmds) })
+}
 
 /// Before a play: the add-ons' "beatmap" handlers (and their active mods') may change the map. True when they did (the play is
 /// then marked altered).

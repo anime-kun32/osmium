@@ -13,6 +13,9 @@ pub fn rulesets() -> Vec<(String, String)> { vec![] }
 pub fn button(_: &str, _: &dyn Fn(&str) -> Option<String>) -> Vec<Out> { vec![] }
 pub fn strings(_: &str, _: &mut [(String, String)]) {}
 pub fn frame(_: &mut Canvas, _: &FrameInput) -> Vec<Out> { vec![] }
+pub fn osmium_logo() -> bool { false }
+pub fn logo_animated() -> bool { false }
+pub fn logo_frame(_: &LogoFrame) -> Option<LogoDraw> { None }
 pub fn beatmap(_: &mut osm_beatmap::Beatmap, _: i32, _: i32, _: i32) -> bool { false }
 pub fn play_start(_: PlayInfo, _: bool) {}
 pub fn set_mod_on(_: &str, _: bool) {}

@@ -15,10 +15,14 @@ The examples next to this file:
 
 Add-ons are an osmium! feature: with `LEGACY=1` none of them load. The browser and Wii U builds have no add-ons.
 
-One add-on is built into the game: "osmium! branding" (id `osmium-logo`) shows osmium!'s logo in place of the osu! cookie, credits osmium!'s author in place
+Two add-ons are built into the game. "osmium! branding" (id `osmium-logo`) shows osmium!'s logo in place of the osu! cookie, credits osmium!'s author in place
 of the ppy logo and calls the game
 "osmium!" where its text says "osu!" (not in ruleset names such as osu!mania). Unlike
 others it starts on; switch it off in Options > Add-ons (`Addon.osmium-logo = 0`).
+
+The other, "Logo animation" (id `logo-triangles`, also on from the start), moves the logo on the main menu and in song select: light
+plays over the metal facets of osmium!'s logo, and osu!(lazer)'s triangles float inside the osu! cookie or another add-on's logo. See
+The logo below for changing it.
 
 ## Installing
 
@@ -108,6 +112,7 @@ notifications) and the cursor. Colours are `"#rrggbb"` or `{r, g, b}` (0–255);
 | `rect(x, y, w, h, colour, alpha)` | a filled rectangle |
 | `line(x0, y0, x1, y1, width, colour, alpha)` | |
 | `circle(x, y, radius, colour, alpha)` | filled |
+| `triangle(x1, y1, x2, y2, x3, y3, colour, alpha)` | filled; the quickest way to draw many |
 | `polygon({x1, y1, x2, y2, ...}, colour, alpha)` | filled, convex |
 | `text(s, x, y, {size, colour, alpha, align, valign, wrap})` | returns its width, height; `align` `"left"` / `"center"` / `"right"`, `valign` `"top"` / `"middle"` / `"bottom"` |
 | `measure(s, size, wrap)` | a text's width, height without drawing it |
@@ -118,6 +123,54 @@ notifications) and the cursor. Colours are `"#rrggbb"` or `{r, g, b}` (0–255);
 
 Images: `osmium.image("file.png")` loads a PNG / JPEG from the add-on's folder; `osmium.builtin_image("hitcircle")` one of the game's
 built-in images. Both have `:width()`, `:height()`, `:size()`. Load them once, outside `frame`.
+
+## The logo (`osmium.logo`)
+
+`osmium.logo.animate(function(logo) ... end)` draws something moving inside the logo (main menu, song select, the intro card of a
+video export), under its ring and text. It replaces the built-in animation; with several add-ons the last one loaded wins.
+`osmium.logo.animate(nil)` gives it up again.
+
+The function draws with `osmium.draw`, but in a square `logo.size` (921.6) wide with the logo's disc in it: (0, 0) is its top-left
+corner, whatever the logo's size, place or turn on screen. Shapes are cut to the logo's face, images and text aren't; `clip` does
+nothing. It runs at most every 4 ms. What it leaves uncovered shows the still logo. When it returns
+`false`, what it drew the last time stays on (for an animation that needn't be drawn anew that often). `logo` has:
+
+| Field | |
+|---|---|
+| `size` | the square's width |
+| `dt` | ms since the last call |
+| `beat` | true when a beat of the music came (one a second without music) |
+| `beat_level` | the music's level just before that beat (0-1) |
+| `level` | the music's level now (0-1) |
+| `kiai`, `playing` | kiai time; music is playing |
+| `alpha` | the logo's own alpha (already applied to what you draw) |
+| `osmium` | it is osmium!'s own logo, not the osu! cookie or an add-on's |
+| `colour`, `light`, `dark` | the logo's colour and two shades of it, `{r, g, b}` |
+
+`osmium.logo.triangles(options)` returns the osu! cookie's built-in animation as such a function. Options, all optional: `colour` (behind the
+triangles), `light`, `dark` (each triangle is somewhere between them), `scale` (4), `amount` (1) and `speed` (1).
+
+```lua
+-- green triangles, twice as fast, with a bar that follows the music on top
+local triangles = osmium.logo.triangles { colour = "#3a9d5d", light = "#63d68b", dark = "#2c8049", speed = 2 }
+osmium.logo.animate(function(logo)
+  triangles(logo)
+  osmium.draw.rect(0, logo.size * 0.7, logo.size * logo.level, 20, "#ffffff", 0.5)
+end)
+```
+
+`osmium.logo.facets(options)` returns the one of osmium!'s logo: its reflection glides over the facets, pushed on by each beat, a ring of
+light spreads from the middle on each beat, and single facets glint, more of them the louder the music. Options, all optional:
+`light` (the light's colour), `strength` (1), `speed` (of the reflection, 1) and `glints` (how many, 1). It only fits that logo, so
+choose by `logo.osmium`, as the built-in add-on does:
+
+```lua
+local facets, triangles = osmium.logo.facets { light = "#ffd9a0" }, osmium.logo.triangles()
+osmium.logo.animate(function(logo) return (logo.osmium and facets or triangles)(logo) end)
+```
+
+Both are themselves Lua: `logo_triangles.lua` and `logo_facets.lua` in `crates/osm-render/src/addons`, a starting point for your own. A logo
+from an add-on (`menu-osu`) can be animated too if a white ring closes its face in.
 
 ## Input (`osmium.input`)
 

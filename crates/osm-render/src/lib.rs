@@ -11,6 +11,7 @@ pub mod bindings;
 pub mod brightness;
 pub mod chat;
 pub mod collections;
+pub mod cookie;
 pub mod countdown;
 #[cfg(feature = "window")]
 pub mod crash;
