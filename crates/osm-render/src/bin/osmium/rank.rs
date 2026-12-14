@@ -16,7 +16,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
     let (mania, catch, taiko) = (j.mania.is_some(), j.catch.is_some(), j.taiko.is_some());
-    let mut s = match watched { Some(w) => Score::from_saved(w), None => Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j, mods) }, mods) };
+    let mut s = match watched { Some(w) => Score::from_saved(w), None => Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j) }, mods) };
     // a mania score records the key mod of the key count played (none when it is the map's own)
     if mania && watched.is_none() { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
     // (osmium's add-on mods the play ran with)

@@ -1389,7 +1389,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             let (save, render) = (win.is_key_pressed(Key::F2), osm_render::extras::enabled() && win.is_key_pressed(Key::F3));
             if pause.failed_menu() && !(replaying || generated) && !taken.keys && (save || render) {
                 let j = session.snapshot(&bm, false);
-                let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j, mods) }, mods);
+                let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j) }, mods);
                 s.player = ctx.opts.borrow().cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string();
                 let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
                 let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
@@ -2006,7 +2006,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // stable's Pass: set on completion, so leaving after it (Esc, quick retry) still submits a pass
         let passed = (passed || to_rank) && fail.is_none() && session.failed().is_none();
         let failed_at = session.failed();
-        let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j, mods) }, mods);
+        let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j) }, mods);
         if mania { s.mods = osm_beatmap::mania::canonical_key_mods(&bm, mods) }
         s.player = ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();

@@ -1300,7 +1300,7 @@ fn results_screen(bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::j
     builtin: &[&Resources], cfg: &options::Cfg, dim: Option<f64>, now: f64) -> osm_render::ranking::Ranking {
     use osm_render::ranking::{self, Ranking, Score};
     let mania = j.mania.is_some();
-    let mut s = Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j, mods) }, mods);
+    let mut s = Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j) }, mods);
     if mania { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));

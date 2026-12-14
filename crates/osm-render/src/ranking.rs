@@ -207,18 +207,19 @@ fn hp_graph(j: &Judged) -> Vec<(f32, f32)> {
         .filter_map(|e| { let m = *j.max_hp.get(e.obj)?; (m > 0.0).then(|| (e.t as f32, (e.hp / m).min(1.0) as f32)) }).collect()
 }
 
-/// The play's max combo for its ruleset: catch counts its fruits and droplets, osu! a perfect play's (`map_max_combo`).
-pub fn max_combo(bm: &osm_beatmap::Beatmap, j: &Judged, mods: i32) -> i32 {
+/// The play's max combo for its ruleset: catch counts its fruits and droplets, osu! its objects' (`map_max_combo`).
+pub fn max_combo(bm: &osm_beatmap::Beatmap, j: &Judged) -> i32 {
     if let Some(t) = &j.taiko { return t.hits_possible }
     match &j.catch {
         Some(c) => c.objs.iter().filter(|o| matches!(o.kind, osm_beatmap::catch::CatchKind::Fruit | osm_beatmap::catch::CatchKind::Droplet)).count() as i32,
-        None => map_max_combo(bm, mods),
+        None => map_max_combo(bm),
     }
 }
 
-/// The map's max combo: a perfect play's.
-pub fn map_max_combo(bm: &osm_beatmap::Beatmap, mods: i32) -> i32 {
-    osm_beatmap::judge::judge(bm, mods, &osm_beatmap::judge::auto_inputs(bm, mods, 0)).events.iter().map(|e| e.combo).max().unwrap_or(0)
+/// The map's max combo, counted like stable: one per object, plus a slider's ticks, repeats and end. (Not by judging a perfect play: that
+/// took over a second on long maps, at every exit, and came out short where Auto can't hit everything, as on 2B maps.)
+pub fn map_max_combo(bm: &osm_beatmap::Beatmap) -> i32 {
+    (0..bm.hit_objects.len()).map(|i| 1 + osm_beatmap::slider::SliderInfo::new(bm, i).map_or(0, |s| s.score_points.len() as i32)).sum()
 }
 
 /// Icons of the add-on mods with these cfg keys (those still loaded), made like the skin's `like` icon.
@@ -1144,6 +1145,14 @@ pub fn short_time_string(t: i64) -> String { let f = date_formats(); format_patt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn max_combo_is_a_perfect_plays() {
+        // a circle, a slider with ticks and a repeat, a spinner
+        let bm = osm_beatmap::parse("osu file format v14\n[Difficulty]\nOverallDifficulty:5\nSliderMultiplier:1.4\nSliderTickRate:2\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,1,0\n100,200,2000,2,0,L|380:200,2,280\n256,192,6000,12,0,8000\n");
+        let perfect = osm_beatmap::judge::judge(&bm, 0, &osm_beatmap::judge::auto_inputs(&bm, 0, 0)).events.iter().map(|e| e.combo).max().unwrap();
+        assert_eq!((super::map_max_combo(&bm), perfect), (11, 11));
+    }
+
     #[test]
     fn catch_graph_is_hp_over_a_perfect_plays() {
         use osm_beatmap::{catch, judge::{CatchOpts, Opts, Session}};

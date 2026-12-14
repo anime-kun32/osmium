@@ -18,7 +18,7 @@ fn main() {
     let mut presses = 0;
     let inputs: Vec<_> = osm_beatmap::judge::auto_inputs(&bm, 0, 0).into_iter().map(|mut i| { if i.keys != 0 { presses += 1; if presses % every == 0 { i.keys = 0 } } i }).collect();
     let j = osm_beatmap::judge::judge(&bm, 0, &inputs);
-    let mut s = Score::from_judged(&j, ranking::map_max_combo(&bm, 0), 0);
+    let mut s = Score::from_judged(&j, ranking::map_max_combo(&bm), 0);
     // OSM_CATCH=1: the counts as a catch play's (its layout)
     if std::env::var_os("OSM_CATCH").is_some() { (s.catch, s.katu) = (true, s.n50 + 3) }
     let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
