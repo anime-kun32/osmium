@@ -70,7 +70,9 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     // the first menu starts the list request (the startup mode change); the background shows once it is in
     if ctx.seasonal.borrow().enabled(&seasonal_mode()) { ctx.seasonal.borrow_mut().ready(); }
     let mut last_seasonal = seasonal_mode();
-    let sprites = menu::MenuSprites::load(&skin, ctx.builtin, ctx.menu_bg.get()).expect("menu sprites");
+    let sprites = ctx.preloaded(|p| p.menu.take()).or_else(|| menu::MenuSprites::load(&skin, ctx.builtin, ctx.menu_bg.get())).expect("menu sprites");
+    // not going on to song select: its part isn't kept (the skin can change before it opens)
+    if back_to.is_none() { ctx.preload.take(); }
     // the skin the menu's sprites are from (another screen opened from here can change it)
     let skin_now = || (ctx.skin_dir.borrow().clone(), ctx.hires_applied.get());
     let mut menu_skin = skin_now();

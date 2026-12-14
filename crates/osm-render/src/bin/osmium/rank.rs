@@ -321,6 +321,7 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
             }
             if let Some(t) = rk.online_tooltip() { ctx.tip.borrow_mut().set(Some(&t), now) }
         }
+        if !from_select && leaving == Some(Action::Back) { ctx.preload_select() }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }
         ctx.music_level(music);
         if ctx.reskin() { rk.reskin(&ctx.skin(), ctx.builtin) }

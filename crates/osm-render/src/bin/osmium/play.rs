@@ -939,6 +939,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     osm_render::addons::play_start(addon_info(0.0, None, 0, false, false), addon_hooks);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
+        if ctx.fading_out() && !(retry || to_rank) && test.is_none() { ctx.preload_select() }
         ctx.paused.set(paused_at.is_some());
         win.update();
         // closing the window leaves to song select (Play case)

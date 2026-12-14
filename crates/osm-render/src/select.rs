@@ -933,16 +933,24 @@ impl Picker {
     }
 }
 
+/// Everything song select loads before it can open (`SongSelect::load`; it can be done on another thread).
+pub struct Loaded { skin: SkinParts, menu_bg: Arc<Image>, fonts: HashMap<Face, fontdue::Font> }
+
 /// What `SongSelect::load_skin` loaded.
 pub struct SkinParts { tex: Option<Tex>, back: crate::back::BackButton, user: crate::menu::UserPanel }
 
 impl SongSelect {
     pub fn new(sets: Vec<Vec<Diff>>, skin: &SkinLookup, res: &[&Resources], start: usize) -> Option<Self> {
-        let _get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        Self::with(sets, Self::load(skin, res)?, start)
+    }
+    pub fn load(skin: &SkinLookup, res: &[&Resources]) -> Option<Loaded> {
         let fonts: HashMap<Face, fontdue::Font> = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
-        let tex = Self::tex(skin)?;
+        Some(Loaded { skin: Self::load_skin(skin, res), menu_bg: Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?), fonts })
+    }
+    pub fn with(sets: Vec<Vec<Diff>>, Loaded { skin: SkinParts { tex, back, mut user }, menu_bg, fonts }: Loaded, start: usize) -> Option<Self> {
+        let tex = tex?;
+        user.pos = (0.0, 433.0);
         // the fallback fonts the maps' non-Latin texts need, found off the game thread before panels scroll into view (each
         // character once: a font's first use, not every text, is what costs). Always run: it also warms every script's fonts for
         // leaderboard names, which an all-Latin library would otherwise load on the game thread
@@ -956,14 +964,14 @@ impl SongSelect {
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: RowHover::IDLE, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, top_icon: TopIcon::default(), avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, cursor_pk: (0, 0), detached: None, pending_preview: false,
-            back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
+            back, beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_pan: Default::default(), score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, score_bar_drawn: None, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
-            user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None,
+            user, started: None, mods: 0, mods_img: None,
             play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), no_maps: false, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
             calc: crate::starcalc::StarCalc::new(), calc_next: 0, rated: Default::default(), calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);

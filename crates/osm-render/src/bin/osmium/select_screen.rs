@@ -23,7 +23,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     let start = pick.map(|p| p.0).or(playing).unwrap_or(0);
     let want = added.clone().or_else(|| pick.map(|p| sets[p.0][p.1].path.clone())).or(cur.clone());
     let empty = sets.iter().all(Vec::is_empty);
-    let mut sel = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start)?;
+    let loaded = ctx.preloaded(|p| p.select.take()).or_else(|| SongSelect::load(&ctx.skin(), ctx.builtin))?;
+    ctx.preload.take();
+    let mut sel = SongSelect::with(std::mem::take(sets), loaded, start)?;
     *ctx.lent_set_ids.borrow_mut() = Some(sel.all.iter().flatten().map(|d| d.ids[1] as u32).collect());
     sel.inst = ctx.inst.to_path_buf();
     {
