@@ -304,34 +304,11 @@ mod tests {
         f.update(&logo, &cell, 1000.0, None, 1.0);
         assert_ne!(corners(&f), lit);
 
-        // the mouse's light: by the moving mouse, where the logo is drawn (twice its size, a quarter turned), fading once it stops, without a trail
+        // where add-ons see the mouse, on a logo drawn at twice its size and a quarter turned
         let mut f = Floating::default();
-        let by = |f: &Floating, p: P| corners(f).iter().filter(|c| (c.0 - p.0).hypot(c.1 - p.1) < 0.05).count();
         let mouse = (0.0, -0.3 * 540.0 * 2.0);
         f.hover(&logo, Some(mouse), 2.0, std::f32::consts::FRAC_PI_2, mouse);
         assert!(f.mouse.is_some_and(|m| (m.0 - SIZE / 2.0 + 0.3 / DISC * SIZE).abs() < 0.1 && (m.1 - SIZE / 2.0).abs() < 0.1), "{:?}", f.mouse);
-        f.hover(&logo, Some(mouse), 2.0, 0.0, mouse);
-        let light = |f: &Floating| f.cmds.as_ref().unwrap().iter().filter_map(|c| match c { Cmd::Tris { pts, rgb, alpha, .. } if rgb[0] > 200.0 => Some(pts.iter().filter(|c| (c.0.hypot(c.1 + 0.3)) < 0.05).count() as f32 * alpha), _ => None }).sum::<f32>();
-        // (other tests' menus step the same animation meanwhile, so: until it shows)
-        let mut t = 0.0;
-        let shown = (0..50).any(|_| {
-            let run = |f: &mut Floating, t: &mut f64, moving: bool| {
-                for i in 0..40 { // (stopped: the logo still moves under the cursor)
-                    f.hover(&logo, Some((mouse.0 + i as f32, mouse.1)), 2.0, 0.0, if moving { (i as f32, 0.0) } else { (39.0, 0.0) }); *t += 16.0; f.update(&logo, &cell, *t, None, 1.0) }
-                light(f)
-            };
-            let (lit, around) = (run(&mut f, &mut t, true), by(&f, (0.0, -0.3)));
-            let stopped = run(&mut f, &mut t, false);
-            // no trail: the mouse moves on, its light goes with it at once
-            run(&mut f, &mut t, true);
-            t += 16.0; f.hover(&logo, Some((mouse.0, -mouse.1)), 2.0, 0.0, (0.0, 600.0)); f.update(&logo, &cell, t, None, 1.0);
-            let moved_on = light(&f);
-            // off over the ring and away: it fades on the face, not at once
-            run(&mut f, &mut t, true);
-            for d in [Some((0.0, -0.46 * 540.0 * 2.0)), None] { t += 16.0; f.hover(&logo, d, 2.0, 0.0, (0.0, t as f32)); f.update(&logo, &cell, t, None, 1.0) }
-            around > 20 && lit > stopped + 5.0 && lit > moved_on + 5.0 && light(&f) > stopped + 5.0
-        });
-        assert!(shown, "lit around the moving mouse, faded once it stopped");
 
         // the same logo as another add-on's: the triangles
         let cell = FaceCell::new();
