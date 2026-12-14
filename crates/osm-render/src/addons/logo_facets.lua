@@ -22,7 +22,8 @@ local MOUSE, MOUSE_REACH = 80, 0.11
 -- how often it is drawn (ms) and the most light a facet gets (the logo's text is white)
 local EVERY, MOST = 16, 85
 -- facets are drawn together where they look the same: in so many steps of light, and of dark for each of so many heights
-local LIGHTS, DARKS, HEIGHTS = 40, 8, 12
+-- (about one of the screen's 255 each: coarser steps flicker, every facet jumping on its own as the light glides)
+local LIGHTS, DARKS, HEIGHTS = 160, 40, 12
 
 local function band(d)
   d = d / WIDTH
