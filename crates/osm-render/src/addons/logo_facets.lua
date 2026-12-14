@@ -18,8 +18,8 @@ local SHINE, PLACE, WIDTH = 34, -0.25, 0.22
 local MOVING, FROM, TO = 58, -1.4, 1.4
 local GLINT_MS = 500
 -- the mouse's light: how much brighter, and how far it reaches (of the logo square's size)
-local MOUSE, MOUSE_REACH = 80, 0.055
--- how often it is drawn (ms) and the most light a facet gets (the logo's text is white)
+local MOUSE, MOUSE_REACH = 150, 0.055
+-- how often it is drawn (ms) and the most light a facet gets, but for the mouse's (the logo's text is white)
 local EVERY, MOST = 16, 85
 -- facets are drawn together where they look the same: in so many steps of light, and of dark for each of so many heights
 -- (about one of the screen's 255 each: coarser steps flicker, every facet jumping on its own as the light glides)
@@ -50,6 +50,8 @@ local function facets(size)
             grey = TOP[2] + (BOTTOM[2] - TOP[2]) * (v + 1) / 2,
             -- where the light meets it, each a little off as if not quite flat, so that light breaks up over the facets
             across = across + (math.random() - 0.5) * 0.2, x = px, y = (apex + base) / 2, tilt = 0.8 + math.random() * 0.5,
+            -- how much of the mouse's light it throws back: neighbours differ, so the light shimmers as it moves over them
+            gleam = 0.25 + math.random() * 0.75,
           }
         end
       end
@@ -62,9 +64,8 @@ function osmium.logo.facets(options)
   local o = options or {}
   local light, strength, speed, glints = o.light or { 214, 230, 255 }, o.strength or 1, o.speed or 1, o.glints or 1
   local list, place, push, due, since = nil, PLACE, 0, 0, EVERY
-  -- the mouse's light: whether the mouse moved since the last drawing, for how long (ms) it hasn't, where it last did, how lit (0..1),
-  -- and the time its shimmer is at
-  local moved, still, mx, my, glow, time = false, 1000, 0, 0, 0, 0
+  -- the mouse's light: whether the mouse moved since the last drawing, for how long (ms) it hasn't, where it last did, how lit (0..1)
+  local moved, still, mx, my, glow = false, 1000, 0, 0, 0
   -- the looks, and the facets that have each now: the lights, then the metal less its reflection
   local looks = {}
   for i = 1, LIGHTS do looks[i] = { colour = light, alpha = i / LIGHTS } end
@@ -98,11 +99,10 @@ function osmium.logo.facets(options)
     moved = false
     local lit = still < 100
     glow = glow + ((lit and 1 or 0) - glow) * (1 - (lit and 0.975 or 0.985) ^ dt)
-    time = time + dt
     local size = (logo.size * MOUSE_REACH) ^ 2
     for _, f in ipairs(list) do
       local still = f.still
-      local more, d = -still, f.across - place
+      local more, most, d = -still, MOST, f.across - place
       if d < reach and d > -reach then more = more + shine * exp(-d * d * narrow) end
       if f.glint > 0 then
         more = more + 70 * math.sin(math.pi * f.glint ^ 2)
@@ -111,14 +111,13 @@ function osmium.logo.facets(options)
       if glow > 0.01 then
         local x, y = f.x - mx, f.y - my
         local near = 1 - (x * x + y * y) * f.tilt / size
-        -- each facet shimmers at its own pace (every 270-440 ms)
-        if near > 0 then more = more + MOUSE * glow * near * (0.6 + 0.5 * math.sin((time * 0.018 + 100) * f.tilt)) end
+        if near > 0 then more, most = more + MOUSE * glow * near * f.gleam, MOUSE end
       end
       more = more * strength
       -- over the still logo: lighter by that much, or its own reflection gone by that much
       local at = 0
       if more > 0 then
-        if more > MOST then more = MOST end
+        if more > most then more = most end
         at = (more / (235 - f.grey - still) * LIGHTS + 0.5) // 1
         if at > LIGHTS then at = LIGHTS end
       else
