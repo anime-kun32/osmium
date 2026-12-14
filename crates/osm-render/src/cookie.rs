@@ -155,9 +155,17 @@ pub type FaceCell = std::sync::OnceLock<Option<Face>>;
 /// The logo's animation as a screen runs it.
 #[derive(Default)]
 pub struct Floating { cmds: Option<Vec<Cmd>>, /// when it last ran, and the beat it was at
-    last: Option<f64>, beat: i64 }
+    last: Option<f64>, beat: i64, /// where the mouse is (`SIZE` units) while it is over the logo
+    mouse: Option<P> }
 
 impl Floating {
+    /// The mouse is over the logo, `d` from its centre, which is drawn at scale `k` (unit x mult) and turn `ang`. None: it isn't.
+    pub(crate) fn hover(&mut self, logo: &Sp, d: Option<P>, k: f32, ang: f32) {
+        let (s, c) = ang.sin_cos();
+        let k = SIZE / DISC / (k * logo.img.w as f32 / logo.scale as f32);
+        self.mouse = d.map(|(x, y)| (SIZE / 2.0 + (x * c + y * s) * k, SIZE / 2.0 + (y * c - x * s) * k));
+    }
+
     /// Each frame at `now` (ms), with the music playing (its map and song time), if any, and the alpha the logo is drawn at.
     pub(crate) fn update(&mut self, logo: &Sp, face: &FaceCell, now: f64, music: Option<(&Track, f64)>, alpha: f32) {
         // (a screen's first step is long enough for an animation that doesn't draw every time to draw: it has nothing from before)
@@ -174,7 +182,7 @@ impl Floating {
         let level = |ms: f64| music.map_or(0.0, |(t, song)| { let (l, r) = crate::menu::levels(&t.music, song - ms); l.max(r) });
         // (lazer reads the beat's level 60 ms ahead of it)
         let frame = LogoFrame { size: SIZE, dt, beat: new, beat_level: if new { level(60.0) } else { 0.0 }, level: level(0.0), playing: music.is_some(),
-            kiai: music.zip(clock).is_some_and(|((t, _), c)| crate::menu::kiai(&t.bm, c.time)), alpha, osmium: face.osmium, colours: face.colours };
+            kiai: music.zip(clock).is_some_and(|((t, _), c)| crate::menu::kiai(&t.bm, c.time)), alpha, mouse: self.mouse, osmium: face.osmium, colours: face.colours };
         self.cmds = addons::logo_frame(&frame).map(|d| match d { LogoDraw::New(c) => face.cut(c), LogoDraw::Same => before.unwrap_or_default() });
     }
 
@@ -280,6 +288,21 @@ mod tests {
         assert_eq!(corners(&f), lit, "what returned false stays on");
         f.update(&logo, &cell, 1000.0, None, 1.0);
         assert_ne!(corners(&f), lit);
+
+        // the mouse's light: by the mouse, where the logo is drawn (twice its size, a quarter turned), fading once it's gone
+        let mut f = Floating::default();
+        let by = |f: &Floating, p: P| corners(f).iter().filter(|c| (c.0 - p.0).hypot(c.1 - p.1) < 0.05).count();
+        let mouse = (0.0, -0.3 * 540.0 * 2.0);
+        f.hover(&logo, Some(mouse), 2.0, std::f32::consts::FRAC_PI_2);
+        assert!(f.mouse.is_some_and(|m| (m.0 - SIZE / 2.0 + 0.3 / DISC * SIZE).abs() < 0.1 && (m.1 - SIZE / 2.0).abs() < 0.1), "{:?}", f.mouse);
+        f.hover(&logo, Some(mouse), 2.0, 0.0);
+        let light = |f: &Floating| f.cmds.as_ref().unwrap().iter().filter_map(|c| match c { Cmd::Tris { pts, rgb, alpha, .. } if rgb[0] > 200.0 => Some(pts.iter().filter(|c| (c.0.hypot(c.1 + 0.3)) < 0.05).count() as f32 * alpha), _ => None }).sum::<f32>();
+        for i in 0..20 { f.update(&logo, &cell, i as f64 * 16.0, None, 1.0) }
+        let lit = light(&f);
+        assert!(by(&f, (0.0, -0.3)) > 20 && lit > 5.0, "{lit}");
+        f.hover(&logo, None, 2.0, 0.0);
+        for i in 20..120 { f.update(&logo, &cell, i as f64 * 16.0, None, 1.0) }
+        assert!(light(&f) < lit / 3.0, "{} of {lit}", light(&f));
 
         // the same logo as another add-on's: the triangles
         let cell = FaceCell::new();

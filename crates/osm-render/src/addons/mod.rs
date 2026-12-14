@@ -118,6 +118,8 @@ pub struct LogoFrame {
     pub kiai: bool, pub playing: bool,
     /// the logo's own alpha (applied to what is drawn)
     pub alpha: f32,
+    /// where the mouse is in the square while it is over the logo
+    pub mouse: Option<(f32, f32)>,
     /// it is osmium's own logo
     pub osmium: bool,
     /// the logo's colour, and a lighter and a darker shade of it (0..255)

@@ -144,6 +144,7 @@ nothing. It runs at most every 4 ms. What it leaves uncovered shows the still lo
 | `level` | the music's level now (0-1) |
 | `kiai`, `playing` | kiai time; music is playing |
 | `alpha` | the logo's own alpha (already applied to what you draw) |
+| `mouse_x`, `mouse_y` | where the mouse is in the square while it is over the logo, else nil |
 | `osmium` | it is osmium!'s own logo, not the osu! cookie or an add-on's |
 | `colour`, `light`, `dark` | the logo's colour and two shades of it, `{r, g, b}` |
 
@@ -160,7 +161,7 @@ end)
 ```
 
 `osmium.logo.facets(options)` returns the one of osmium!'s logo: its reflection glides over the facets, pushed on by each beat,
-and single facets glint, more of them the louder the music. Options, all optional:
+single facets glint, more of them the louder the music, and the facets under the mouse light up and fade behind it. Options, all optional:
 `light` (the light's colour), `strength` (1), `speed` (of the reflection, 1) and `glints` (how many, 1). It only fits that logo, so
 choose by `logo.osmium`, as the built-in add-on does:
 

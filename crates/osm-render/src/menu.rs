@@ -1102,6 +1102,7 @@ impl Menu {
         let (dx, dy) = (hm.0 - (cx + lx * ratio), hm.1 - cy);
         // no hover while the cursor is hidden (welcome sequence, exiting): sprites only get hover with a visible cursor
         self.hover_logo = !gate && (dx * dx + dy * dy).sqrt() < logo_scale / 0.625 * 150.0 * ratio;
+        self.floating.hover(&self.sp.logo, self.hover_logo.then_some((dx, dy)), logo_scale * ratio, self.rot);
         // exiting: the logo shrinks, turns and fades
         if self.exit_at.is_some() { self.pop -= 0.003 * dtf; self.rot += 0.001 * dtf; self.logo_a -= 0.002 * dtf }
         else { self.pop = if self.hover_logo || self.pop < 0.0 { (self.pop + 0.012 * dtf).min(0.1) } else { (self.pop - 0.012 * dtf).max(0.0) } }

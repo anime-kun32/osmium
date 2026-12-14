@@ -1,5 +1,5 @@
 -- The animation of osmium!'s own logo: light moving over its small metal facets. Its reflection glides across, pushed on by every
--- beat, and single facets glint, more of them the louder the music. Part of
+-- beat, single facets glint, more of them the louder the music, and the facets under the mouse light up and fade behind it. Part of
 -- every add-on's `osmium` table, used by the built-in "Logo animation" add-on.
 --
 -- osmium.logo.facets(options) returns a function for osmium.logo.animate. Options (all optional): light (the light's colour),
@@ -17,6 +17,8 @@ local SHINE, PLACE, WIDTH = 34, -0.25, 0.22
 -- the moving reflection: how much brighter, and its way: just off the face, then in again on the other side
 local MOVING, FROM, TO = 58, -1.4, 1.4
 local GLINT_MS = 500
+-- the mouse's light: how much brighter, and how far it reaches (of the logo square's size)
+local MOUSE, MOUSE_REACH = 80, 0.17
 -- how often it is drawn (ms) and the most light a facet gets (the logo's text is white)
 local EVERY, MOST = 16, 85
 -- facets are drawn together where they look the same: in so many steps of light, and of dark for each of so many heights
@@ -43,10 +45,10 @@ local function facets(size)
           local across = u * 3 ^ 0.5 / 2 - v / 2
           list[#list + 1] = {
             px, apex, px - SIDE / 2 * k, base, px + SIDE / 2 * k, base,
-            still = SHINE * band(across - PLACE), glint = 0, height = (v + 1) / 2 * HEIGHTS // 1,
+            still = SHINE * band(across - PLACE), glint = 0, warm = 0, height = (v + 1) / 2 * HEIGHTS // 1,
             grey = TOP[2] + (BOTTOM[2] - TOP[2]) * (v + 1) / 2,
             -- where the light meets it, each a little off as if not quite flat, so that light breaks up over the facets
-            across = across + (math.random() - 0.5) * 0.2,
+            across = across + (math.random() - 0.5) * 0.2, x = px, y = (apex + base) / 2, tilt = 0.8 + math.random() * 0.5,
           }
         end
       end
@@ -85,6 +87,8 @@ function osmium.logo.facets(options)
     for _, look in ipairs(looks) do look.n = 0 end
     -- (hundreds of facets: no more calls per facet than needed)
     local shine, reach, narrow, exp = MOVING * (logo.kiai and 1.4 or 1), WIDTH * 2.45, 1 / WIDTH ^ 2, math.exp
+    local mx, my, size = logo.mouse_x, logo.mouse_y, logo.size * MOUSE_REACH
+    local warms, cools = 1 - 0.975 ^ dt, 1 - 0.9965 ^ dt
     for _, f in ipairs(list) do
       local still = f.still
       local more, d = -still, f.across - place
@@ -92,6 +96,18 @@ function osmium.logo.facets(options)
       if f.glint > 0 then
         more = more + 70 * math.sin(math.pi * f.glint ^ 2)
         f.glint = f.glint - dt / GLINT_MS
+      end
+      -- quick to light up, slow to fade: the mouse leaves a trail
+      local near, warm = 0, f.warm
+      if mx then
+        local x, y = f.x - mx, f.y - my
+        near = 1 - (x * x + y * y) * f.tilt / (size * size)
+        if near < 0 then near = 0 end
+      end
+      if near > 0 or warm > 0.01 then
+        warm = warm + (near - warm) * (near > warm and warms or cools)
+        f.warm = warm
+        more = more + MOUSE * warm
       end
       more = more * strength
       -- over the still logo: lighter by that much, or its own reflection gone by that much
