@@ -486,7 +486,7 @@ impl Gpu {
         }
         unsafe {
             let gl = &self.gl;
-            let float = self.hdr.is_some() || dimmed;
+            let float = self.hdr.is_some() && !cv.sdr || dimmed;
             if !matches!(self.game, Some((.., w, h)) if (w, h) == (cv.w, cv.h)) || self.game_float != float {
                 if let Some((f, t, ..)) = self.game.take() { gl.delete_framebuffer(f); gl.delete_texture(t) }
                 self.game_float = float;

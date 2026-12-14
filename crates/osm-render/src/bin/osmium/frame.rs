@@ -535,6 +535,8 @@ impl Ctx<'_> {
         if flash > 0.0 {
             let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
             cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [255.0; 3], flash, true);
+            // white at most, as in lazer: with HDR output the cookie would keep its pink, only brighter
+            cv.sdr = true;
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
         // after the cursor

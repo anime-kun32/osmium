@@ -94,7 +94,10 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub upload: Vec<Arc<Image>>,
     /// the sprites and flat shapes already turned into vertices (`gpu::prepare`, on the thread that presents the frame, so the GL thread
     /// only issues GL calls); None: the GL side does it
-    pub prepared: Option<Prepared> }
+    pub prepared: Option<Prepared>,
+    /// with HDR output: light past SDR white is cut off for this frame, each channel on its own, as without HDR (a white flash turns
+    /// everything white instead of making bright colours brighter)
+    pub sdr: bool }
 
 /// A draw list's sprites and flat shapes as vertices (x, y, r, g, b, a, u, v each) in batches, and in their place the commands the GL
 /// side handles itself (slider bodies, video, bloom, clipping, boost). Made for exactly `cmds` commands.
@@ -129,7 +132,7 @@ impl PartialEq for TexRef {
 }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, title: 0, bursts: 0..0, metadata_dark: 0.0, presses: None, upload: vec![], prepared: None } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, title: 0, bursts: 0..0, metadata_dark: 0.0, presses: None, upload: vec![], prepared: None, sdr: false } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
