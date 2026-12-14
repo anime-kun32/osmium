@@ -157,7 +157,7 @@ end)
 ```
 
 `osmium.logo.facets(options)` returns the one of osmium!'s logo: its reflection glides over the facets, pushed on by each beat,
-single facets glint, more of them the louder the music, and the facets under the mouse light up and fade behind it. Options, all optional:
+single facets glint, more of them the louder the music, and the facets around the mouse are lit. Options, all optional:
 `light` (the light's colour), `strength` (1), `speed` (of the reflection, 1) and `glints` (how many, 1). It only fits that logo, so
 choose by `logo.osmium`, as the game does:
 
