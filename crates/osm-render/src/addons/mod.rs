@@ -120,6 +120,8 @@ pub struct LogoFrame {
     pub alpha: f32,
     /// where the mouse is in the square while it is over the logo
     pub mouse: Option<(f32, f32)>,
+    /// the cursor moved on screen since the last one
+    pub mouse_moved: bool,
     /// it is osmium's own logo
     pub osmium: bool,
     /// the logo's colour, and a lighter and a darker shade of it (0..255)

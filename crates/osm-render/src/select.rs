@@ -1712,7 +1712,7 @@ impl SongSelect {
         }
         let cookie_hov = self.on_cookie(vw, m);
         if cookie_hov != self.hover_btn[5].0 { self.hover_btn[5] = (cookie_hov, now, self.over_alpha(5, now)) }
-        if let Some(c) = &self.tex.cookie { self.floating.hover(c, cookie_hov.then_some((m.0 - (vw - 40.0), m.1 - 450.0)), 0.625 * 0.55, 0.0) }
+        if let Some(c) = &self.tex.cookie { self.floating.hover(c, cookie_hov.then_some((m.0 - (vw - 40.0), m.1 - 450.0)), 0.625 * 0.55, 0.0, mouse) }
         chrome |= cookie_hov;
         // the top / bottom bars take input, so panels under them are neither hovered nor clicked; the top one only where
         // it is drawn: panels stay reachable through its transparent part, behind the search box (its last column stretches past 1366 px)

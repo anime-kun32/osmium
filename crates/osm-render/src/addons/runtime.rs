@@ -942,6 +942,7 @@ pub fn logo_frame(i: &LogoFrame) -> Option<LogoDraw> {
         t.set("size", i.size)?; t.set("dt", i.dt)?; t.set("beat", i.beat)?; t.set("beat_level", i.beat_level)?; t.set("level", i.level)?;
         t.set("kiai", i.kiai)?; t.set("playing", i.playing)?; t.set("alpha", i.alpha)?; t.set("osmium", i.osmium)?;
         if let Some((x, y)) = i.mouse { t.set("mouse_x", x)?; t.set("mouse_y", y)? }
+        t.set("mouse_moved", i.mouse_moved)?;
         for (k, c) in ["colour", "light", "dark"].into_iter().zip(i.colours) { t.set(k, lua.create_sequence_from(c)?)? }
         f.call::<Value>(t)
     });

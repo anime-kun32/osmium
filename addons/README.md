@@ -141,6 +141,7 @@ nothing. It runs at most every 4 ms. What it leaves uncovered shows the still lo
 | `kiai`, `playing` | kiai time; music is playing |
 | `alpha` | the logo's own alpha (already applied to what you draw) |
 | `mouse_x`, `mouse_y` | where the mouse is in the square while it is over the logo, else nil |
+| `mouse_moved` | the cursor moved on screen since the last call (the logo's own pulsing changes `mouse_x`, `mouse_y` under a stopped cursor) |
 | `osmium` | it is osmium!'s own logo, not the osu! cookie or an add-on's |
 | `colour`, `light`, `dark` | the logo's colour and two shades of it, `{r, g, b}` |
 

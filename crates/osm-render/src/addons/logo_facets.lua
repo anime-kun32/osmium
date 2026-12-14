@@ -62,7 +62,7 @@ function osmium.logo.facets(options)
   local light, strength, speed, glints = o.light or { 214, 230, 255 }, o.strength or 1, o.speed or 1, o.glints or 1
   local list, place, push, due, since = nil, PLACE, 0, 0, EVERY
   -- the mouse's light: where the mouse last was, and for how long (ms) it hasn't moved
-  local mx, my, still = nil, nil, 0
+  local moved, still = false, 1000
   -- the looks, and the facets that have each now: the lights, then the metal less its reflection
   local looks = {}
   for i = 1, LIGHTS do looks[i] = { colour = light, alpha = i / LIGHTS } end
@@ -75,6 +75,7 @@ function osmium.logo.facets(options)
   return function(logo)
     list = list or facets(logo.size)
     if logo.beat then push = push + math.min(1, 0.4 + logo.beat_level) * (logo.kiai and 2 or 1) end
+    moved = moved or logo.mouse_moved
     since = since + logo.dt
     if since < EVERY then return false end
     local dt = since
@@ -90,10 +91,11 @@ function osmium.logo.facets(options)
     -- (hundreds of facets: no more calls per facet than needed)
     local shine, reach, narrow, exp = MOVING * (logo.kiai and 1.4 or 1), WIDTH * 2.45, 1 / WIDTH ^ 2, math.exp
     -- only a moving mouse lights facets up: once it stops, what is lit fades
-    local x, y = logo.mouse_x, logo.mouse_y
-    if x and mx and math.abs(x - mx) + math.abs(y - my) > 0.05 then still = 0 else still = still + dt end
-    mx, my = x, y
-    local moving, size = x and still < 50, (logo.size * MOUSE_REACH) ^ 2
+    -- (the cursor on screen: the logo pulses under a stopped one)
+    local mx, my = logo.mouse_x, logo.mouse_y
+    if moved then still = 0 else still = still + dt end
+    moved = false
+    local moving, size = mx and still < 50, (logo.size * MOUSE_REACH) ^ 2
     local warms, cools = 1 - 0.975 ^ dt, 1 - 0.9965 ^ dt
     for _, f in ipairs(list) do
       local still = f.still
