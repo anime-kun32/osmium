@@ -748,7 +748,7 @@ impl Menu {
 
     /// When the intro's cover lifts (ms from its start): 120 ms before stable's intro length, or as lazer's Triangles logo goes.
     pub fn lift_ms(&self) -> f64 { self.lazer_lift().unwrap_or(COVER_OFF) }
-    /// When the menu's interface (bars, tip, osu!direct tab, permission icons) comes in, ms from the intro's start: as the cover lifts;
+    /// When the menu's interface (bars, osu!direct tab, permission icons) comes in, ms from the intro's start: as the cover lifts;
     /// with lazer's Welcome intro at once, fading in over its sequence (`intro_appear`).
     fn ui_ms(&self) -> f64 { if self.welcome_intro.is_some() { 0.0 } else { self.lift_ms() } }
     /// The alpha of what the menu draws over the intro's cover: 1, but during a lazer sequence 0 (Triangles) or rising to 1 over the
@@ -1621,9 +1621,10 @@ impl Menu {
     fn tip_alpha(&self, now: f64) -> f32 {
         if let Some((t, d, a)) = self.tip_out { return a * (1.0 - ((now - t) / d).clamp(0.0, 1.0)) as f32 }
         let Some((_, at)) = &self.tip else { return 0.0 };
-        let t = now - at - INTRO_MS;
-        // (with lazer's Welcome intro it comes in with the rest of the interface, over the sequence)
-        (if self.welcome_intro.is_some() { 1.0 } else { (t / 1000.0).clamp(0.0, 1.0) } - ((t - 12000.0) / 500.0).clamp(0.0, 1.0)) as f32
+        // (one of lazer's intros: not before its sequence ends, however late that started)
+        let from = self.lazer_lift().zip(self.intro).map_or(f64::MIN, |(lift, i)| i + lift).max(at + INTRO_MS);
+        let t = now - from;
+        ((t / 1000.0).clamp(0.0, 1.0) - ((t - 12000.0) / 500.0).clamp(0.0, 1.0)) as f32
     }
 
     fn draw_tip(&self, cv: &mut Canvas, now: f64, (w, h): (usize, usize), ratio: f32) {
@@ -1827,6 +1828,7 @@ mod tests {
         // a 1 kHz tone swelling from silence, as the piano does
         let pcm = (0..44100 * 5 / 2).flat_map(|i| { let t = i as f32 / 44100.0; [(t * 1000.0 * std::f32::consts::TAU).sin() * 0.65 * (t / 1.5).min(1.0).powi(2); 2] }).collect();
         m.welcome_intro = Some(crate::intro_welcome::Welcome { text: (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), 1.0), piano: Arc::new(osm_audio::Music::from_pcm(pcm)) });
+        m.set_tip(Some("tip".into()), -1000.0);
         m.start_intro(0.0);
         let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
         // the last bar and the last logo in the draw list
@@ -1839,9 +1841,12 @@ mod tests {
         while t < 2300.0 {
             t += 16.0;
             m.update(t, (40.0, 40.0), 0, &[], size, &audio, false);
+            // (the menu tip waits for the menu)
+            if t <= crate::intro_welcome::LIFT_MS { assert_eq!(m.tip_alpha(t), 0.0, "tip at {t}") }
             if (300.0..316.0).contains(&t) { assert!(at(&m, t).0.is_some(), "no bars at {t}") }
             if t > crate::intro_welcome::LIFT_MS { let (bar, logo) = at(&m, t); assert!(bar.is_some() && bar < logo, "{bar:?} {logo:?} at {t}") }
         }
+        assert_eq!(m.tip_alpha(crate::intro_welcome::LIFT_MS + 500.0), 0.5);
     }
 
     #[test]
