@@ -523,6 +523,9 @@ impl Ctx<'_> {
             fps.set_offsets(self.chat.borrow().fps_offsets(), now);
             fps.draw(&mut cv, now);
         }
+        // the connection status box: its layer fades in only while input is handled and no play runs (the welcome sequence and the
+        // exit fade it out), by 0.01 per update
+        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() || exiting, self.frame_rate(win).0);
         // the Triangles intro's flash: over all of the above, under the cursor
         let flash = super::lazer_intro::flash(now);
         if flash > 0.0 {
@@ -530,9 +533,6 @@ impl Ctx<'_> {
             cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [255.0; 3], flash, true);
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
-        // the connection status box: its layer fades in only while input is handled and no play runs (the welcome sequence and the
-        // exit fade it out), by 0.01 per update; drawn over the flash too
-        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() || exiting, self.frame_rate(win).0);
         // after the cursor
         self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
         // transition overlay: per 60 fps frame, out +10 up to 100 (then the screen changes), in −4 down to 0;
