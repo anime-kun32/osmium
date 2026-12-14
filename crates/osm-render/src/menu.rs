@@ -1391,22 +1391,23 @@ impl Menu {
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
-        // a lazer intro: the alpha of everything drawn over the cover (0 during its sequence; the Welcome intro's menu then fades in)
+        // a lazer intro: the alpha of everything drawn over the cover during its sequence
         let mut appear = 1.0f32;
         // one of lazer's intros, while its sequence runs
         let triangles = self.lazer_lift().zip(it).filter(|&(l, t)| t < l).map(|x| x.1);
         if let Some(t) = triangles {
             // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, below)
             cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false);
-            // (nothing of the menu shows over it: no ppy logo, online banner, tip or osu!direct tab)
-            appear = 0.0;
+            // what the menu draws over the cover (ppy logo, online banner, tip, osu!direct tab, music controls, user panel): hidden
+            // during Triangles; fading in with the Welcome sequence itself (0 -> 1 over its 1800 ms)
+            appear = if self.welcome_intro.is_some() && !self.intro_held { (t / 1800.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
             if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
             if let (Some(wl), false) = (&self.welcome_intro, self.intro_held) { wl.draw(&mut cv, t, (w, h)) }
         } else if let Some(t) = it.filter(|_| self.welcome_intro.is_some()) {
-            // shortcut: lazer fades its background and logo in over 200 ms; here the whole menu: what is drawn so far under a fading
-            // black cover, what comes after it (visualiser, bars, ppy logo, music controls, user panel) by its alpha (`appear`)
-            appear = ((t - crate::intro_welcome::LIFT_MS) / crate::intro_welcome::FADE_MS).clamp(0.0, 1.0) as f32;
-            if appear < 1.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0 - appear, false) }
+            // shortcut: lazer fades its background and logo in over 200 ms; here everything under a fading black cover (what is
+            // drawn over it came in during the sequence)
+            let a = 1.0 - ((t - crate::intro_welcome::LIFT_MS) / crate::intro_welcome::FADE_MS).clamp(0.0, 1.0) as f32;
+            if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], a, false) }
         } else if let Some(t) = it.filter(|_| self.triangles.is_none()) {
             // cover: FadeOut(240) and welcome_text FadeOut(120) from the first update past 2438 ms, a frame early
             let fade = |d: f64| self.lift.map_or(1.0, |(at, lead)| (1.0 - ((now - at + lead) / (d + lead)).clamp(0.0, 1.0)) as f32);
@@ -1436,8 +1437,8 @@ impl Menu {
         cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
         cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
-        // (not over lazer's intro, which shows nothing else)
-        if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none()) {
+        // (not over lazer's Triangles intro, which shows nothing else)
+        if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none() || self.welcome_intro.is_some()) {
             let (tint, s) = self.ppy_look(now);
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
             // with a hover sprite: no tint; the image fades into the hover one as far as the tint has gone from white to its hover colour
@@ -1460,7 +1461,8 @@ impl Menu {
         for b in &self.banner_flashes { draw_banner(&mut cv, b, now, (w, h), true) }
         self.draw_info(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
-        if it.is_some_and(|t| t < self.lift_ms()) { if appear < 1.0 { fade_from(&mut cv, over_cover, appear) } return cv }
+        // (the music controls and user panel stay out until the cover lifts, except with the Welcome intro, where they fade in over it)
+        if it.is_some_and(|t| t < self.lift_ms()) && self.welcome_intro.is_none() { if appear < 1.0 { fade_from(&mut cv, over_cover, appear) } return cv }
         let layer = cv.cmds.len();
         self.music.draw(&mut cv, now, ratio, self.progress);
         let user = cv.cmds.len();
