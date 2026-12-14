@@ -225,6 +225,8 @@ impl Ctx<'_> {
             o = o2;
         }
         if act.as_deref() == Some("options-song-select") { o.show_song_select_section(now) }
+        // (a downloaded intro's notification: the game restarts, as after an option that needs it)
+        if act.as_deref() == Some("restart") && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
         if act.as_deref() == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         // (a notification takes the mouse but not the wheel: stable binds no wheel handler for them)
         let took = took || (on_note && mode != volume::Mode::Play);

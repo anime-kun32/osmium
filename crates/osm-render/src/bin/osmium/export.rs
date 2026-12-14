@@ -1375,7 +1375,7 @@ impl Ctx<'_> {
         });
         // a lazer intro's download finished: a notification and sound like an osu!direct download's
         if let Some(name) = super::lazer_intro::take_finished() {
-            self.notes.borrow_mut().show(&format!("Finished downloading {name}. Restart osmium! to apply the change."), [255; 3], 3000.0, None, now, h);
+            self.notes.borrow_mut().show(&format!("Finished downloading {name}. Restart osmium! to apply the change."), [255; 3], 3000.0, Some("restart".into()), now, h);
             if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
                 if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
