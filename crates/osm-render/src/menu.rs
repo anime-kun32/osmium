@@ -665,7 +665,7 @@ pub fn kiai(bm: &Beatmap, song_ms: f64) -> bool { bm.timing_points.iter().rev().
 
 /// stable's active points at audio time `time` (looked up 5 ms ahead): the timing point's index among all points (the first point
 /// when none has started yet) and the latest point of any kind (kiai), the first one before any.
-fn active_points(bm: &Beatmap, time: f64) -> Option<(usize, usize)> {
+pub(crate) fn active_points(bm: &Beatmap, time: f64) -> Option<(usize, usize)> {
     let tps = &bm.timing_points;
     if tps.is_empty() { return None }
     let at = time + 5.0;

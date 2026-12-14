@@ -186,9 +186,9 @@ impl Floating {
         let beat = clock.map_or((now / 1000.0) as i64, |c| c.sync_beat);
         let new = std::mem::replace(&mut self.beat, beat) != beat && beat >= 0;
         let level = |ms: f64| music.map_or(0.0, |(t, song)| { let (l, r) = crate::menu::levels(&t.music, song - ms); l.max(r) });
-        // (lazer reads the beat's level 60 ms ahead of it)
+        // (lazer reads the beat's level 60 ms ahead of it; beats, kiai and levels are the game's own, as for the logo's pulse)
         let frame = LogoFrame { size: SIZE, dt, beat: new, beat_level: if new { level(60.0) } else { 0.0 }, level: level(0.0), playing: music.is_some(),
-            kiai: music.zip(clock).is_some_and(|((t, _), c)| crate::menu::kiai(&t.bm, c.time)), alpha, mouse: self.mouse, mouse_moved: std::mem::take(&mut self.moved), osmium: face.osmium, colours: face.colours };
+            kiai: music.zip(clock).and_then(|((t, _), c)| crate::menu::active_points(&t.bm, c.time).map(|(_, k)| t.bm.timing_points[k].effects & 1 != 0)).unwrap_or(false), alpha, mouse: self.mouse, mouse_moved: std::mem::take(&mut self.moved), osmium: face.osmium, colours: face.colours };
         self.cmds = addons::logo_frame(&frame).map(|d| match d { LogoDraw::New(c) => face.cut(c), LogoDraw::Same => before.unwrap_or_default() });
     }
 
