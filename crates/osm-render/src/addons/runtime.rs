@@ -864,8 +864,24 @@ pub fn button(key: &str, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
     std::mem::take(&mut h.out)
 }
 
+/// "osmium! branding": the game's text that only fits Windows, and what it says instead on any system.
+/// shortcut: the English text (also what a language file without a line falls back to), plus the messenger's name, which translations
+/// keep as it is; other translated lines still name Windows, add them here per language when someone asks.
+const AGNOSTIC: [(&str, &str); 8] = [
+    ("cursor latency in Windows 7+", "cursor latency"),
+    ("Windows Live Messenger", "MSN Messenger"),
+    ("has been moved to Recycle Bin", "has been moved to the trash"),
+    ("in Windows Explorer, or choosing", "in your file manager, or choosing"),
+    ("will bypass Windows acceleration", "will bypass your system's mouse acceleration"),
+    ("you are running on Windows 8.1+ and trying to use a custom mouse speed. Due to changes in Windows, this requires", "you are trying to use a custom mouse speed. This requires"),
+    ("Open .osu in Notepad", "Open .osu in Text Editor"),
+    ("Open .osb in Notepad", "Open .osb in Text Editor"),
+];
+
 /// The game's string table changed (language switch): kept for `osmium.strings.get`; returns it with the add-ons' strings laid over.
 pub fn strings(lang: &str, table: &mut [(String, String)]) {
+    // before the add-ons' own strings: what those say is up to them
+    if branding() { for (_, v) in table.iter_mut() { for (from, to) in AGNOSTIC { if v.contains(from) { *v = v.replace(from, to) } } } }
     let sets = STRING_SETS.read().unwrap();
     if !sets.is_empty() {
         let over: HashMap<&str, &str> = sets.iter().filter(|s| s.0.is_empty()).chain(sets.iter().filter(|s| s.0 == lang)).map(|s| (s.1.as_str(), s.2.as_str())).collect();
@@ -1119,9 +1135,16 @@ mod tests {
         assert!(sync(&|_| None).is_empty(), "no flag yet: no reload every frame");
         let table = || { let mut t = vec![("K".to_string(), "Exit osu!? osu!mania".to_string())]; strings("en", &mut t); t[0].1.clone() };
         assert_eq!(table(), "Exit osmium!? osu!mania");
+        // (the game's own English: each replacement still finds its text, and nothing the game shows names Windows)
+        let english = || { let mut t = osm_assets::loc::english(); strings("en", &mut t); t };
+        for (k, v) in english() { assert!(!["Windows", "Recycle Bin", "Notepad"].iter().any(|w| v.contains(w)), "{k}={v}") }
+        for (from, _) in AGNOSTIC { assert!(osm_assets::loc::english().iter().any(|(_, v)| v.contains(from)), "{from}") }
+        assert_eq!(crate::bindings::display("LeftWindows"), "LeftSuper");
         load(&root, &|_| Some("0".into()));
         assert!(!logo());
         assert_eq!(table(), "Exit osu!? osu!mania");
+        assert_eq!(english(), osm_assets::loc::english());
+        assert_eq!(crate::bindings::display("LeftWindows"), "LeftWindows");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

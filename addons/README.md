@@ -17,7 +17,8 @@ Add-ons are an osmium! feature: with `LEGACY=1` none of them load. The browser a
 
 One add-on is built into the game: "osmium! branding" (id `osmium-logo`) shows osmium!'s logo in place of the osu! cookie, credits osmium!'s author in place
 of the ppy logo and calls the game
-"osmium!" where its text says "osu!" (not in ruleset names such as osu!mania). Unlike
+"osmium!" where its text says "osu!" (not in ruleset names such as osu!mania). Text that only fits Windows ("Recycle Bin",
+"Windows Explorer", "Notepad", the Windows key) gets a name that fits any system; in other languages than English most of it stays as translated. Unlike
 others it starts on; switch it off in Options > Add-ons (`Addon.osmium-logo = 0`).
 
 ## Installing

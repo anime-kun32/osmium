@@ -112,6 +112,7 @@ pub fn display(key: &str) -> String {
         "Space" => "Spc".into(), "OemSemicolon" => ";".into(), "OemComma" => ",".into(), "OemPeriod" => ".".into(), "OemQuestion" => "/".into(),
         "OemQuotes" => "'".into(), "OemOpenBrackets" => "[".into(), "OemCloseBrackets" => "]".into(), "OemPipe" => "\\".into(),
         "LeftControl" => "LCon".into(), "LeftShift" => "LSft".into(), "LeftAlt" => "LAlt".into(), "RightControl" => "RCon".into(), "RightShift" => "RSft".into(), "RightAlt" => "RAlt".into(),
+        "LeftWindows" | "RightWindows" if crate::addons::branding() => key.replace("Windows", "Super"),
         _ => { let t = key.replace("Oem", ""); if t.len() == 2 && t.starts_with('D') { t[1..].into() } else { t } }
     }
 }
