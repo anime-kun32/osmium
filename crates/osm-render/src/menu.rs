@@ -1257,7 +1257,11 @@ impl Menu {
             self.data = spectrum(&tr.music, audio.song_ms).into_iter().map(|v| v * gain).collect();
         } else if let Some((wl, t)) = self.welcome_intro.as_ref().zip(it).filter(|&(_, t)| covered && !self.intro_held && t < crate::intro_welcome::LIFT_MS) {
             // lazer's Welcome sequence: no track yet, the bars follow its piano sample (as they follow circles! in stable's intro)
-            self.data = spectrum(&wl.piano, t).into_iter().map(|v| v * 2.0).collect();
+            // the sample swells from silence over 1.5 s: raised to its loud part's level (peak 0.65), so the bars are there from the
+            // start and come in by the sequence's fade like everything else
+            let (l, r) = levels(&wl.piano, t);
+            let gain = 2.0 * (0.65 / l.max(r).max(0.005)).max(1.0);
+            self.data = spectrum(&wl.piano, t).into_iter().map(|v| v * gain).collect();
         } else {
             // no music running: the last spectrum decays by 0.95 per frame (gone below 0.01) and keeps feeding the bars
             let d = 0.95f32.powf((dt / (1000.0 / 60.0)) as f32);
@@ -1453,26 +1457,29 @@ impl Menu {
         let it = self.intro_t(now);
         // draw order: during the intro the logo layer, then the black cover + welcome text, then the visualiser (above the cover);
         // afterwards the visualiser, then the logo layer
-        let early = self.stage(now) < 100.0;
+        // one of lazer's intros, while its sequence runs; with those the visualiser goes behind the logo as soon as the menu shows
+        let triangles = self.lazer_lift().zip(it).filter(|&(l, t)| t < l).map(|x| x.1);
+        let early = if self.lazer_lift().is_some() { triangles.is_some() } else { self.stage(now) < 100.0 };
+        // after the Welcome sequence the background and logo come in from black over 200 ms, the visualiser between them at full
+        // shortcut: lazer fades only those two; here the shockwaves, flashes and stars behind the cover too
+        let shown = it.filter(|_| !early && self.welcome_intro.is_some())
+            .map_or(1.0, |t| ((t - crate::intro_welcome::LIFT_MS) / crate::intro_welcome::FADE_MS).clamp(0.0, 1.0) as f32);
+        if shown < 1.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0 - shown, false) }
         // the bars' colour: skin.ini MenuGlow on a non-Default skin (supporters only, `extras::supporter_skin`), else (128,128,160)
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
+        let logo = cv.cmds.len();
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
+        // (darkened, not faded: the bars' roots must not show through it)
+        if shown < 1.0 { for c in &mut cv.cmds[logo..] { crate::ranking::darken(c, shown) } }
         // a lazer intro: the alpha of everything drawn over the cover during its sequence
         let appear = self.intro_appear(now);
-        // one of lazer's intros, while its sequence runs
-        let triangles = self.lazer_lift().zip(it).filter(|&(l, t)| t < l).map(|x| x.1);
         if let Some(t) = triangles {
-            // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, below)
+            // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, above)
             cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false);
             if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
             if let (Some(wl), false) = (&self.welcome_intro, self.intro_held) { wl.draw(&mut cv, t, (w, h)) }
-        } else if let Some(t) = it.filter(|_| self.welcome_intro.is_some()) {
-            // shortcut: lazer fades its background and logo in over 200 ms; here everything under a fading black cover (what is
-            // drawn over it came in during the sequence)
-            let a = 1.0 - ((t - crate::intro_welcome::LIFT_MS) / crate::intro_welcome::FADE_MS).clamp(0.0, 1.0) as f32;
-            if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], a, false) }
-        } else if let Some(t) = it.filter(|_| self.triangles.is_none()) {
+        } else if let Some(t) = it.filter(|_| self.lazer_lift().is_none()) {
             // cover: FadeOut(240) and welcome_text FadeOut(120) from the first update past 2438 ms, a frame early
             let fade = |d: f64| self.lift.map_or(1.0, |(at, lead)| (1.0 - ((now - at + lead) / (d + lead)).clamp(0.0, 1.0)) as f32);
             if fade(240.0) > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], fade(240.0), false) }
@@ -1797,6 +1804,35 @@ mod tests {
         // no file in the skin: the built-in background
         let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir), builtin: &b, hires: true };
         assert_ne!(MenuSprites::load(&skin, &b, 1).unwrap().bg.w, want.w);
+    }
+
+    /// With lazer's Welcome intro the bars show from early on in its sequence, and go behind the logo as soon as the menu appears.
+    #[test]
+    fn welcome_visualiser_shows_early_and_stays_behind_the_logo() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false };
+        let (sprites, size) = (Sprites::load(&skin).unwrap(), (640, 480));
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        // a 1 kHz tone swelling from silence, as the piano does
+        let pcm = (0..44100 * 5 / 2).flat_map(|i| { let t = i as f32 / 44100.0; [(t * 1000.0 * std::f32::consts::TAU).sin() * 0.65 * (t / 1.5).min(1.0).powi(2); 2] }).collect();
+        m.welcome_intro = Some(crate::intro_welcome::Welcome { text: (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), 1.0), piano: Arc::new(osm_audio::Music::from_pcm(pcm)) });
+        m.start_intro(0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        // the last bar and the last logo in the draw list
+        let at = |m: &Menu, t: f64| {
+            let (cv, vis, logo) = (m.draw(t, size, &sprites), m.sp.vis.as_ref().unwrap().img.clone(), m.sp.logo.img.clone());
+            let last = |i: &Arc<Image>| cv.cmds.iter().rposition(|c| matches!(c, Cmd::Sprite { img, .. } if Arc::ptr_eq(img, i)));
+            (last(&vis), last(&logo))
+        };
+        let mut t = 0.0;
+        while t < 2300.0 {
+            t += 16.0;
+            m.update(t, (40.0, 40.0), 0, &[], size, &audio, false);
+            if (300.0..316.0).contains(&t) { assert!(at(&m, t).0.is_some(), "no bars at {t}") }
+            if t > crate::intro_welcome::LIFT_MS { let (bar, logo) = at(&m, t); assert!(bar.is_some() && bar < logo, "{bar:?} {logo:?} at {t}") }
+        }
     }
 
     #[test]

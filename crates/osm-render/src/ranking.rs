@@ -919,7 +919,7 @@ impl Ranking {
 
 /// Moves a draw command `dy` px down.
 /// A command's colour × `k` (a sprite manager's blackness, its shade black).
-fn darken(c: &mut Cmd, k: f32) {
+pub(crate) fn darken(c: &mut Cmd, k: f32) {
     match c {
         Cmd::Sprite { tint, .. } | Cmd::Video { tint, .. } | Cmd::Body { tint, .. } | Cmd::Reveal { tint, .. } => for v in tint { *v *= k },
         Cmd::Tris { rgb, .. } => for v in rgb { *v *= k },
