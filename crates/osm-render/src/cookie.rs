@@ -5,8 +5,9 @@ use crate::{addons::{self, LogoDraw, LogoFrame}, draw::{Canvas, Cmd}, menu::Trac
 use osm_assets::Image;
 use std::sync::Arc;
 
-/// The width of the square animations draw in: the logo's disc in osu!(lazer)'s units (0.96 of its 960 px texture).
-pub const SIZE: f32 = 921.6;
+/// The width of the square animations draw in: the logo in osu!(lazer)'s units (its 960 px texture is shown 480 wide; the triangles' count,
+/// size and speed follow from it).
+pub const SIZE: f32 = 480.0;
 /// That disc as a share of the image's width (stable's cookie: its edge is 0.471 from the centre).
 const DISC: f32 = 0.942;
 /// How far the animation reaches under the ring past the face's edge, as a share of the image's width.
@@ -358,7 +359,7 @@ mod tests {
 
         // an add-on's own, over the built-in one
         std::fs::create_dir_all(root.join("mine")).unwrap();
-        std::fs::write(root.join("mine/main.lua"), "osmium.logo.animate(function(l) osmium.draw.triangle(l.size / 2, 400, 400, 500, 500, 500, l.light) end)").unwrap();
+        std::fs::write(root.join("mine/main.lua"), "osmium.logo.animate(function(l) osmium.draw.triangle(l.size / 2, 200, 200, 260, 260, 260, l.light) end)").unwrap();
         addons::load(&root, &|k| (k == "Addon.mine").then(|| "1".into()));
         f.update(&logo, &cell, 100.0, None, 1.0);
         assert_eq!(corners(&f).len(), 3);

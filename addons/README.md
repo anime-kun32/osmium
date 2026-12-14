@@ -127,7 +127,7 @@ built-in images. Both have `:width()`, `:height()`, `:size()`. Load them once, o
 video export), under its ring and text. It replaces the game's own animation (Options > Graphics > Main Menu > "Animated cookie"), and runs with that option off too; with several add-ons the last one loaded wins.
 `osmium.logo.animate(nil)` gives it up again.
 
-The function draws with `osmium.draw`, but in a square `logo.size` (921.6) wide with the logo's disc in it: (0, 0) is its top-left
+The function draws with `osmium.draw`, but in a square `logo.size` (480) wide with the logo's disc in it: (0, 0) is its top-left
 corner, whatever the logo's size, place or turn on screen. Shapes are cut to the logo's face, images and text aren't; `clip` does
 nothing. It runs at most every 4 ms. What it leaves uncovered shows the still logo. When it returns
 `false`, what it drew the last time stays on (for an animation that needn't be drawn anew that often). `logo` has:

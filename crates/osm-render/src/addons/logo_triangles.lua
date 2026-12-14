@@ -47,7 +47,7 @@ function osmium.logo.triangles(options)
     local rest = 0.5 * (logo.playing and (logo.kiai and 4 or 2) or 1)
     velocity = rest + (velocity - rest) * (logo.playing and 0.995 or 0.9) ^ logo.dt
 
-    local count = math.min(6553, size * size * 0.002 / (scale * scale) * amount) // 1
+    local count = math.min(10922, size * size * 0.002 / (scale * scale) * amount) // 1
     for _ = #parts + 1, count do add(logo, not started) end
     started = true
     -- the logo can change while they float (an add-on's switched on or off): they take its colours
