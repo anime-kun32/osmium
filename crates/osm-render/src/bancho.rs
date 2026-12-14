@@ -633,6 +633,8 @@ pub const COUNTRY_CODES: [&str; 253] = [
 
 /// The signed-in user; None = a guest.
 pub static ME: RwLock<Option<Me>> = RwLock::new(None);
+/// How many times the server has sent the user's permissions (the menu's permission icons come in again each time).
+pub static PERMISSION_EVENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The signed-in user is a supporter (stable's permission 4).
 pub fn supporter() -> bool { ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0)) }

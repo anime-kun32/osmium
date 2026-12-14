@@ -271,7 +271,7 @@ impl Ctx<'_> {
                     // the skin layouts' `PlayerFlag`
                     if new_country { ui.net.send(online::Cmd::Flag(bancho::COUNTRY_CODES.get(p.country as usize).copied().unwrap_or("__").into())) }
                 }
-                online::Event::Privileges(p) => bancho::update_me(|m| if let Some(m) = m { m.privileges = p }),
+                online::Event::Privileges(p) => { bancho::update_me(|m| if let Some(m) = m { m.privileges = p }); bancho::PERMISSION_EVENTS.fetch_add(1, Relaxed); }
                 online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.receive_stats(s) }),
                 online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
                 online::Event::Flag(code, img) => bancho::update_me(|m| if let Some(m) = m.as_mut().filter(|m| m.country.and_then(|c| bancho::COUNTRY_CODES.get(c as usize)).is_some_and(|c| *c == code)) { m.flag = Some(Arc::new(img)) }),

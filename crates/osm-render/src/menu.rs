@@ -510,6 +510,8 @@ pub struct Menu {
     /// the permission icons (bat, heart): the permission bits they were last set for (2, 4), and each one's (shown, since, alpha
     /// then); the one under the mouse
     perm_bits: i32, perms: [(bool, f64, f32); 2], perm_hover: Option<usize>,
+    /// the count of permission messages the icons were last set at (None: not yet in this menu)
+    perm_seen: Option<u64>,
     /// osu!direct offered last frame; while not: when it stopped and the tab's alphas then (FadeOut(100) on both)
     direct_on: bool, direct_off: Option<(f64, f32, f32)>,
     /// background darkness (of the background manager), kept across `reenter` like stable's global background
@@ -722,7 +724,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -745,10 +747,11 @@ impl Menu {
         }
     }
     /// A permission icon's (alpha, scale): shown, Fade 0 -> 1 over 200 ms and Scale 0.25 -> 1 over 1200 ms (OutElastic) from its
-    /// start; hidden, a 100 ms fade-out.
+    /// start (as it was until then); hidden, a 100 ms fade-out.
     fn perm_look(&self, i: usize, now: f64) -> (f32, f32) {
         let (on, t0, a0) = self.perms[i];
         if !on { return (a0 * (1.0 - ((now - t0) / 100.0).clamp(0.0, 1.0)) as f32, 1.0) }
+        if now < t0 { return (a0, 1.0) }
         (((now - t0) / 200.0).clamp(0.0, 1.0) as f32, 0.25 + 0.75 * crate::back::out_elastic(((now - t0) / 1200.0) as f32))
     }
     /// The string key of the hovered permission icon's tooltip.
@@ -922,7 +925,7 @@ impl Menu {
         self.info_vis = (false, now, 0.0);
         (self.direct_at, self.direct_hov) = (now, (false, f64::MIN, 0.01));
         // (a new menu in stable: the permission icons come in again)
-        (self.perm_bits, self.perms) = (0, [(false, f64::MIN, 0.0); 2]);
+        (self.perm_bits, self.perms, self.perm_seen) = (0, [(false, f64::MIN, 0.0); 2], None);
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
         self.hover.fill(Hover::default());
         // stable builds a new menu: the cookie's beat/level state starts over too
@@ -1168,21 +1171,23 @@ impl Menu {
             if let Some(p) = self.ppy_press.take() { if (mouse.0 - p.0).hypot(mouse.1 - p.1) / ratio < 10.0 { action = Action::Copyright } }
         }
         self.update_banners(now, hm, mouse, pressed, raw, gate, (w, h), &mut action);
-        // the permission icons, once the interface is in and whenever the signed-in user's permissions change: the bat (2) from 250 ms
-        // on, the heart (4) 400 ms after it when both show; a lost one fades out
+        // the permission icons, once the interface is in and whenever the server sends the user's permissions (or they go with the
+        // connection): the bat (2) from 250 ms on, the heart (4) 400 ms after it when both show, again each time; one not held fades out
         let ui_in = !self.intro_held && self.intro.is_none_or(|i| now >= i + self.ui_ms());
         let bits = crate::bancho::ME.read().ok().and_then(|m| m.as_ref().map(|m| m.privileges & 6)).unwrap_or(0);
-        if ui_in && bits != self.perm_bits {
+        let events = crate::bancho::PERMISSION_EVENTS.load(std::sync::atomic::Ordering::Relaxed);
+        if ui_in && (self.perm_seen != Some(events) || bits != self.perm_bits) {
             let mut at = now + 250.0;
             for (i, bit) in [2, 4].into_iter().enumerate() {
-                let (was, on) = (self.perm_bits & bit != 0, bits & bit != 0);
-                if on && !was { self.perms[i] = (true, at, 0.0) } else if was && !on { self.perms[i] = (false, now, self.perm_look(i, now).0) }
-                if on { at += 400.0 }
+                let a = self.perm_look(i, now).0;
+                if bits & bit != 0 { self.perms[i] = (true, at, a); at += 400.0 } else { self.perms[i] = (false, now, a) }
             }
-            self.perm_bits = bits;
+            (self.perm_bits, self.perm_seen) = (bits, Some(events));
         }
         self.perm_hover = (0..2).filter(|&i| !gate && self.perm_look(i, now).0 > 0.0).find(|&i| self.perm_place(i, (w, h)).is_some_and(|((x, y), sp)| {
-            let half = (sp.img.w as f32 / sp.scale as f32 * 0.625 * ratio / 2.0, sp.img.h as f32 / sp.scale as f32 * 0.625 * ratio / 2.0);
+            // (the rectangle it is drawn in, at its current scale)
+            let k = 0.625 * ratio * self.perm_look(i, now).1 / sp.scale as f32 / 2.0;
+            let half = (sp.img.w as f32 * k, sp.img.h as f32 * k);
             (mouse.0 - x).abs() <= half.0 && (mouse.1 - y).abs() <= half.1
         }));
         // osu!direct tab (window px: right edge, vertically centred); a press opens osu!direct ("menu-direct-click", else "menuhit")
@@ -1776,6 +1781,30 @@ mod tests {
         // no file in the skin: the built-in background
         let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir), builtin: &b, hires: true };
         assert_ne!(MenuSprites::load(&skin, &b, 1).unwrap().bg.w, want.w);
+    }
+
+    #[test]
+    fn permission_icons_pop_in_and_fade_out() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        // the heart, due at 1000 while at alpha 0.6: as it was until then, then Fade 0 -> 1 over 200 and Scale 0.25 -> 1 over 1200
+        m.perms[1] = (true, 1000.0, 0.6);
+        assert_eq!(m.perm_look(1, 999.0), (0.6, 1.0));
+        assert_eq!(m.perm_look(1, 1000.0), (0.0, 0.25));
+        assert_eq!(m.perm_look(1, 1100.0).0, 0.5);
+        // (the elastic overshoot: past 1 early on, settled at the end)
+        assert!(m.perm_look(1, 1150.0).1 > 1.0);
+        assert_eq!(m.perm_look(1, 2200.0), (1.0, 1.0));
+        // lost: out over 100 ms from where it was
+        m.perms[1] = (false, 3000.0, 1.0);
+        assert_eq!(m.perm_look(1, 3050.0).0, 0.5);
+        assert_eq!(m.perm_look(1, 3100.0).0, 0.0);
+        // 20 units from the right edge, 30 from the bottom (the bat 50)
+        assert_eq!(m.perm_place(1, (1280, 960)).unwrap().0, (1240.0, 900.0));
+        assert_eq!(m.perm_place(0, (1280, 960)).unwrap().0, (1180.0, 900.0));
     }
 
     #[test]
