@@ -1,6 +1,6 @@
 -- The animation of osmium!'s own logo: light moving over its small metal facets. Its reflection glides across, pushed on by every
 -- beat, single facets glint, more of them the louder the music, and the facets under the mouse light up and fade behind it. Part of
--- every add-on's `osmium` table, used by the built-in "Logo animation" add-on.
+-- every add-on's `osmium` table, used by the "Logo animation" option.
 --
 -- osmium.logo.facets(options) returns a function for osmium.logo.animate. Options (all optional): light (the light's colour),
 -- strength (1), speed (of the reflection, 1), glints (how many, 1). It only suits osmium!'s logo (logo.osmium): the facets are its own.

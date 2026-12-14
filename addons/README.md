@@ -15,14 +15,10 @@ The examples next to this file:
 
 Add-ons are an osmium! feature: with `LEGACY=1` none of them load. The browser and Wii U builds have no add-ons.
 
-Two add-ons are built into the game. "osmium! branding" (id `osmium-logo`) shows osmium!'s logo in place of the osu! cookie, credits osmium!'s author in place
+One add-on is built into the game: "osmium! branding" (id `osmium-logo`) shows osmium!'s logo in place of the osu! cookie, credits osmium!'s author in place
 of the ppy logo and calls the game
 "osmium!" where its text says "osu!" (not in ruleset names such as osu!mania). Unlike
 others it starts on; switch it off in Options > Add-ons (`Addon.osmium-logo = 0`).
-
-The other, "Logo animation" (id `logo-triangles`, also on from the start), moves the logo on the main menu and in song select: light
-plays over the metal facets of osmium!'s logo, and osu!(lazer)'s triangles float inside the osu! cookie or another add-on's logo. See
-The logo below for changing it.
 
 ## Installing
 
@@ -127,7 +123,7 @@ built-in images. Both have `:width()`, `:height()`, `:size()`. Load them once, o
 ## The logo (`osmium.logo`)
 
 `osmium.logo.animate(function(logo) ... end)` draws something moving inside the logo (main menu, song select, the intro card of a
-video export), under its ring and text. It replaces the built-in animation; with several add-ons the last one loaded wins.
+video export), under its ring and text. It replaces the game's own animation (Options > Graphics > Main Menu > "Logo animation"), and runs with that option off too; with several add-ons the last one loaded wins.
 `osmium.logo.animate(nil)` gives it up again.
 
 The function draws with `osmium.draw`, but in a square `logo.size` (921.6) wide with the logo's disc in it: (0, 0) is its top-left
@@ -163,7 +159,7 @@ end)
 `osmium.logo.facets(options)` returns the one of osmium!'s logo: its reflection glides over the facets, pushed on by each beat,
 single facets glint, more of them the louder the music, and the facets under the mouse light up and fade behind it. Options, all optional:
 `light` (the light's colour), `strength` (1), `speed` (of the reflection, 1) and `glints` (how many, 1). It only fits that logo, so
-choose by `logo.osmium`, as the built-in add-on does:
+choose by `logo.osmium`, as the game does:
 
 ```lua
 local facets, triangles = osmium.logo.facets { light = "#ffd9a0" }, osmium.logo.triangles()

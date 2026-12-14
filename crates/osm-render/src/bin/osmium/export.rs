@@ -426,6 +426,7 @@ pub fn run(a: &[String], inst: &Path) {
     let auto_size = if cfg.bool("AutomaticCursorSizing", false) && mode == 0 { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 };
     osm_render::skinned::set_cursor_size(cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto_size);
     osm_render::skinned::set_cursor_trail(cfg.bool("CursorTrail", true));
+    osm_render::addons::set_logo_animation(cfg.bool("LogoAnimation", true));
     let player = Some(r.score.player.clone()).filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "Guest".into());
     if let Some(l) = sprites.layout.as_ref() {
         let stars_pp = if l.wants_difficulty() { std::fs::read(&map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode, mods)) } else { None };

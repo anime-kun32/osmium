@@ -17,18 +17,26 @@ const ASSET_EXTS: [&str; 10] = ["png", "jpg", "jpeg", "wav", "ogg", "mp3", "ttf"
 
 pub fn supported() -> bool { crate::extras::enabled() }
 
-/// An add-on built into the game: replaced assets and / or a script; on until the player switches it off.
-struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])], script: &'static str }
+/// An add-on built into the game: replaced assets only, no script; on until the player switches it off.
+struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])] }
 
-const BUILTINS: [Builtin; 2] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look & feel.",
+const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look & feel.",
     assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png")),
         ("menu-copyright", include_bytes!("../../assets/osmium-logo/menu-copyright.png")), ("menu-copyright@2x", include_bytes!("../../assets/osmium-logo/menu-copyright@2x.png")),
         ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png")),
         // the Triangles intro's logo drawing itself
         ("triangles-logo-highlight", include_bytes!("../../assets/osmium-logo/triangles-logo-highlight.png")),
-        ("triangles-logo-background", include_bytes!("../../assets/osmium-logo/triangles-logo-background.png"))], script: "" },
-    Builtin { id: "logo-triangles", name: "Logo animation", description: "The logo moves to the beat: light plays over the facets of osmium!'s, triangles float up inside the osu! one as in osu!(lazer) until early 2024.",
-        assets: &[], script: "local facets, triangles = osmium.logo.facets(), osmium.logo.triangles()\nosmium.logo.animate(function(logo) return (logo.osmium and facets or triangles)(logo) end)" }];
+        ("triangles-logo-background", include_bytes!("../../assets/osmium-logo/triangles-logo-background.png"))] }];
+
+/// The logo's built-in animation (the "Logo animation" option), run as the first add-on without being listed as one; its id can't be
+/// a folder's.
+const LOGO_ID: &str = "osmium:logo";
+const LOGO_SCRIPT: &str = "local facets, triangles = osmium.logo.facets(), osmium.logo.triangles()
+osmium.logo.animate(function(logo) return (logo.osmium and facets or triangles)(logo) end)";
+static LOGO_ANIMATION: AtomicBool = AtomicBool::new(true);
+
+/// The "Logo animation" option (cfg LogoAnimation, on by default). An add-on's own logo animation runs either way.
+pub fn set_logo_animation(on: bool) { LOGO_ANIMATION.store(on, Relaxed) }
 
 /// Whether the add-on `id` may run: its `Addon.<id>` flag is "1"; a built-in one runs while it has no flag yet too.
 fn flag_on(id: &str, cfg: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -743,14 +751,12 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
         let enabled = flag_on(b.id, cfg);
         if b.id == "osmium-logo" { set_branding(enabled) }
         if enabled { for (name, bytes) in b.assets { osm_assets::set_override(name, Some(bytes.to_vec())) } }
-        if enabled && !b.script.is_empty() {
-            match start(b.id, b.name, &root.join(b.id), "main.lua", b.script.as_bytes(), cfg) {
-                Ok(lua) => h.addons.push(Addon { id: b.id.into(), name: b.name.into(), lua, errors: 0, dead: false }),
-                Err(e) => eprintln!("[add-on {}] failed to load: {e}", b.id),
-            }
-        }
         h.flags.push((b.id.into(), enabled));
         h.listing.push(Listing { id: b.id.into(), name: b.name.into(), description: b.description.into(), enabled, builtin: true, ..Default::default() });
+    }
+    match start(LOGO_ID, "Logo animation", root, "main.lua", LOGO_SCRIPT.as_bytes(), cfg) {
+        Ok(lua) => h.addons.push(Addon { id: LOGO_ID.into(), name: "Logo animation".into(), lua, errors: 0, dead: false }),
+        Err(e) => eprintln!("the logo animation failed to load: {e}"),
     }
     for dir in dirs {
         let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
@@ -910,7 +916,7 @@ use mlua::IntoLuaMulti;
 
 /// The add-on whose logo animation runs: the last one loaded with one (so any add-on's comes before the built-in one).
 fn logo_addon(h: &Host) -> Option<(usize, Function)> {
-    h.addons.iter().enumerate().rev().filter(|(_, a)| !a.dead).find_map(|(i, a)| Some((i, a.lua.app_data_ref::<St>()?.logo.clone()?)))
+    h.addons.iter().enumerate().rev().filter(|(_, a)| !a.dead && (a.id != LOGO_ID || LOGO_ANIMATION.load(Relaxed))).find_map(|(i, a)| Some((i, a.lua.app_data_ref::<St>()?.logo.clone()?)))
 }
 
 /// The logo is the built-in add-on's (osmium's), not replaced by another add-on's.
@@ -918,7 +924,7 @@ pub fn osmium_logo() -> bool {
     BUILTINS[0].assets.iter().filter(|a| a.0.starts_with("menu-osu")).all(|(name, bytes)| osm_assets::override_is(name, bytes))
 }
 
-/// An add-on animates the logo.
+/// The logo is animated.
 pub fn logo_animated() -> bool { HOST.lock().unwrap().as_ref().is_some_and(|h| logo_addon(h).is_some()) }
 
 /// One frame of the logo's animation: what it drew, in a square `i.size` wide. None: there is none, or it failed.

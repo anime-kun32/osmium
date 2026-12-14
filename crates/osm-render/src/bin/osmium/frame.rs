@@ -276,6 +276,7 @@ impl Ctx<'_> {
         let auto = if mode == volume::Mode::Play { self.cursor_auto.get() } else { 1.0 };
         osm_render::skinned::set_cursor_size(o.cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto);
         osm_render::skinned::set_cursor_trail(o.cfg.bool("CursorTrail", true));
+        osm_render::addons::set_logo_animation(o.cfg.bool("LogoAnimation", true));
         // (the chat's typing keeps Up / Down for its history)
         // input handling off (the welcome sequence, exiting): stable reads no wheel, buttons or keys at all, so the volume can't change
         let off = self.no_input.get() || exiting;

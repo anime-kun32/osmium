@@ -1,5 +1,5 @@
 -- osu!(lazer)'s logo animation, as its logo had it until January 2024: triangles of two shades float up inside the logo, faster on
--- every beat and during kiai. Part of every add-on's `osmium` table; the built-in "Logo animation" add-on switches it on.
+-- every beat and during kiai. Part of every add-on's `osmium` table; the "Logo animation" option switches it on.
 --
 -- osmium.logo.triangles(options) returns a function for osmium.logo.animate. Options (all optional): colour, light, dark (default:
 -- the logo's own), scale (of the triangles, 4), amount (of triangles, 1), speed (1).

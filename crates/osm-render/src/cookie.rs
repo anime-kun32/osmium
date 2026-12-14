@@ -342,10 +342,16 @@ mod tests {
         addons::load(&root, &|k| (k == "Addon.mine").then(|| "1".into()));
         f.update(&logo, &cell, 100.0, None, 1.0);
         assert_eq!(corners(&f).len(), 3);
-        // switched off: the still logo
-        addons::load(&root, &|_| Some("0".into()));
+        // the option off: an add-on's own still runs, without one the logo is still
+        addons::set_logo_animation(false);
         f.update(&logo, &cell, 150.0, None, 1.0);
+        assert_eq!(corners(&f).len(), 3);
+        addons::load(&root, &|_| Some("0".into()));
+        f.update(&logo, &cell, 200.0, None, 1.0);
         assert!(f.cmds.is_none());
+        addons::set_logo_animation(true);
+        f.update(&logo, &cell, 250.0, None, 1.0);
+        assert!(f.cmds.is_some() && addons::listing().iter().all(|l| l.name != "Logo animation"));
         let plain = Sp { img: Arc::new(Image { w: 64, h: 64, rgba: [200, 40, 90, 255].repeat(64 * 64) }), scale: 1 };
         assert!(Face::of(&plain).is_none());
         std::fs::remove_dir_all(&root).unwrap();
