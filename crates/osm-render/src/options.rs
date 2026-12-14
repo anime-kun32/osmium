@@ -654,8 +654,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.drop("Options_Graphics_Screenshot", "ScreenshotFormat", "Jpg", o);
     t.sub("Options_Graphics_Menu", &[], false);
     for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
-    // osmium's own: osu!(lazer)'s Triangles intro instead of stable's (its files are fetched from osu-resources when chosen)
-    if crate::extras::enabled() { t.drop("Intro sequence", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Triangles".into(), "Triangles".into())]) }
+    // osmium's own: osu!(lazer)'s Welcome or Triangles intro instead of stable's (its files are fetched from osu-resources when chosen)
+    if crate::extras::enabled() { t.drop("Intro sequence", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into())]) }
     let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
     t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
     t.sub("Options_SongSelect", &[], false);

@@ -49,6 +49,7 @@ pub mod hitcircle;
 #[cfg(feature = "window")]
 pub mod intro_card;
 pub mod intro_triangles;
+pub mod intro_welcome;
 pub mod hud_layout;
 pub mod jump_to;
 pub mod keybinds;

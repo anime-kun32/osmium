@@ -146,9 +146,9 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
     track_from(osm_assets::osz2::read(res.iter().find_map(|r| r.bytes("bgm_welcome_circles"))?)?)
 }
 
-/// osu!(lazer)'s Triangles intro track (cYsmix - triangles, the menu appears on its first beat at 3011 ms), from the unpacked
-/// `triangles.osz` in `dir` (osmium's "Intro sequence" option).
-pub fn triangles_track(dir: &Path) -> Option<Track> {
+/// One of osu!(lazer)'s intro tracks (Triangles: the menu appears on its first beat at 3011 ms; Welcome: started as the menu
+/// appears), from its unpacked package in `dir` (osmium's "Intro sequence" option).
+pub fn lazer_track(dir: &Path) -> Option<Track> {
     track_from(std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, std::fs::read(e.path()).ok()?))).collect())
 }
 
@@ -561,6 +561,8 @@ pub struct Menu {
     intro: Option<f64>,
     /// osmium's own "Intro sequence" option on Triangles: lazer's intro over the cover instead of the welcome text (set before the intro)
     pub triangles: Option<crate::intro_triangles::Triangles>,
+    /// the same option on Welcome: lazer's Welcome intro
+    pub welcome_intro: Option<crate::intro_welcome::Welcome>,
     /// `hold_intro`: the intro waits for its transition
     intro_held: bool,
     /// the frame (ms) the welcome text's fade-in starts early by, and the cover lift: (the first update past 2438 ms, that frame's
@@ -589,7 +591,8 @@ fn draw_banner(cv: &mut Canvas, b: &Banner, now: f64, (w, h): (usize, usize), ad
 
 fn tw(from: f32, to: f32, t0: f64, dur: f64, now: f64) -> f32 { from + (to - from) * ease_out(((now - t0) / dur.max(1.0)) as f32) }
 
-fn fft2048(x: &mut [(f32, f32)]) {
+/// In-place radix-2 FFT (a power-of-two length).
+pub(crate) fn fft(x: &mut [(f32, f32)]) {
     let n = x.len();
     let mut j = 0;
     for i in 1..n { let mut bit = n >> 1; while j & bit != 0 { j ^= bit; bit >>= 1 } j ^= bit; if i < j { x.swap(i, j) } }
@@ -619,7 +622,7 @@ pub fn spectrum(music: &osm_audio::Music, song_ms: f64) -> Vec<f32> {
         let m = (pcm[i * 2] + pcm[i * 2 + 1]) * 0.5;
         (m * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / 2048.0).cos()), 0.0)
     }).collect();
-    fft2048(&mut x);
+    fft(&mut x);
     x[..1024].iter().map(|c| (c.0 * c.0 + c.1 * c.1).sqrt() / 512.0).collect()
 }
 
@@ -714,7 +717,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -724,11 +727,13 @@ impl Menu {
     pub fn hold_intro(&mut self) { self.intro = Some(f64::INFINITY); self.intro_held = true; self.cursor_a = 0.0; self.bg_in = f64::INFINITY; self.direct_at = f64::INFINITY }
 
     /// When the intro's cover lifts (ms from its start): 120 ms before stable's intro length, or as lazer's Triangles logo goes.
-    pub fn lift_ms(&self) -> f64 { if self.triangles.is_some() { crate::intro_triangles::LIFT_MS } else { COVER_OFF } }
+    pub fn lift_ms(&self) -> f64 { self.lazer_lift().unwrap_or(COVER_OFF) }
+    /// One of lazer's intros plays: when its sequence ends.
+    fn lazer_lift(&self) -> Option<f64> { if self.triangles.is_some() { Some(crate::intro_triangles::LIFT_MS) } else { self.welcome_intro.as_ref().map(|_| crate::intro_welcome::LIFT_MS) } }
     fn intro_ms(&self) -> f64 { self.lift_ms() + 120.0 }
-    fn intro_end(&self) -> f64 { if self.triangles.is_some() { self.lift_ms() + 22.0 * TICK } else { INTRO_END } }
+    fn intro_end(&self) -> f64 { self.lazer_lift().map_or(INTRO_END, |l| l + 22.0 * TICK) }
     /// The background's fade-in as the cover lifts: 100 ms, at once with Triangles (lazer shows it as its flash starts).
-    fn lift_fade(&self) -> f64 { if self.triangles.is_some() { 1e-3 } else { 100.0 } }
+    fn lift_fade(&self) -> f64 { if self.lazer_lift().is_some() { 1e-3 } else { 100.0 } }
 
     pub fn start_intro(&mut self, now: f64) {
         self.intro_held = false;
@@ -1002,9 +1007,12 @@ impl Menu {
         let mut action = Action::None;
         let it = self.intro_t(now);
         // (Triangles' track has the voice in it; without the track lazer's voice plays as the sequence starts)
-        let voice_at = if self.triangles.is_some() { 0.0 } else { 100.0 };
-        if let Some(t) = it { if t >= voice_at && !self.welcomed && !self.intro_held { self.welcomed = true; if self.triangles.as_ref().is_none_or(|tr| tr.voice) { sounds.push("!welcome") } } }
+        let voice_at = if self.lazer_lift().is_some() { 0.0 } else { 100.0 };
+        if let Some(t) = it { if t >= voice_at && !self.welcomed && !self.intro_held { self.welcomed = true; if self.triangles.as_ref().is_none_or(|tr| tr.voice) { sounds.push("!welcome") }
+            // (Welcome's piano plays whatever the voice option says)
+            if self.welcome_intro.is_some() { sounds.push("!welcome_piano") } } }
         if let (Some(tr), Some(t), false) = (self.triangles.as_mut(), it, self.intro_held) { tr.update(t) }
+        if let (Some(wl), Some(t), false) = (self.welcome_intro.as_mut(), it, self.intro_held) { wl.update(t) }
         if it.is_some_and(|t| t >= self.lift_ms()) && self.lift.is_none() && !self.intro_held { self.lift = Some((now, dt.floor())) }
         let covered = it.is_some_and(|t| t < self.lift_ms());
         // activity: the mouse moved more than 5 px per frame or something was clicked
@@ -1383,11 +1391,17 @@ impl Menu {
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
-        let triangles = self.triangles.as_ref().zip(it).filter(|&(_, t)| t < self.lift_ms());
-        if let Some((tr, t)) = triangles {
-            // lazer's Triangles: black until its logo goes, then the menu at once (under the flash)
+        // one of lazer's intros, while its sequence runs
+        let triangles = self.lazer_lift().zip(it).filter(|&(l, t)| t < l).map(|x| x.1);
+        if let Some(t) = triangles {
+            // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, below)
             cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false);
-            if !self.intro_held { tr.draw(&mut cv, t, (w, h)) }
+            if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
+            if let (Some(wl), false) = (&self.welcome_intro, self.intro_held) { wl.draw(&mut cv, t, (w, h)) }
+        } else if let Some(t) = it.filter(|_| self.welcome_intro.is_some()) {
+            // shortcut: lazer fades its background and logo in over 200 ms; here the whole menu, under a fading black cover
+            let a = 1.0 - ((t - crate::intro_welcome::LIFT_MS) / crate::intro_welcome::FADE_MS).clamp(0.0, 1.0) as f32;
+            if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], a, false) }
         } else if let Some(t) = it.filter(|_| self.triangles.is_none()) {
             // cover: FadeOut(240) and welcome_text FadeOut(120) from the first update past 2438 ms, a frame early
             let fade = |d: f64| self.lift.map_or(1.0, |(at, lead)| (1.0 - ((now - at + lead) / (d + lead)).clamp(0.0, 1.0)) as f32);

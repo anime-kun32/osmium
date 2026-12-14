@@ -43,8 +43,8 @@
 //!   none load, no section (`addons::supported`); so the built-in "osmium! branding" add-on (osmium's logo for `menu-osu`, "osu!" -> "osmium!" in the text) is off too
 //! - Discord Rich Presence showing "osmium!(alpha)" as the game name: the application's own "osu!" (`discord::activity`)
 //! - the Options skin preview showing a skin's first animation frame (`hit50-0`) when it has one: the static image only (`options::Preview::load`)
-//! - the "Intro sequence" option (cfg IntroSequence, Circles by default) playing osu!(lazer)'s Triangles intro (`intro_triangles`, files
-//!   fetched from ppy's osu-resources into `Data/lazer`): hidden, stable's intro (game binary, `lazer_intro`)
+//! - the "Intro sequence" option (cfg IntroSequence, Circles by default) playing osu!(lazer)'s Welcome or Triangles intro (`intro_welcome`,
+//!   `intro_triangles`, files fetched from ppy's osu-resources into `Data/lazer`): hidden, stable's intro (game binary, `lazer_intro`)
 //! - the Lazer mod (osu!(lazer)'s gameplay rules for osu! plays, `osm_beatmap::judge::lazer`): no mod slot, the bit dropped from the mods
 //!   (`modselect::normalize_in`, `set_mode`)
 //!

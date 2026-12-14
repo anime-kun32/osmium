@@ -16,6 +16,8 @@ fn main() {
         osm_render::bancho::update_me(|m| *m = Some(osm_render::bancho::Me { name: f[0].into(), stats: Some(stats), ..Default::default() }));
     }
     let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+    // OSM_WELCOME=<Data/lazer dir>: with OSM_INTRO, lazer's Welcome intro
+    m.welcome_intro = std::env::var_os("OSM_WELCOME").and_then(|d| osm_render::intro_welcome::Welcome::load(d.as_ref()));
     // OSM_INTRO=1: the startup welcome sequence from 0 ms
     // OSM_TRIANGLES=<Data/lazer dir>: with OSM_INTRO, lazer's Triangles intro
     m.triangles = std::env::var_os("OSM_TRIANGLES").and_then(|d| osm_render::intro_triangles::Triangles::load(d.as_ref(), 1, false));
