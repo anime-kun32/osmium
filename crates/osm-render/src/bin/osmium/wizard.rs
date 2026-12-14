@@ -18,7 +18,7 @@ pub(crate) fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track
     let sfx = osm_audio::Engine::start(None, 0.0);
     let loc = ctx.opts.borrow().strings().clone();
     let mut wz = osm_render::offset_wizard::OffsetWizard::new(&ctx.skin(), ctx.builtin, move |k| loc.get(k).cloned().unwrap_or_else(|| k.to_string()), bg);
-    ctx.fade_in();
+    ctx.fade_in(win);
     let (mut leaving, mut prev) = (false, 0);
     while win.is_open() {
         win.update();

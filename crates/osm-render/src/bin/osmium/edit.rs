@@ -74,7 +74,7 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
     let mut bar_buttons = 0;
     // a question of the editor's (stable's MessageBox) waiting for its answer, and one answered yes
     let (mut asking, mut answer): (Option<u32>, Option<u32>) = (None, None);
-    ctx.fade_in();
+    ctx.fade_in(win);
     while win.is_open() {
         win.update();
         let (w, h) = win.get_size();

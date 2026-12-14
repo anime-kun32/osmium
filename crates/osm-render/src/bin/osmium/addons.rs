@@ -82,7 +82,7 @@ pub(crate) fn run_ruleset(win: &mut Window, ctx: &Ctx, map_path: &Path, key: &st
     let sfx = osm_audio::Engine::start(None, 0.0);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(osm_render::storyboard::find_ci(&folder, f)?).ok()).and_then(|b| osm_assets::decode_any(&b)).map(Arc::new);
     ctx.in_ruleset.set(true);
-    ctx.fade_in();
+    ctx.fade_in(win);
     let (mut leaving, mut quit) = (false, false);
     let mut trail: Vec<Input> = vec![];
     while win.is_open() {

@@ -36,7 +36,7 @@ pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sf
     enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>, i32, bool),
         List(osm_render::direct::Source, Result<Vec<osm_render::direct::LocalSet>, String>, std::collections::HashMap<String, osm_render::direct::LazerFiles>) }
     let (tx, rx) = mpsc::channel::<Got>();
-    ctx.fade_in();
+    ctx.fade_in(win);
     ctx.in_direct.set(true);
     let mut leaving = false;
     while win.is_open() {

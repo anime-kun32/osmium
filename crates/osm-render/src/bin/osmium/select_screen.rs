@@ -75,7 +75,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     }
     // OSM_PROFILE=1 (or =<ms>): print the frames slower than 25 ms (or <ms>) with where the time went (stderr)
     let profile = std::env::var("OSM_PROFILE").ok().map(|v| Duration::from_secs_f64(v.parse::<f64>().ok().filter(|&ms| ms > 1.0).unwrap_or(25.0) / 1000.0));
-    ctx.fade_in();
+    ctx.fade_in(win);
     // Play / Back chosen: the screen runs on without input until faded out
     let mut leaving: Option<Option<PathBuf>> = None;
     if to_direct { ctx.direct_next.set(true); leaving = Some(None); ctx.fade_out(false) }

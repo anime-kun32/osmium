@@ -922,7 +922,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // the last posted snapshot not presented yet (wall ms); latency sums (snapshot→submit, submit+swap, frames)
     let (mut posted_at, mut lat): (Option<f64>, (f64, f64, u32)) = (None, (0.0, 0.0, 0));
     let quit_at: i32 = std::env::var("OSM_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
-    ctx.fade_in();
+    ctx.fade_in(win);
     let mut outro = ctx.outro.borrow_mut().take();
     // mania's game cursor: (hidden, since (wall ms), alpha then)
     let mut mania_cursor = (false, ctx.t0.elapsed().as_secs_f64() * 1000.0, 1.0f32);

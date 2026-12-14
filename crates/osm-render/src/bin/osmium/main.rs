@@ -424,7 +424,8 @@ impl Ctx<'_> {
     }
     /// A new screen starts (from every screen's init): after a fade-out the overlay restarts at 140, so the screen stays black
     /// for 40 levels before fading in.
-    fn fade_in(&self) {
+    fn fade_in(&self, win: &mut Window) {
+        win.drop_taps();
         let (v, st, t) = self.fade.get();
         self.fade.set((if st != Fade::Idle { 140.0 } else { v }, Fade::In, t));
     }

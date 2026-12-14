@@ -383,6 +383,12 @@ impl State {
             pressed: take(&mut self.pressed), clicked: take(&mut self.clicked), repeated: take(&mut self.repeated), wheel: take(&mut self.wheel), typed: take(&mut self.typed),
             edits: take(&mut self.edits), pen_pending: take(&mut self.pen_pending), #[cfg(target_os = "android")] size: self.size_px }
     }
+    /// Forget the keys and buttons pressed since the last update that are already up again.
+    fn drop_taps(&mut self) {
+        self.pressed.retain(|k| self.keys.contains(k));
+        self.clicked.retain(|b| self.buttons.contains(b) || *b == MouseButton::Left && self.pen);
+        self.pen_pending &= self.pen;
+    }
     /// Whether the OS pointer was asked to move to `p` (window px): focused, game cursor in the window, and the platform allows it.
     fn warp_to(&mut self, p: (f32, f32)) -> bool {
         // "inside" is stable's client-rect test of the cursor position, not enter/leave events: a pointer resting on the
@@ -1147,6 +1153,13 @@ impl Window {
         }
     }
 
+    /// A screen finished loading: keys and buttons tapped meanwhile don't reach it, only those still held (stable polls what is down, and
+    /// doesn't while it loads).
+    pub fn drop_taps(&mut self) {
+        PUMP.with_borrow_mut(|p| if let Some(p) = p { p.step(Duration::ZERO) });
+        self.sh.lock().unwrap().drop_taps()
+    }
+
     /// Drop every button / key / wheel / text event from the next `update` on (stable's input handling off); the cursor keeps moving.
     pub fn block_input(&mut self, on: bool) { self.sh.lock().unwrap().blocked = on }
 
@@ -1402,6 +1415,16 @@ impl Window {
         let show = self.show(&cv);
         self.prof = self.gl.frame(cv, show, false).0;
     }
+}
+
+#[test]
+fn taps_while_loading_are_dropped() {
+    let mut st = State { pressed: vec![KeyCode::Escape, KeyCode::Enter], clicked: vec![MouseButton::Left, MouseButton::Right], pen_pending: true, ..State::default() };
+    st.keys.insert(KeyCode::Enter);
+    st.buttons.insert(MouseButton::Right);
+    st.drop_taps();
+    let s = st.seen();
+    assert_eq!((s.pressed, s.clicked, s.pen_pending), (vec![KeyCode::Enter], vec![MouseButton::Right], false));
 }
 
 #[test]

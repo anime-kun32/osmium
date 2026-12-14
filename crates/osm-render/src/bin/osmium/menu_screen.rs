@@ -488,7 +488,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
             next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0);
-            ctx.fade_in();
+            ctx.fade_in(win);
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
             if let Some(t) = &track { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
             // Back: the menu continues with whatever the song select left playing

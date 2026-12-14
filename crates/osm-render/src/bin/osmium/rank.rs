@@ -207,7 +207,7 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
     let sfx = osm_audio::Engine::start(None, 0.0);
     let play = |n: &str| { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) } };
     if replaying { rk.skip(now) } else if applause { play("!applause") }
-    ctx.fade_in();
+    ctx.fade_in(win);
     ctx.music_cap.set(50.0);
     let (mut hist, mut leaving): (Vec<Input>, Option<Action>) = (vec![], None);
     // an online replay: its download (the result comes back on the channel) and the frames once they arrived
