@@ -304,7 +304,7 @@ mod tests {
         f.update(&logo, &cell, 1000.0, None, 1.0);
         assert_ne!(corners(&f), lit);
 
-        // the mouse's light: by the moving mouse, where the logo is drawn (twice its size, a quarter turned), fading once it stops
+        // the mouse's light: by the moving mouse, where the logo is drawn (twice its size, a quarter turned), fading once it stops, without a trail
         let mut f = Floating::default();
         let by = |f: &Floating, p: P| corners(f).iter().filter(|c| (c.0 - p.0).hypot(c.1 - p.1) < 0.05).count();
         let mouse = (0.0, -0.3 * 540.0 * 2.0);
@@ -321,7 +321,11 @@ mod tests {
                 light(f)
             };
             let (lit, around) = (run(&mut f, true), by(&f, (0.0, -0.3)));
-            around > 20 && lit > run(&mut f, false) + 5.0
+            let stopped = run(&mut f, false);
+            // no trail: the mouse moves on, its light goes with it at once
+            run(&mut f, true);
+            t += 16.0; f.hover(&logo, Some((mouse.0, -mouse.1)), 2.0, 0.0, (0.0, 600.0)); f.update(&logo, &cell, t, None, 1.0);
+            around > 20 && lit > stopped + 5.0 && lit > light(&f) + 5.0
         });
         assert!(shown, "lit around the moving mouse, faded once it stopped");
 
