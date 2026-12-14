@@ -67,11 +67,6 @@ pub(crate) fn voice(inst: &Path, name: &str) -> Option<Arc<osm_audio::Sample>> {
     osm_audio::decode_compressed(&std::fs::read(dir(inst).join(kind.samples()).join(format!("{name}.mp3"))).ok()?).map(Arc::new)
 }
 
-/// The menu's interface is fading in over an intro that still has input off (the Welcome sequence).
-static UI_FADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub(crate) fn set_ui_fading(on: bool) { UI_FADING.store(on, Relaxed) }
-pub(crate) fn ui_fading() -> bool { UI_FADING.load(Relaxed) }
-
 /// When the game-wide flash started (ms on the game's clock, f64 bits; NaN: none).
 static FLASH_AT: AtomicU64 = AtomicU64::new(f64::NAN.to_bits());
 pub(crate) fn set_flash(at: f64) { FLASH_AT.store(at.to_bits(), Relaxed) }

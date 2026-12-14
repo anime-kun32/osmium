@@ -704,6 +704,8 @@ impl Menu {
         if let Some((t, a, o)) = self.direct_off { let k = (1.0 - (now - t) / 100.0).clamp(0.0, 1.0) as f32; return (a * k, o * k) }
         let (on, t, a0) = self.direct_hov;
         let over = if t == f64::MIN { 0.01 } else { a0 + (if on { 1.0 } else { 0.01 } - a0) * ((now - t) / 140.0).clamp(0.0, 1.0) as f32 };
+        // (come in with lazer's Welcome sequence: that sequence's fade alone, `intro_appear`)
+        if self.welcome_intro.is_some() && self.intro == Some(self.direct_at) { return (1.0, over) }
         (((now - self.direct_at) / 200.0).clamp(0.0, 1.0) as f32, over)
     }
 
@@ -752,6 +754,9 @@ impl Menu {
         let (on, t0, a0) = self.perms[i];
         if !on { return (a0 * (1.0 - ((now - t0) / 100.0).clamp(0.0, 1.0)) as f32, 1.0) }
         if now < t0 { return (a0, 1.0) }
+        // (started during lazer's Welcome sequence: only that sequence's fade, `intro_appear`; the pop still plays)
+        let own_fade = !(self.welcome_intro.is_some() && self.intro.is_some_and(|i| t0 < i + crate::intro_welcome::LIFT_MS));
+        if !own_fade { return (1.0, 0.25 + 0.75 * crate::back::out_elastic(((now - t0) / 1200.0) as f32)) }
         (((now - t0) / 200.0).clamp(0.0, 1.0) as f32, 0.25 + 0.75 * crate::back::out_elastic(((now - t0) / 1200.0) as f32))
     }
     /// The string key of the hovered permission icon's tooltip.
@@ -1658,7 +1663,8 @@ impl Menu {
         let rgb: [f32; 3] = std::array::from_fn(|k| (from[k] + (to[k] - from[k]) * g) / 255.0);
         // alpha 0.2 * t / 2558 during the intro stage, (1 - x / -120 * 0.7) * 0.7 after (kiai-less); radius +8 while covered
         // (the intro alpha runs on game time, not the intro's)
-        let base_a = if self.stage(now) < 100.0 { 0.2 * ((now - self.game_start) / INTRO_MS) as f32 } else { (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
+        // (with lazer's Welcome intro: its usual alpha, coming in by that sequence's fade alone)
+        let base_a = if self.stage(now) < 100.0 && self.welcome_intro.is_none() { 0.2 * ((now - self.game_start) / INTRO_MS) as f32 } else { self.intro_appear(now) * (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
         // InQuad(1 - v) from 1.05 + pop to 1.08 + pop (= easing 3)
         let r = (1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < self.lift_ms()) { 8.0 } else { 0.0 };
         // the centre is only taken over when the radius changes (stable moves the bars in the radius setter alone)
