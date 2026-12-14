@@ -1391,13 +1391,15 @@ impl Menu {
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
-        // the Welcome intro's menu fading in: the alpha of everything drawn over the cover
+        // a lazer intro: the alpha of everything drawn over the cover (0 during its sequence; the Welcome intro's menu then fades in)
         let mut appear = 1.0f32;
         // one of lazer's intros, while its sequence runs
         let triangles = self.lazer_lift().zip(it).filter(|&(l, t)| t < l).map(|x| x.1);
         if let Some(t) = triangles {
             // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, below)
             cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false);
+            // (nothing of the menu shows over it: no ppy logo, online banner, tip or osu!direct tab)
+            appear = 0.0;
             if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
             if let (Some(wl), false) = (&self.welcome_intro, self.intro_held) { wl.draw(&mut cv, t, (w, h)) }
         } else if let Some(t) = it.filter(|_| self.welcome_intro.is_some()) {
@@ -1458,7 +1460,7 @@ impl Menu {
         for b in &self.banner_flashes { draw_banner(&mut cv, b, now, (w, h), true) }
         self.draw_info(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
-        if it.is_some_and(|t| t < self.lift_ms()) { return cv }
+        if it.is_some_and(|t| t < self.lift_ms()) { if appear < 1.0 { fade_from(&mut cv, over_cover, appear) } return cv }
         let layer = cv.cmds.len();
         self.music.draw(&mut cv, now, ratio, self.progress);
         let user = cv.cmds.len();
