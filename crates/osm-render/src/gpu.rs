@@ -55,7 +55,7 @@ pub struct Gpu {
     /// the hit object highlight boost (`Cmd::Boost`), its `u_Boost` uniform (None: no boost, objects drawn plainly)
     boost: Option<(Prog, Option<glow::UniformLocation>)>,
     /// `Cmd::Reveal`'s program and its `u_Progress` uniform (None: it didn't build here, nothing is drawn)
-    reveal: Option<(Prog, Option<glow::UniformLocation>)>,
+    reveal: Option<(Prog, [Option<glow::UniformLocation>; 2])>,
     /// offline renders' RGB -> YUV 4:2:0 pass (`read_yuv420`): its program and uniforms (frame size, plane), the Y / Cb / Cr targets
     /// and the frame size they were made for (None until first used; Err: the program didn't build here)
     to_yuv: Option<Result<ToYuv, ()>>,
@@ -102,9 +102,10 @@ varying vec4 v_Colour;
 varying vec2 v_TexCoord;
 uniform sampler2D m_Sampler;
 uniform float u_Progress;
+uniform float u_Soft;
 void main(void) {
     vec4 t = texture2D(m_Sampler, v_TexCoord);
-    gl_FragColor = t.r < u_Progress ? vec4(v_Colour.rgb, v_Colour.a * t.g) : vec4(0.0);
+    gl_FragColor = vec4(v_Colour.rgb, v_Colour.a * t.g * smoothstep(0.0, 1.0, (u_Progress - t.r) / u_Soft));
 }
 ";
 /// The finished frame to an SDR window dimmed (`set_frame_dim`; colours are gamma 2.2, so the light factor d is d^(1/2.2) on them) and
@@ -457,7 +458,7 @@ impl Gpu {
             let hdr_dim = hdr.as_ref().and_then(|p| gl.get_uniform_location(p.id, "u_Dim"));
             let dim = program(&gl, &src("Texture2D_vs")?, DIM_FS).map_err(|e| eprintln!("osmium: dim shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_DimG"); (p, u) });
             let boost = program(&gl, &src("Texture2D_vs")?, BOOST_FS).map_err(|e| eprintln!("osmium: boost shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_Boost"); (p, u) });
-            let reveal = program(&gl, &src("Texture2D_vs")?, REVEAL_FS).map_err(|e| eprintln!("osmium: reveal shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_Progress"); (p, u) });
+            let reveal = program(&gl, &src("Texture2D_vs")?, REVEAL_FS).map_err(|e| eprintln!("osmium: reveal shader: {e}")).ok().map(|p| { let u = ["u_Progress", "u_Soft"].map(|n| gl.get_uniform_location(p.id, n)); (p, u) });
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
@@ -790,11 +791,12 @@ impl Gpu {
                 }
                 // GL's scissor box is from the bottom-left
                 Cmd::Boost(k) => ops.push(Op::Boost(*k)),
-                Cmd::Reveal { img, cx, cy, w: qw, h: qh, progress, tint, alpha } => {
+                Cmd::Reveal { img, cx, cy, w: qw, h: qh, ang, progress, soft, tint, alpha } => {
                     let tex = *self.own.entry(Arc::as_ptr(img) as usize).or_insert_with(|| unsafe { texture(&self.gl, img.w, img.h, Some(&img.rgba)) });
-                    let q = |s: f32, t: f32| [cx + (s - 0.5) * qw, cy + (t - 0.5) * qh, tint[0], tint[1], tint[2], *alpha, s, t];
+                    let (sin, cos) = ang.sin_cos();
+                    let q = |s: f32, t: f32| { let (x, y) = ((s - 0.5) * qw, (t - 0.5) * qh); [cx + x * cos - y * sin, cy + x * sin + y * cos, tint[0], tint[1], tint[2], *alpha, s, t] };
                     let (a, b, c, d) = (q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0));
-                    ops.push(Op::Reveal { tex, progress: *progress, first: (verts.len() / 8) as i32 });
+                    ops.push(Op::Reveal { tex, progress: *progress, soft: soft.max(1e-5), first: (verts.len() / 8) as i32 });
                     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                 }
                 Cmd::Blur(s) => if *s >= 0.3 {
@@ -855,9 +857,10 @@ impl Gpu {
                     }
                     Op::Clip(r) => { self.clip = *r; self.apply_clip() }
                     Op::Blur { sigma, first } => { self.blur(w, h, *sigma, *first); state = (None, None, None) }
-                    Op::Reveal { tex, progress, first } => if let Some((p, u)) = &self.reveal {
+                    Op::Reveal { tex, progress, soft, first } => if let Some((p, u)) = &self.reveal {
                         gl.use_program(Some(p.id));
-                        gl.uniform_1_f32(u.as_ref(), *progress);
+                        gl.uniform_1_f32(u[0].as_ref(), *progress);
+                        gl.uniform_1_f32(u[1].as_ref(), *soft);
                         gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
                         gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
                         gl.draw_arrays(glow::TRIANGLES, *first, 6);
@@ -1159,7 +1162,7 @@ enum Op<'a> {
     /// blur what's drawn so far (`Cmd::Blur`), its clip-space quad at vertex `first`
     Blur { sigma: f32, first: i32 },
     /// `Cmd::Reveal`: its quad at vertex `first`
-    Reveal { tex: glow::Texture, progress: f32, first: i32 },
+    Reveal { tex: glow::Texture, progress: f32, soft: f32, first: i32 },
 }
 
 /// What a rendered slider body depends on (path, radius, gradient, frame size), hashed (FNV-1a over the 32-bit words).

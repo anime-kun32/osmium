@@ -24,11 +24,17 @@ impl Kind {
     fn samples(self) -> &'static str { match self { Kind::Triangles => "Samples/Intro", Kind::Welcome => "Samples/Intro/Welcome" } }
 }
 
+/// The option's value for Triangles with its own text: the same intro and files otherwise.
+const RELOADED: &str = "Triangles Reloaded";
+
 /// The intro the option asks for (never with `LEGACY`; `None`: Circles).
 pub(crate) fn wanted(ctx: &Ctx) -> Option<Kind> {
     if !osm_render::extras::enabled() { return None }
     let o = ctx.opts.borrow();
-    [Kind::Triangles, Kind::Welcome].into_iter().find(|k| o.cfg.str("IntroSequence") == Some(k.name()))
+    match o.cfg.str("IntroSequence")? {
+        RELOADED => Some(Kind::Triangles),
+        s => [Kind::Triangles, Kind::Welcome].into_iter().find(|k| s == k.name()),
+    }
 }
 
 /// Every file is in (the track unpacked).
@@ -41,12 +47,20 @@ fn ready(dir: &Path, kind: Kind) -> bool {
 fn current(dir: &Path) -> bool { std::fs::read_to_string(dir.join("source")).is_ok_and(|s| s == SOURCE) }
 
 /// Set up the option's intro on the menu for this start (its files in), returning its unpacked track's folder; else `None` (Circles).
-/// `voice`: Triangles plays lazer's welcome voice itself (its track, which has one, won't play).
-pub(crate) fn load(ctx: &Ctx, m: &mut menu::Menu, voice: bool) -> Option<(Kind, PathBuf)> {
+/// `size`: the window's. `voice`: Triangles plays lazer's welcome voice itself (its track, which has one, won't play).
+pub(crate) fn load(ctx: &Ctx, m: &mut menu::Menu, voice: bool, size: (usize, usize)) -> Option<(Kind, PathBuf)> {
     let (d, kind) = (dir(ctx.inst), wanted(ctx)?);
     if !ready(&d, kind) { return None }
     match kind {
-        Kind::Triangles => m.triangles = Some(osm_render::intro_triangles::Triangles::load(&d, rng().next_int() as u64, voice, &ctx.opts.borrow().l(osm_render::intro_triangles::TEXT_KEY))?),
+        Kind::Triangles => {
+            let o = ctx.opts.borrow();
+            let mut tr = osm_render::intro_triangles::Triangles::load(&d, rng().next_int() as u64, voice, &o.l(osm_render::intro_triangles::TEXT_KEY))?;
+            if o.cfg.str("IntroSequence") == Some(RELOADED) {
+                tr.reloaded = osm_render::intro_triangles::Reloaded::new(ctx.builtin);
+                let _ = SPLASH.set(Arc::new(osm_render::intro_triangles::splash(rng().next_int() as u64, size)));
+            }
+            m.triangles = Some(tr);
+        }
         Kind::Welcome => {
             let mut w = osm_render::intro_welcome::Welcome::load(&d)?;
             // the skin's own text for supporters
@@ -69,13 +83,25 @@ pub(crate) fn voice(inst: &Path, name: &str) -> Option<Arc<osm_audio::Sample>> {
     osm_audio::decode_compressed(&std::fs::read(dir(inst).join(kind.samples()).join(format!("{name}.mp3"))).ok()?).map(Arc::new)
 }
 
+/// Triangles Reloaded's splash, before and under the flash (set once it's this run's intro).
+static SPLASH: std::sync::OnceLock<Arc<osm_assets::Image>> = std::sync::OnceLock::new();
+
 /// When the game-wide flash started (ms on the game's clock, f64 bits; NaN: none).
 static FLASH_AT: AtomicU64 = AtomicU64::new(f64::NAN.to_bits());
 pub(crate) fn set_flash(at: f64) { FLASH_AT.store(at.to_bits(), Relaxed) }
-/// The flash's alpha at `now`: drawn over every overlay, under the cursor.
-pub(crate) fn flash(now: f64) -> f32 {
+/// Draw Triangles' flash, or Triangles Reloaded's splash (its flash is the menu's own, behind the cookie), at `now`: over every overlay,
+/// under the cursor.
+pub(crate) fn draw_flash(cv: &mut osm_render::draw::Canvas, now: f64) {
+    use osm_render::intro_triangles::{draw_splash, flash_alpha, FLASH_MS};
     let t = now - f64::from_bits(FLASH_AT.load(Relaxed));
-    if t >= 0.0 { osm_render::intro_triangles::flash_alpha(t) } else { 0.0 }
+    if !(0.0..FLASH_MS).contains(&t) { return }
+    let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
+    if let Some(s) = SPLASH.get() { draw_splash(cv, s, t) } else {
+        cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [255.0; 3], flash_alpha(t), true);
+        // white at most, as in lazer: with HDR output the cookie would keep its pink, only brighter
+        cv.sdr = true;
+    }
+    if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
 }
 
 /// The intro being downloaded (0: none), and its bytes in so far.

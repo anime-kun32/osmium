@@ -908,7 +908,7 @@ pub fn run(a: &[String], inst: &Path) {
                         let c = (w as f32 / 2.0, h as f32 / 2.0);
                         let at = if mode == 0 { last_cursor } else { c };
                         let to = cv.title;
-                        osm_render::draw::zoom_shift_to(&mut cv, to, 1.0 + 0.01 * parallax, c, (-(at.0 - c.0) / 180.0 * parallax, -(at.1 - c.1) / 180.0 * parallax));
+                        osm_render::draw::zoom_shift(&mut cv, ..to, 1.0 + 0.01 * parallax, c, (-(at.0 - c.0) / 180.0 * parallax, -(at.1 - c.1) / 180.0 * parallax));
                     }
                     // the cursor goes over the Player's own layers; mania / catch / taiko show no game cursor when watching
                     let cursor = cv.cursor.map(|c| cv.cmds.split_off(c.min(cv.cmds.len()))).unwrap_or_default();

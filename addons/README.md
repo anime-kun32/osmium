@@ -221,6 +221,7 @@ tint would have had. Make both images the same size; this one is shown whole, so
 ### The Triangles intro
 
 The "Triangles" intro sequence (Options > Graphics, "Intro sequence") takes these from `assets/`; what you leave out stays as it is.
+"Triangles Reloaded" uses the same ones.
 It plays at start-up only, so restart the game to see a change.
 
 | File | Replaces |
@@ -234,6 +235,9 @@ It plays at start-up only, so restart the game to see a change.
 
 Its text is the string `Intro_Triangles`, typed out in four steps parted by `|`: `Intro_Triangles=wel|come| to| osu!`. With fewer
 parts the whole text is there earlier. Without `triangles-font`, letters lazer's font (Exo 2.0) doesn't have are left out.
+In "Triangles Reloaded" each word (parted by spaces) slides in on its own line, at the step that has its first letters;
+the text is outlined, in Aller Bold without `triangles-font`, at the size that fills the screen. It has no
+mode icons: close-ups of the logo drawing itself (top left, bottom right, middle) are in their place.
 
 ## Mods (`osmium.mods`)
 

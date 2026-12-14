@@ -114,7 +114,7 @@ impl IntroCard {
         if let Some(u) = &self.user {
             let m = if self.user_at < USER_AT { 1.0 } else { ease((self.user_at, MOVE_MS, 0.0)) };
             let to = logo.cmds.len();
-            crate::draw::zoom_shift_to(&mut logo, to, 1.0 + (COOKIE_K - 1.0) * m, (cx, cy), ((COOKIE_X - 0.5) * cv.w as f32 * m, 0.0));
+            crate::draw::zoom_shift(&mut logo, ..to, 1.0 + (COOKIE_K - 1.0) * m, (cx, cy), ((COOKIE_X - 0.5) * cv.w as f32 * m, 0.0));
             let at = cv.cmds.len();
             u.draw(cv, t - POP_AT, CARD_X * cv.w as f32);
             crate::draw::fade_from(cv, at, alpha);

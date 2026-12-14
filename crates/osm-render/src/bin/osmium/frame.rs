@@ -401,7 +401,8 @@ impl Ctx<'_> {
         // watching in Play (replay / Auto): the OS pointer shows and raw input is off until the play ends. Exit:
         // input handling stops and the OS pointer shows (`Cursor.Show()`, next mode Exit); the screens fade the game cursor
         let exiting = !self.exit_at.get().is_nan();
-        win.block_input(exiting);
+        // (off during the welcome sequence too: no panel opens over it)
+        win.block_input(exiting || self.no_input.get());
         let play = self.mode.get() == volume::Mode::Play;
         let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
         // the osu!Bancho users panel (the extended chat, F9): the OS pointer shows and the game cursor fades out (300 ms; back in over
@@ -532,14 +533,7 @@ impl Ctx<'_> {
         // exit fade it out), by 0.01 per update
         self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() || exiting, self.frame_rate(win).0);
         // the Triangles intro's flash: over all of the above, under the cursor
-        let flash = super::lazer_intro::flash(now);
-        if flash > 0.0 {
-            let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
-            cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [255.0; 3], flash, true);
-            // white at most, as in lazer: with HDR output the cookie would keep its pink, only brighter
-            cv.sdr = true;
-            if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
-        }
+        super::lazer_intro::draw_flash(&mut cv, now);
         // after the cursor
         self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
         // transition overlay: per 60 fps frame, out +10 up to 100 (then the screen changes), in −4 down to 0;

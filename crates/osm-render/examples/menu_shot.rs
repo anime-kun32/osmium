@@ -24,10 +24,11 @@ fn main() {
     // OSM_WELCOME=<Data/lazer dir>: with OSM_INTRO, lazer's Welcome intro
     m.welcome_intro = std::env::var_os("OSM_WELCOME").and_then(|d| osm_render::intro_welcome::Welcome::load(d.as_ref()));
     // OSM_INTRO=1: the startup welcome sequence from 0 ms
-    // OSM_TRIANGLES=<Data/lazer dir>: with OSM_INTRO, lazer's Triangles intro
+    // OSM_TRIANGLES=<Data/lazer dir>: with OSM_INTRO, lazer's Triangles intro (OSM_RELOADED=1: Triangles Reloaded)
     let mut text = [(osm_render::intro_triangles::TEXT_KEY.to_string(), osm_render::intro_triangles::TEXT.to_string())];
     osm_render::addons::strings("en", &mut text);
     m.triangles = std::env::var_os("OSM_TRIANGLES").and_then(|d| osm_render::intro_triangles::Triangles::load(d.as_ref(), 1, false, &text[0].1));
+    if let Some(tr) = &mut m.triangles { tr.reloaded = std::env::var_os("OSM_RELOADED").and_then(|_| osm_render::intro_triangles::Reloaded::new(&b)) }
     if std::env::var_os("OSM_INTRO").is_some() { m.start_intro(0.0) }
     // OSM_SNOW=1: MenuSnow on
     m.snow_on = std::env::var_os("OSM_SNOW").is_some();
@@ -36,7 +37,12 @@ fn main() {
     if let Some(img) = std::env::var_os("OSM_BANNER").and_then(|f| osm_assets::decode_any(&std::fs::read(f).ok()?)) { m.banner_in(std::sync::Arc::new(img), if h >= 800 { 0.5 } else { 1.0 }, None, 0.0) }
     let mut t = 0.0;
     while t < ms { m.update(t, (40.0, 40.0), 0, &[], (w, h), &audio, false); t += 16.0 }
-    let cv = m.draw(t, (w, h), &sprites);
+    let mut cv = m.draw(t, (w, h), &sprites);
+    // (the game draws this over its overlays)
+    if let (Some(_), Some(ms)) = (std::env::var_os("OSM_RELOADED"), m.reveal_since(t)) {
+        use osm_render::intro_triangles::{draw_splash, splash};
+        draw_splash(&mut cv, &std::sync::Arc::new(splash(7, (w, h))), ms);
+    }
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }
     std::fs::write(&a[3], out).unwrap();

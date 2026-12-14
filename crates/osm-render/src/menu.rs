@@ -579,6 +579,8 @@ pub struct Menu {
     pub triangles: Option<crate::intro_triangles::Triangles>,
     /// the same option on Welcome: lazer's Welcome intro
     pub welcome_intro: Option<crate::intro_welcome::Welcome>,
+    /// Triangles Reloaded: the logo all in white, for its flash as it lands
+    white_logo: Option<Sp>,
     /// `hold_intro`: the intro waits for its transition
     intro_held: bool,
     /// the frame (ms) the welcome text's fade-in starts early by, and the cover lift: (the first update past 2438 ms, that frame's
@@ -701,7 +703,7 @@ impl Menu {
         self.bg_out.retain(|o| now - o.1 < 250.0);
         self.bg_out.push((old, now, a));
         // during the intro the new one waits at alpha 0 for the cover to lift
-        (self.bg_in, self.bg_fade) = match self.intro.filter(|&i| now < i + self.lift_ms()) { Some(i) => (i + self.lift_ms(), self.lift_fade()), None => (now, 50.0) };
+        (self.bg_in, self.bg_fade) = match self.intro.filter(|&i| now < i + self.reveal_ms()) { Some(i) => (i + self.reveal_ms(), self.lift_fade()), None => (now, 50.0) };
     }
 
     pub fn skin_bg(&self) -> Option<Arc<Image>> { self.sp.skin_bg.clone() }
@@ -737,7 +739,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            floating: Default::default(), shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
+            floating: Default::default(), white_logo: None, shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -754,7 +756,7 @@ impl Menu {
     /// The alpha of what the menu draws over the intro's cover: 1, but during a lazer sequence 0 (Triangles) or rising to 1 over the
     /// Welcome sequence's 1800 ms.
     pub fn intro_appear(&self, now: f64) -> f32 {
-        match (self.lazer_lift(), self.intro_t(now)) {
+        match (self.lazer_lift().map(|l| l.min(self.reveal_ms())), self.intro_t(now)) {
             (Some(l), Some(t)) if t < l => if self.welcome_intro.is_some() && !self.intro_held { (t / 1800.0).clamp(0.0, 1.0) as f32 } else { 0.0 },
             _ => 1.0,
         }
@@ -778,7 +780,10 @@ impl Menu {
         Some(((w as f32 - [50.0, 20.0][i] * ratio, h as f32 - 30.0 * ratio), self.sp.perm_icons[i].as_ref()?))
     }
     /// One of lazer's intros plays: when its sequence ends.
-    fn lazer_lift(&self) -> Option<f64> { if self.triangles.is_some() { Some(crate::intro_triangles::LIFT_MS) } else { self.welcome_intro.as_ref().map(|_| crate::intro_welcome::LIFT_MS) } }
+    fn lazer_lift(&self) -> Option<f64> { if let Some(t) = &self.triangles { Some(t.lift_ms()) } else { self.welcome_intro.as_ref().map(|_| crate::intro_welcome::LIFT_MS) } }
+    /// When the background starts to show (ms from the intro's start): as the cover lifts, or a bit before (`Triangles::reveal_ms`).
+    fn reveal_ms(&self) -> f64 { self.triangles.as_ref().map_or(self.lift_ms(), |t| t.reveal_ms()) }
+    fn reloaded(&self) -> bool { self.triangles.as_ref().is_some_and(|t| t.reloaded.is_some()) }
     fn intro_ms(&self) -> f64 { self.lift_ms() + 120.0 }
     fn intro_end(&self) -> f64 { self.lazer_lift().map_or(INTRO_END, |l| l + 22.0 * TICK) }
     /// The background's fade-in as the cover lifts: 100 ms, at once with Triangles (lazer shows it as its flash starts).
@@ -789,8 +794,12 @@ impl Menu {
         (self.intro_lead, self.lift) = (self.frame_ms.floor(), None);
         self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + self.lift_ms(); self.direct_at = now + self.ui_ms();
         // the background is hidden under the cover and fades in over 100 ms as it lifts
-        (self.bg_in, self.bg_fade) = (now + self.lift_ms(), self.lift_fade());
+        (self.bg_in, self.bg_fade) = (now + self.reveal_ms(), self.lift_fade());
         self.login_due = Some(now + self.lift_ms() + 800.0);
+        self.white_logo = self.triangles.as_ref().filter(|t| t.reloaded.is_some()).map(|_| {
+            let l = &self.sp.logo;
+            Sp { img: Arc::new(Image { w: l.img.w, h: l.img.h, rgba: l.img.rgba.chunks_exact(4).flat_map(|p| [255, 255, 255, p[3]]).collect() }), scale: l.scale }
+        });
     }
 
     /// Where to move the OS cursor, once, as the intro cover lifts: (w/2, h/2 + (int)(60·ratio)) just below the logo (only with the
@@ -1476,17 +1485,36 @@ impl Menu {
         if shown < 1.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0 - shown, false) }
         // the bars' colour: skin.ini MenuGlow on a non-Default skin (supporters only, `extras::supporter_skin`), else (128,128,160)
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
+        let bars = cv.cmds.len();
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         let logo = cv.cmds.len();
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
+        cv.cookie = logo..cv.cmds.len();
+        // Triangles Reloaded: it slammed down too far, and bounces back
+        if let Some(t) = self.flash_ms(now).filter(|_| self.reloaded()) { crate::draw::zoom_shift(&mut cv, bars.., crate::intro_triangles::bounce(t), (lcx, lcy), (0.0, 0.0)) }
         // (darkened, not faded: the bars' roots must not show through it)
         if shown < 1.0 { for c in &mut cv.cmds[logo..] { crate::ranking::darken(c, shown) } }
         // a lazer intro: the alpha of everything drawn over the cover during its sequence
         let appear = self.intro_appear(now);
+        // Triangles Reloaded's logo drops: the background already shows around it (the caller's splash over that, under the logo)
+        let dropping = triangles.is_some_and(|t| t >= self.reveal_ms());
         if let Some(t) = triangles {
             // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, above)
-            cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false);
+            if !dropping { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false) }
+            else {
+                cv.cmds.truncate(logo);
+                let (k, ang, _) = crate::intro_triangles::arrival(t);
+                blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s * k, ang, (0, 0, 0), 1.0);
+            }
             if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
+            if dropping {
+                let (k, ang, a) = crate::intro_triangles::arrival(t);
+                if a > 0.0 {
+                    blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s * k, ang, (255, 255, 255), a);
+                    self.floating.draw(&mut cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s * k, ang, a);
+                }
+            }
+            if dropping { cv.cookie = logo..cv.cmds.len() }
             if let (Some(wl), false) = (&self.welcome_intro, self.intro_held) { wl.draw(&mut cv, t, (w, h)) }
         } else if let Some(t) = it.filter(|_| self.lazer_lift().is_none()) {
             // cover: FadeOut(240) and welcome_text FadeOut(120) from the first update past 2438 ms, a frame early
@@ -1519,7 +1547,7 @@ impl Menu {
         cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         // (not over lazer's Triangles intro, which shows nothing else)
-        if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none() || self.welcome_intro.is_some()) {
+        if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none() || dropping || self.welcome_intro.is_some()) {
             let (tint, s) = self.ppy_look(now);
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
             // with a hover sprite: no tint; the image fades into the hover one as far as the tint has gone from white to its hover colour
@@ -1550,7 +1578,7 @@ impl Menu {
         self.draw_info(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
         // (the music controls and user panel stay out until the cover lifts, except with the Welcome intro, where they fade in over it)
-        if it.is_some_and(|t| t < self.lift_ms()) && self.welcome_intro.is_none() { if appear < 1.0 { fade_from(&mut cv, over_cover, appear) } return cv }
+        if it.is_some_and(|t| t < self.reveal_ms()) && self.welcome_intro.is_none() { if appear < 1.0 { fade_from(&mut cv, over_cover, appear) } return cv }
         let layer = cv.cmds.len();
         self.music.draw(&mut cv, now, ratio, self.progress);
         let user = cv.cmds.len();
@@ -1559,14 +1587,26 @@ impl Menu {
         fade_from(&mut cv, user, self.ui_a);
         if let Some(f) = self.flake() { self.snow.draw(&mut cv, f, ratio, now) }
         if appear < 1.0 { fade_from(&mut cv, over_cover, appear) }
+        // Triangles Reloaded: the flash over the whole menu, behind the cookie
+        if let Some(t) = self.flash_ms(now).filter(|&t| self.reloaded() && t < crate::intro_triangles::FLASH_MS) {
+            cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], crate::intro_triangles::flash_alpha(t), true);
+            crate::intro_triangles::cookie_on_top(&mut cv);
+            // (white at most, as Triangles' flash)
+            cv.sdr = true;
+        }
         // the cursor is hidden once exiting
         draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, f64::NEG_INFINITY..self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
         cv
     }
 
-    /// ms since Triangles' game-wide flash started (the menu appearing), for the caller to draw it over everything but the cursor.
-    pub fn flash_ms(&self, now: f64) -> Option<f64> {
+    /// ms since Triangles' game-wide flash, or Triangles Reloaded's splash, started, for the caller to draw it over everything but the cursor.
+    pub fn reveal_since(&self, now: f64) -> Option<f64> {
+        self.intro.filter(|_| self.triangles.is_some()).map(|i| now - i - self.reveal_ms()).filter(|&t| t >= 0.0)
+    }
+
+    /// ms since the menu appeared after Triangles.
+    fn flash_ms(&self, now: f64) -> Option<f64> {
         self.intro.filter(|_| self.triangles.is_some()).map(|i| now - i - self.lift_ms()).filter(|&t| t >= 0.0)
     }
 
@@ -1745,6 +1785,10 @@ impl Menu {
         // (MyPcSucks: bypassed)
         if !self.my_pc_sucks && !self.floating.draw_copy(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * gs, self.rot, ga, self.kiai) {
             crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai)
+        }
+        // Triangles Reloaded: the logo's own flash
+        if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::intro_triangles::FLASH_MS) {
+            crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, self.rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
         }
     }
 }

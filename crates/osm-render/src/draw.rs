@@ -27,8 +27,10 @@ pub enum Cmd {
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
     /// `img` as a `w` x `h` px quad centred at (cx, cy), shown where its (filtered) red channel is below `progress`, in colour `tint`
-    /// at its green channel's alpha x `alpha` (osu!(lazer)'s logo animation shader; osmium's Triangles intro).
-    Reveal { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, progress: f32, tint: [f32; 3], alpha: f32 },
+    /// at its green channel's alpha x `alpha` (osu!(lazer)'s logo animation shader; osmium's Triangles intro). `soft`: fading in over
+    /// this much progress (0: at once).
+    Reveal { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, /// rad, clockwise on screen
+        ang: f32, progress: f32, soft: f32, tint: [f32; 3], alpha: f32 },
 }
 
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
@@ -48,10 +50,10 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
     }
 }
 
-/// Zoom the commands `..to` by `k` about `centre`, then move them by (dx, dy) screen px (a background layer's parallax).
-pub fn zoom_shift_to(cv: &mut Canvas, to: usize, k: f32, centre: (f32, f32), (dx, dy): (f32, f32)) {
+/// Zoom the commands in `range` by `k` about `centre`, then move them by (dx, dy) screen px (a background layer's parallax).
+pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Output = [Cmd]>, k: f32, centre: (f32, f32), (dx, dy): (f32, f32)) {
     let p = |x: &mut f32, y: &mut f32| { *x = centre.0 + (*x - centre.0) * k + dx; *y = centre.1 + (*y - centre.1) * k + dy };
-    for c in &mut cv.cmds[..to] {
+    for c in &mut cv.cmds[range] {
         match c {
             Cmd::Sprite { cx, cy, w, h, .. } | Cmd::Video { cx, cy, w, h, .. } | Cmd::Reveal { cx, cy, w, h, .. } => { p(cx, cy); *w *= k; *h *= k }
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
@@ -86,6 +88,8 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub title: usize,
     /// the Player's combo-burst layer (kiai stars, cursor smoke, bursts): `playbg` moves it between the storyboard layers
     pub bursts: std::ops::Range<usize>,
+    /// the title screen's cookie (with its buttons), for what goes between it and the rest of the menu
+    pub cookie: std::ops::Range<usize>,
     /// the Player's metadata layer darkness (title, epilepsy warning): the storyboard dim, max the spinner cover
     pub metadata_dark: f32,
     /// the drawn cursor's history clock and its new button presses (press time, window px), for the game loop's cursor ripples
@@ -132,7 +136,7 @@ impl PartialEq for TexRef {
 }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, title: 0, bursts: 0..0, metadata_dark: 0.0, presses: None, upload: vec![], prepared: None, sdr: false } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, title: 0, bursts: 0..0, cookie: 0..0, metadata_dark: 0.0, presses: None, upload: vec![], prepared: None, sdr: false } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
@@ -153,13 +157,17 @@ impl Canvas {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Boost(_) => {}
                 Cmd::Blur(s) => blur(&mut buf, (w, h), *s),
-                Cmd::Reveal { img, cx, cy, w: qw, h: qh, progress, tint, alpha } => {
-                    for y in ((cy - qh / 2.0).floor().max(clip[1].max(0.0)) as usize)..((cy + qh / 2.0).ceil().min(clip[3].min(h as f32)) as usize) {
-                        for x in ((cx - qw / 2.0).floor().max(clip[0].max(0.0)) as usize)..((cx + qw / 2.0).ceil().min(clip[2].min(w as f32)) as usize) {
-                            let (s, t) = ((x as f32 + 0.5 - cx) / qw + 0.5, (y as f32 + 0.5 - cy) / qh + 0.5);
+                Cmd::Reveal { img, cx, cy, w: qw, h: qh, ang, progress, soft, tint, alpha } => {
+                    let (sin, cos) = ang.sin_cos();
+                    let (bw, bh) = (qw * cos.abs() + qh * sin.abs(), qw * sin.abs() + qh * cos.abs());
+                    for y in ((cy - bh / 2.0).floor().max(clip[1].max(0.0)) as usize)..((cy + bh / 2.0).ceil().min(clip[3].min(h as f32)) as usize) {
+                        for x in ((cx - bw / 2.0).floor().max(clip[0].max(0.0)) as usize)..((cx + bw / 2.0).ceil().min(clip[2].min(w as f32)) as usize) {
+                            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                            let (s, t) = ((dx * cos + dy * sin) / qw + 0.5, (dy * cos - dx * sin) / qh + 0.5);
                             if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
                             let p = texel(img, s * img.w as f32, t * img.h as f32);
-                            if p[0] / 255.0 < *progress && p[1] > 0.0 { buf[y * w + x] = over(buf[y * w + x], tint.map(|c| c * 255.0), p[1] / 255.0, *alpha) }
+                            let k = ((progress - p[0] / 255.0) / soft.max(1e-5)).clamp(0.0, 1.0);
+                            if k > 0.0 && p[1] > 0.0 { buf[y * w + x] = over(buf[y * w + x], tint.map(|c| c * 255.0), p[1] / 255.0, *alpha * k * k * (3.0 - 2.0 * k)) }
                         }
                     }
                 }
@@ -319,7 +327,7 @@ mod tests {
         let mut c = Canvas::new(200, 100, 0);
         c.cmds.push(Cmd::Sprite { img: img.clone(), cx: 150.0, cy: 50.0, w: 10.0, h: 10.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         c.rect(0.0, 0.0, 10.0, 10.0, [0.0; 3], 1.0, false);
-        zoom_shift_to(&mut c, 1, 2.0, (100.0, 50.0), (-3.0, 1.0));
+        zoom_shift(&mut c, ..1, 2.0, (100.0, 50.0), (-3.0, 1.0));
         let Cmd::Sprite { cx, cy, w, .. } = &c.cmds[0] else { panic!() };
         assert_eq!((*cx, *cy, *w), (197.0, 51.0, 20.0));
         let Cmd::Tris { pts, .. } = &c.cmds[1] else { panic!() };

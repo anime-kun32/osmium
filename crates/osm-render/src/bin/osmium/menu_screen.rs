@@ -127,7 +127,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     // (osmium's "Intro sequence" on Triangles: lazer's intro and its track, once its files are in)
     // lazer plays its track with MenuMusic off too when there is no beatmap to play instead
     let themed_wanted = menu_music || maps.is_empty();
-    let mut lazer = if intro && back_to.is_none() { super::lazer_intro::load(ctx, &mut m, !themed_wanted) } else { None };
+    let mut lazer = if intro && back_to.is_none() { super::lazer_intro::load(ctx, &mut m, !themed_wanted, win.get_size()) } else { None };
     let circles = if !(intro && back_to.is_none()) { None } else {
         let themed = lazer.as_ref().filter(|_| themed_wanted).and_then(|(_, d)| menu::lazer_track(d));
         if themed_wanted && themed.is_none() { (lazer, m.triangles, m.welcome_intro) = (None, None, None) }
@@ -389,7 +389,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         } else if !(welcome_theme && welcome) && engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
         if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
         // 800 ms after the intro's cover lifted, still in the menu, signed out and the options closed: the sign-in panel (not offline)
-        ctx.no_input.set(!m.handles_input(now));
+        // (a file dropped on the welcome sequence leaves the menu: the next screen takes input)
+        ctx.no_input.set(!m.handles_input(now) && !ctx.fading_out());
         if m.take_login_due(now) && !osm_render::bancho::offline() && !ctx.opts.borrow().is_open() && !ctx.opts.borrow().has_login() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         #[cfg(target_os = "wasi")]
         if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {
@@ -512,7 +513,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if p >= 1.0 { return None }
         }
         { let (b, bg) = (ctx.builtin, ctx.menu_bg.get()); if let Some(Some(sp)) = ctx.reskin_bg(move |s| menu::MenuSprites::load(s, b, bg)) { m.reskin(sp); menu_skin = skin_now() } }
-        if let Some(t) = m.flash_ms(now) { super::lazer_intro::set_flash(ctx.t0.elapsed().as_secs_f64() * 1000.0 - t) }
+        if let Some(t) = m.reveal_since(now) { super::lazer_intro::set_flash(ctx.t0.elapsed().as_secs_f64() * 1000.0 - t) }
         let mut cv = m.draw(now, (w, h), &ctx.sprites());
         // the Jump To window draws the music controls again over itself
         if jump.active() { jump.draw(&mut cv, now); if jump.taking_input() { m.draw_music_over(&mut cv, now) } }
