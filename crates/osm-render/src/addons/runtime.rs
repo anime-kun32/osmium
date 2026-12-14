@@ -23,7 +23,10 @@ struct Builtin { id: &'static str, name: &'static str, description: &'static str
 const BUILTINS: [Builtin; 2] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look & feel.",
     assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png")),
         ("menu-copyright", include_bytes!("../../assets/osmium-logo/menu-copyright.png")), ("menu-copyright@2x", include_bytes!("../../assets/osmium-logo/menu-copyright@2x.png")),
-        ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png"))], script: "" },
+        ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png")),
+        // the Triangles intro's logo drawing itself
+        ("triangles-logo-highlight", include_bytes!("../../assets/osmium-logo/triangles-logo-highlight.png")),
+        ("triangles-logo-background", include_bytes!("../../assets/osmium-logo/triangles-logo-background.png"))], script: "" },
     Builtin { id: "logo-triangles", name: "Logo animation", description: "The logo moves to the beat: light plays over the facets of osmium!'s, triangles float up inside the osu! one as in osu!(lazer) until early 2024.",
         assets: &[], script: "local facets, triangles = osmium.logo.facets(), osmium.logo.triangles()\nosmium.logo.animate(function(logo) return (logo.osmium and facets or triangles)(logo) end)" }];
 
