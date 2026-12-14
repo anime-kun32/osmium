@@ -371,7 +371,7 @@ mod tests {
         assert!(f.cmds.is_none());
         addons::set_logo_animation(true);
         f.update(&logo, &cell, 250.0, None, 1.0);
-        assert!(f.cmds.is_some() && addons::listing().iter().all(|l| l.name != "Logo animation"));
+        assert!(f.cmds.is_some() && addons::listing().iter().all(|l| l.name != "Animated cookie"));
         // the copy that fades over the logo has the animation too, between the face and the ring
         let mut cv = Canvas::new(64, 64, 0);
         addons::set_logo_animation(true);

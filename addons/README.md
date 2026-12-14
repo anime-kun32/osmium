@@ -123,7 +123,7 @@ built-in images. Both have `:width()`, `:height()`, `:size()`. Load them once, o
 ## The logo (`osmium.logo`)
 
 `osmium.logo.animate(function(logo) ... end)` draws something moving inside the logo (main menu, song select, the intro card of a
-video export), under its ring and text. It replaces the game's own animation (Options > Graphics > Main Menu > "Logo animation"), and runs with that option off too; with several add-ons the last one loaded wins.
+video export), under its ring and text. It replaces the game's own animation (Options > Graphics > Main Menu > "Animated cookie"), and runs with that option off too; with several add-ons the last one loaded wins.
 `osmium.logo.animate(nil)` gives it up again.
 
 The function draws with `osmium.draw`, but in a square `logo.size` (921.6) wide with the logo's disc in it: (0, 0) is its top-left

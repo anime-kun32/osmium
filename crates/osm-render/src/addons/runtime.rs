@@ -28,14 +28,14 @@ const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! bran
         ("triangles-logo-highlight", include_bytes!("../../assets/osmium-logo/triangles-logo-highlight.png")),
         ("triangles-logo-background", include_bytes!("../../assets/osmium-logo/triangles-logo-background.png"))] }];
 
-/// The logo's built-in animation (the "Logo animation" option), run as the first add-on without being listed as one; its id can't be
+/// The logo's built-in animation (the "Animated cookie" option), run as the first add-on without being listed as one; its id can't be
 /// a folder's.
 const LOGO_ID: &str = "osmium:logo";
 const LOGO_SCRIPT: &str = "local facets, triangles = osmium.logo.facets(), osmium.logo.triangles()
 osmium.logo.animate(function(logo) return (logo.osmium and facets or triangles)(logo) end)";
 static LOGO_ANIMATION: AtomicBool = AtomicBool::new(true);
 
-/// The "Logo animation" option (cfg LogoAnimation, on by default). An add-on's own logo animation runs either way.
+/// The "Animated cookie" option (cfg LogoAnimation, on by default). An add-on's own logo animation runs either way.
 pub fn set_logo_animation(on: bool) { LOGO_ANIMATION.store(on, Relaxed) }
 
 /// Whether the add-on `id` may run: its `Addon.<id>` flag is "1"; a built-in one runs while it has no flag yet too.
@@ -756,8 +756,8 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
         h.flags.push((b.id.into(), enabled));
         h.listing.push(Listing { id: b.id.into(), name: b.name.into(), description: b.description.into(), enabled, builtin: true, ..Default::default() });
     }
-    match start(LOGO_ID, "Logo animation", root, "main.lua", LOGO_SCRIPT.as_bytes(), cfg) {
-        Ok(lua) => h.addons.push(Addon { id: LOGO_ID.into(), name: "Logo animation".into(), lua, errors: 0, dead: false }),
+    match start(LOGO_ID, "Animated cookie", root, "main.lua", LOGO_SCRIPT.as_bytes(), cfg) {
+        Ok(lua) => h.addons.push(Addon { id: LOGO_ID.into(), name: "Animated cookie".into(), lua, errors: 0, dead: false }),
         Err(e) => eprintln!("the logo animation failed to load: {e}"),
     }
     for dir in dirs {
