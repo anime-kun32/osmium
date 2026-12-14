@@ -79,7 +79,7 @@ function osmium.logo.facets(options)
     push = push * 0.996 ^ dt
     place = place + dt / 1000 * speed * (0.2 + push)
     if place > TO or place < FROM then place = FROM + (place - FROM) % (TO - FROM) end
-    due = due + dt / 1000 * glints * (5 + 50 * logo.level * (logo.kiai and 1.6 or 1))
+    due = due + dt / 1000 * glints * (1.7 + 17 * logo.level * (logo.kiai and 1.6 or 1))
     while due >= 1 do list[math.random(#list)].glint, due = 1, due - 1 end
 
     for _, look in ipairs(looks) do look.n = 0 end
