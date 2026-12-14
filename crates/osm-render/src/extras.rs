@@ -32,7 +32,8 @@
 //! - the "Cursor trail" option (cfg CursorTrail) turning the cursor's trail off: always drawn, as the skin has it (`skinned::set_cursor_trail`)
 //! - video export (`osmium --render <replay.osr> <out>`: a replay and its results rendered to a video file), and F3 on the ranking screen
 //!   rendering the play shown there (Auto's too, also by the replay overlay's Export button and F3 while watching, mania's F3 speed key excepted), and on the fail menu (with its "Press F3 to render replay" line) rendering the failed play: refused /
-//!   ignored, the line not shown (game binary, `export`, `rank`, `play`, `pause`)
+//!   ignored, the line not shown (game binary, `export`, `rank`, `play`, `pause`); so is the Power Saving frame rate cap while an
+//!   export runs during a watched replay (`Ctx::frame_rate`)
 //! - touch aiming while playing (the first finger moves the cursor, the others press): stable's touch handler, where the first two
 //!   fingers press and the newest one moves the cursor (`window_touch.rs`, `Input::touch_aim`)
 //! - the replay overlay (buttons, marquee, comments) drawn above the HUD and key overlay: under them, as in stable (game binary, `play`)

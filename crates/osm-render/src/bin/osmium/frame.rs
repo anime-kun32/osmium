@@ -301,6 +301,10 @@ impl Ctx<'_> {
         // "can run slowly" (minimized, unfocused, or the Player still loading; never while playing or watching): minimized 15,
         // unfocused 30, else the display's refresh rate (VSync is never capped)
         let watching = self.mode.get() == volume::Mode::Play && self.ripple_play.get().1;
+        // osmium's own: a video export running while watching caps the rate at Power Saving's, leaving the machine to the export (VSync is
+        // paced lower already; the option itself isn't touched, so the rate comes back when the export ends)
+        let exporting = watching && !self.renders.borrow().is_empty() && o.cfg.str("FrameSync") != Some("VSync");
+        let rate = if exporting { rate.min(osm_render::fps::update_rate(Some("PowerSaving"), None, play, refresh)) } else { rate };
         let slow = (win.minimized() || !win.focused() || self.bg_loading.get()) && !self.playing.get() && !watching;
         (if slow && o.cfg.str("FrameSync") != Some("VSync") { rate.min(if win.minimized() { 15.0 } else if win.focused() { refresh } else { 30.0 }) } else { rate }, refresh, slow)
     }
