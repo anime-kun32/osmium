@@ -64,7 +64,7 @@ pub(crate) fn tap_fit(taps: &mut Vec<i32>) -> Option<(f64, f64, f64)> {
 
 /// The timing panel's state.
 pub(crate) struct TimingPanel { pub move_notes: Checkbox, boxes: (Option<Sp>, Option<Sp>), window_bg: Option<Sp>, selector: Option<Sp>, left: Option<Sp>, right: Option<Sp>, manual: Option<Sp>,
-    metro_bg: Option<Sp>, beat_light: Option<Sp>, timing_info: Option<Sp>, caps: Option<(Sp, Sp, Sp)>,
+    metro_bg: Option<Sp>, beat_light: Option<Sp>, timing_info: Option<Sp>, pub(super) caps: Option<(Sp, Sp, Sp)>,
     /// a BPM / offset change waiting for the mouse button's release: (timing point index, beat length and offset before it)
     pending: Option<(usize, f64, f64, bool, bool)>, slider_pending: bool,
     taps: Vec<i32>, /// the Timing menu's "Metronome Clicks"

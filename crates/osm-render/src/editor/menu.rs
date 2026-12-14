@@ -4,7 +4,8 @@ use super::*;
 use crate::menubar::{Entry, Item};
 
 /// A yes / no (or OK / Cancel) question the screen asks (stable's MessageBox), answered with `Editor::answered(id)` on yes / OK.
-pub struct Ask { pub text: String, pub ok_cancel: bool, pub id: u32 }
+pub struct Ask { pub text: String, pub ok_cancel: bool, /// Yes / No / Cancel
+    pub cancel: bool, pub id: u32 }
 
 // item ids (0: none, for menus with a drop-down)
 const CLEAR: u32 = 1; const OPEN_EDIT: u32 = 2; const OPEN_REF: u32 = 3; const SAVE: u32 = 4; const SAVE_AS: u32 = 5; const REVERT: u32 = 6;
@@ -114,7 +115,7 @@ impl Editor {
         ]
     }
 
-    fn ask(&self, out: &mut Out, key: &str, ok_cancel: bool, id: u32) { out.ask = Some(Ask { text: self.l(key), ok_cancel, id }) }
+    fn ask(&self, out: &mut Out, key: &str, ok_cancel: bool, id: u32) { out.ask = Some(Ask { text: self.l(key), ok_cancel, cancel: false, id }) }
 
     /// A menu item was picked.
     pub fn menu_pick(&mut self, id: u32, out: &mut Out) {
@@ -126,7 +127,7 @@ impl Editor {
             OPEN_EDIT | OPEN_REF => out.not_ported = Some("Open Difficulty"),
             SAVE => out.save = true,
             SAVE_AS => out.not_ported = Some("Create a new Difficulty"),
-            REVERT | REVERT_FULL => out.not_ported = Some("Revert to Saved"),
+            REVERT | REVERT_FULL => self.ask_revert(id == REVERT_FULL, out),
             TEST => out.test = true,
             AIMOD => out.not_ported = Some("AiMod"),
             UPLOAD => out.not_ported = Some("Upload Beatmap"),
@@ -161,8 +162,7 @@ impl Editor {
             RESET_SEL_SAMPLES => { let s = self.selected(); self.reset_samples(&s) }
             RESET_ALL_SAMPLES => self.ask(out, "EditorControl_ResetSamplesWarning", true, RESET_ALL_SAMPLES),
             RESET_COMBO => if self.objs.iter().any(|o| o.h.combo_skip > 0) { self.checkpoint(); for o in &mut self.objs { o.h.combo_skip = 0 } self.rebuild() },
-            // (breaks aren't edited by the port: none are custom)
-            RESET_BREAKS => {}
+            RESET_BREAKS => self.reset_breaks(),
             NUDGE_BACK => self.nudge(-1),
             NUDGE_FWD => self.nudge(1),
             COMPOSE => self.change_mode(Mode::Compose, out),
@@ -214,12 +214,19 @@ impl Editor {
 
     /// Ctrl+N / Clear All Notes: asks first (OK / Cancel) when there are objects.
     pub(super) fn ask_clear(&mut self, out: &mut Out) {
-        if !self.objs.is_empty() { out.ask = Some(Ask { text: "Are you sure you want to clear all objects in the current difficulty?".into(), ok_cancel: true, id: CLEAR }) }
+        if !self.objs.is_empty() { out.ask = Some(Ask { text: "Are you sure you want to clear all objects in the current difficulty?".into(), ok_cancel: true, cancel: false, id: CLEAR }) }
+    }
+
+    /// Ctrl+L / Revert to Saved (`full`: the map's skin is loaded again too): unsaved changes ask first (Yes / No / Cancel).
+    pub(super) fn ask_revert(&mut self, full: bool, out: &mut Out) {
+        if self.dirty { out.ask = Some(Ask { text: self.l("Editor_FileOperations_RevertFileToLastSavedState"), ok_cancel: false, cancel: true, id: if full { REVERT_FULL } else { REVERT } }) }
+        else { out.revert = Some(full) }
     }
 
     /// The question `id` was answered yes / OK.
     pub fn answered(&mut self, id: u32, out: &mut Out) {
         match id {
+            REVERT | REVERT_FULL => out.revert = Some(id == REVERT_FULL),
             CLEAR => { self.checkpoint(); self.objs.clear(); self.rebuild() }
             RESET_ALL_SAMPLES => { let all: Vec<usize> = (0..self.objs.len()).collect(); self.reset_samples(&all) }
             RESET_SECTION => self.timing_reset(out),

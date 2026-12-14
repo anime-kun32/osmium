@@ -42,7 +42,8 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
     let bg = bm.event_images.iter().rev().filter(|e| !e.video).find_map(|e| osm_render::storyboard::find_ci(&folder, &e.file))
         .and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     // the hit objects in the beatmap's skin (stable's editor honours beatmap skins)
-    let sprites = { let skin_dir = ctx.skin_dir.borrow().clone(); osm_render::skinned::Sprites::load_with(&SkinLookup { beatmap_dir: Some(folder.clone()), skin_dir, builtin: ctx.builtin, hires: ctx.hires_applied.get() }, ctx.opts.borrow().cfg.bool("UseSkinCursor", false)).map(Arc::new).unwrap_or_else(|| ctx.sprites()) };
+    let load_sprites = || { let skin_dir = ctx.skin_dir.borrow().clone(); osm_render::skinned::Sprites::load_with(&SkinLookup { beatmap_dir: Some(folder.clone()), skin_dir, builtin: ctx.builtin, hires: ctx.hires_applied.get() }, ctx.opts.borrow().cfg.bool("UseSkinCursor", false)).map(Arc::new).unwrap_or_else(|| ctx.sprites()) };
+    let mut sprites = load_sprites();
     let bank = osm_audio::Bank::new(Some(&folder), ctx.skin_dir.borrow().as_deref(), ctx.builtin);
     // one of stable's 34 editor tips, in turn
     let tip = {
@@ -52,7 +53,7 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
         o.l(&format!("EditorTip_{}", n + 1)).replace("\\n", "\n")
     };
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-    let mut ed = osm_render::editor::Editor::new(map_path.to_path_buf(), src, music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg, tip, now, ctx.opts.borrow().strings().clone());
+    let mut ed = osm_render::editor::Editor::new(map_path.to_path_buf(), src, music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg.clone(), tip, now, ctx.opts.borrow().strings().clone());
     ed.set_time(at);
     // leaving for a test play (once faded out)
     let mut test: Option<i32> = None;
@@ -151,10 +152,24 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             sounded = ed.time;
         }
         if out.save { save(ctx, &mut ed, h as f32); win.set_title(&title(&ed)) }
+        // Revert to Saved: the map as its file has it, from the start, in the mode it was in (the settings kept as they are now)
+        if let Some(full) = out.revert.take() {
+            if let Ok(bytes) = std::fs::read(map_path) {
+                save_settings(ctx, &ed);
+                if full { sprites = load_sprites() }
+                let mode = ed.mode;
+                ed = osm_render::editor::Editor::new(map_path.to_path_buf(), osm_beatmap::decode(&bytes), music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg.clone(), String::new(), now, ctx.opts.borrow().strings().clone());
+                ed.enter_mode(mode);
+                if let Some(mut e) = engine.take() { e.stop() }
+                (mix, sounded) = (None, 0.0);
+                win.set_title(&title(&ed));
+            }
+        }
         if let Some(a) = out.ask.take() {
             use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
             let (yes, no) = if a.ok_cancel { ("OK", "Cancel") } else { ("Yes", "No") };
-            ctx.dialogs.borrow_mut().show(Dialog::new(a.text).overlay().opt(yes, YELLOW_GREEN, Some("edit-ask")).opt(no, GRAY, None));
+            let d = Dialog::new(a.text).overlay().opt(yes, YELLOW_GREEN, Some("edit-ask"));
+            ctx.dialogs.borrow_mut().show(if a.cancel { d.opt(no, osm_render::dialog::ORANGE_RED, None).opt("Cancel", GRAY, None) } else { d.opt(no, GRAY, None) });
             asking = Some(a.id);
         }
         // the song folder / a web page in the system's handler; the .osu / .osb in Notepad on Windows (stable's), else the system's text editor

@@ -186,7 +186,17 @@ pub fn write_osu(bm: &Beatmap, src: &str, info: &SaveInfo) -> String {
     o.push(String::new());
     o.push("[Events]".into());
     match section_lines(src, "Events") {
-        Some(ls) => o.extend(ls.into_iter().map(String::from)),
+        // (the break periods are the map's: written under their header, or at the end of a section without one)
+        Some(ls) => {
+            let is_break = |l: &str| l.split(',').next().is_some_and(|t| t == "2" || t.eq_ignore_ascii_case("Break"));
+            let breaks = bm.breaks.iter().map(|b| format!("2,{},{}", b.0, b.1));
+            let header = ls.iter().any(|l| *l == "//Break Periods");
+            for l in ls.into_iter().filter(|l| !is_break(l)) {
+                o.push(l.into());
+                if l == "//Break Periods" { o.extend(breaks.clone()) }
+            }
+            if !header { o.extend(breaks) }
+        }
         None => {
             o.push("//Background and Video events".into());
             o.push("//Break Periods".into());

@@ -5,7 +5,7 @@
 //! Player's but without its 16-unit lift (stable only lifts it outside the editor).
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{blit, blit_rot, Sp, Sprites};
-use crate::widgets::{put, Texts};
+use crate::widgets::{put, Dropdown, Texts};
 use crate::Scene;
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::{edit, slider::beat_length_at, Beatmap, HitObject, Kind, Sample};
@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod timing;
 mod menu;
+mod breaks;
 pub use menu::Ask;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -65,6 +66,8 @@ pub struct Out {
     pub ask: Option<Ask>,
     /// open a web page / folder, or (true) a text file in the text editor
     pub open: Option<(String, bool)>,
+    /// reload the map from its file (true: its skin too)
+    pub revert: Option<bool>,
     /// a big centre message and how long it stays (stable's ShowMessageMassive)
     pub big: Option<(String, f64)>,
     /// metronome ticks: (sample, volume)
@@ -82,11 +85,11 @@ struct Placing { id: u64, point: Option<(i32, i32)>, valid: bool, success: bool,
 
 /// The state an undo step brings back: objects, bookmarks, timing points, slider velocity and tick rate.
 #[derive(Clone)]
-struct Snapshot { objs: Vec<Obj>, bookmarks: Vec<i32>, tps: Vec<osm_beatmap::TimingPoint>, sm: Option<f64>, tr: Option<f64> }
+struct Snapshot { objs: Vec<Obj>, breaks: Vec<breaks::Break>, bookmarks: Vec<i32>, tps: Vec<osm_beatmap::TimingPoint>, sm: Option<f64>, tr: Option<f64> }
 
 /// A left-button drag: in the playfield or on the timeline.
 #[derive(Clone, Copy, PartialEq)]
-enum DragKind { None, Timeline, Field, Seekbar }
+enum DragKind { None, Timeline, Field, Seekbar, Divisor }
 
 /// The UI textures (built-in only, like stable's).
 struct Tex { menu_top: Option<Sp>, menu_bottom: Option<Sp>, topmenu: Option<Sp>, topmenu_sel: Option<Sp>, plus: Option<Sp>, minus: Option<Sp>,
@@ -97,6 +100,8 @@ pub struct Editor {
     pub bm: Beatmap, src: String, pub path: std::path::PathBuf,
     pub settings: edit::EditorSettings,
     objs: Vec<Obj>, next_id: u64,
+    /// the break periods (kept fitted to the objects once loaded); whether the next update moves a too-short one's end first
+    breaks: Vec<breaks::Break>, breaks_ready: bool, break_order: bool,
     scene: Scene, pub version: u64,
     undo: Vec<Snapshot>, redo: Vec<Snapshot>, pub dirty: bool,
     pub time: f64, pub playing: bool, pub rate: f64, pub audio_len: f64,
@@ -126,6 +131,8 @@ pub struct Editor {
     mode_changed: f64, tab_from: f32,
     /// the left button is held (pending timing changes wait for its release)
     mouse_held: bool,
+    /// the "Sampleset" / "Additions" drop-downs (left): what the selection has, and what new objects get
+    dd_set: Dropdown, dd_add: Dropdown,
     /// the View menu's switches the port only keeps (cfg EditorVideo, EditorDim, the sample names, EditorStacking)
     pub view: ViewOpts,
 }
@@ -174,8 +181,10 @@ impl Editor {
             tools: [b("editor-draw-select"), b("editor-draw-normal"), b("editor-draw-slider"), b("editor-draw-spinner")],
             toggles: [b("editor-draw-newcombo"), b("editor-sound-whistle"), b("editor-sound-finish"), b("editor-sound-clap"), b("editor-draw-beatsnap"), b("editor-draw-distsnap"), b("editor-draw-lock")],
             bm_left: b("editor-timeline-left"), bm_right: b("editor-timeline-right"), bm_reset: b("editor-timeline-reset") };
+        let dd = |y: f32| { let mut d = Dropdown::new((0.0, y), 52.0); d.opts = [("Auto", 0), ("Normal", 1), ("Soft", 2), ("Drum", 3)].map(|(n, v)| (n.to_string(), v)).into(); d.select(0); d };
         let mut ed = Self {
-            scene: Scene::with_inputs(&bm, 0, &[]), bm, src, path, objs, next_id, version: 0, undo: vec![], redo: vec![], dirty: false,
+            dd_set: dd(94.0), dd_add: dd(119.0),
+            scene: Scene::with_inputs(&bm, 0, &[]), bm, src, path, objs, next_id, breaks: vec![], breaks_ready: false, break_order: true, version: 0, undo: vec![], redo: vec![], dirty: false,
             time: 0.0, playing: false, rate: 100.0, audio_len,
             mode: Mode::Compose, tool: Tool::Select, toggles: [false, false, false, false, cfg.bool("EditorGrid", false), cfg.bool("DistanceSpacingEnabled", true), false],
             divisor: settings.beat_divisor.unwrap_or(cfg.num("EditorBeatDivisor", 1.0) as i32).clamp(1, 16),
@@ -198,6 +207,10 @@ impl Editor {
         ed.fade_tools(now);
         for k in 0..7 { ed.fade_toggle(k, now) }
         ed.rebuild();
+        // the file's breaks: ends that aren't where their gap puts them are custom ones; invalid ones go, long gaps get one
+        ed.breaks = ed.bm.breaks.iter().map(|&(start, end)| breaks::Break { start, end, custom_start: false, custom_end: false }).collect();
+        ed.breaks_ready = true;
+        ed.update_breaks(true, false, true);
         // an untimed map opens in the timing mode
         if ed.bm.timing_points.is_empty() { ed.mode = Mode::Timing; ed.enter_timing() }
         ed
@@ -223,13 +236,18 @@ impl Editor {
         self.scene = Scene::with_inputs(&shown, 0, &[]);
         self.scene.snaking = self.snaking;
         self.version += 1;
+        // the breaks follow (leniently while something is being dragged or placed)
+        if self.breaks_ready {
+            let busy = self.drag != DragKind::None || self.placing.is_some() || self.spinner_placing.is_some();
+            self.update_breaks(false, busy, !busy);
+        }
     }
 
     /// A string of the game's table (the key when missing).
     pub(crate) fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()).replace("\\n", "\n") }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { objs: self.objs.clone(), bookmarks: self.settings.bookmarks.clone(), tps: self.bm.timing_points.clone(),
+        Snapshot { objs: self.objs.clone(), breaks: self.breaks.clone(), bookmarks: self.settings.bookmarks.clone(), tps: self.bm.timing_points.clone(),
             sm: self.bm.difficulty.get("SliderMultiplier").copied(), tr: self.bm.difficulty.get("SliderTickRate").copied() }
     }
 
@@ -245,6 +263,7 @@ impl Editor {
 
     fn restore(&mut self, s: Snapshot) {
         self.objs = s.objs;
+        self.breaks = s.breaks;
         self.settings.bookmarks = s.bookmarks;
         self.bm.timing_points = s.tps;
         for (k, v) in [("SliderMultiplier", s.sm), ("SliderTickRate", s.tr)] { match v { Some(v) => { self.bm.difficulty.insert(k.into(), v); } None => { self.bm.difficulty.remove(k); } } }
@@ -349,7 +368,33 @@ impl Editor {
         id
     }
 
-    fn sample(&self) -> Sample { Sample::default() }
+    /// A new object's sample sets: the drop-downs'.
+    fn sample(&self) -> Sample { Sample { normal_set: self.dd_set.selected.unwrap_or(0), addition_set: self.dd_add.selected.unwrap_or(0), ..Default::default() } }
+
+    /// A sample set picked in a drop-down (or by its key): the selection takes it, sliders on every node.
+    fn set_sample_set(&mut self, v: i32, addition: bool) {
+        let sel = self.selected();
+        if sel.is_empty() { return }
+        self.checkpoint();
+        for k in sel {
+            let h = &mut self.objs[k].h;
+            if let Kind::Slider { slides, edge_hitsounds, edge_sets, .. } = &mut h.kind {
+                // a slider without per-node samples gets them first: its own on every node
+                let n = *slides as usize + 1;
+                if edge_hitsounds.is_empty() { *edge_hitsounds = vec![h.hitsound; n] }
+                if edge_sets.len() < n { edge_sets.resize(n, (h.sample.normal_set, h.sample.addition_set)) }
+                for e in edge_sets.iter_mut() { if addition { e.1 = v } else { e.0 = v } }
+            }
+            if addition { h.sample.addition_set = v } else { h.sample.normal_set = v }
+        }
+        self.rebuild();
+    }
+
+    /// A sample set key: the drop-down shows it and the selection takes it.
+    fn key_sample_set(&mut self, v: i32, addition: bool) {
+        if addition { self.dd_add.select(v) } else { self.dd_set.select(v) }
+        self.set_sample_set(v, addition);
+    }
 
     fn sound(&self) -> i32 { (self.toggles[WHISTLE] as i32) << 1 | (self.toggles[FINISH] as i32) << 2 | (self.toggles[CLAP] as i32) << 3 }
 
@@ -361,6 +406,7 @@ impl Editor {
     fn selected(&self) -> Vec<usize> { (0..self.objs.len()).filter(|&i| self.objs[i].sel).collect() }
 
     pub fn select_none(&mut self) {
+        if self.objs.iter().any(|o| o.sel) { self.dd_set.select(0); self.dd_add.select(0) }
         for o in &mut self.objs { o.sel = false }
         for t in [WHISTLE, FINISH, CLAP, NEW_COMBO] { self.toggles[t] = false }
     }
@@ -371,15 +417,16 @@ impl Editor {
         self.sync_toggles();
     }
 
-    /// The hit sound / new combo buttons show the first selected object's.
+    /// The hit sound / new combo buttons show what every selected object has; the sample set drop-downs the set they all share (else Auto).
     fn sync_toggles(&mut self) {
-        if let Some(&i) = self.selected().first() {
-            let h = &self.objs[i].h;
-            self.toggles[WHISTLE] = h.hitsound & 2 != 0;
-            self.toggles[FINISH] = h.hitsound & 4 != 0;
-            self.toggles[CLAP] = h.hitsound & 8 != 0;
-            self.toggles[NEW_COMBO] = h.new_combo;
-        }
+        let sel: Vec<&HitObject> = self.objs.iter().filter(|o| o.sel).map(|o| &o.h).collect();
+        let Some(first) = sel.first() else { return };
+        let on = [sel.iter().all(|h| h.new_combo), sel.iter().all(|h| h.hitsound & 2 != 0), sel.iter().all(|h| h.hitsound & 4 != 0), sel.iter().all(|h| h.hitsound & 8 != 0)];
+        let set = if sel.iter().all(|h| h.sample.normal_set == first.sample.normal_set) { first.sample.normal_set } else { 0 };
+        let add = if sel.iter().all(|h| h.sample.addition_set == first.sample.addition_set) { first.sample.addition_set } else { 0 };
+        for (k, v) in [NEW_COMBO, WHISTLE, FINISH, CLAP].into_iter().zip(on) { self.toggles[k] = v }
+        self.dd_set.select(set);
+        self.dd_add.select(add);
     }
 
     pub fn change_tool(&mut self, t: Tool) {
@@ -558,7 +605,8 @@ impl Editor {
                 Tool::Circle | Tool::Slider if self.placing.is_none() => self.preview = Some(snapped),
                 Tool::Slider => {
                     let mut p = self.placing.take().unwrap();
-                    if let Some(k) = self.idx(p.id) {
+                    let k = self.idx(p.id);
+                    if let Some(k) = k {
                         self.adjust_repeats_placing(k);
                         if p.allow_new {
                             let mut cp = self.control_points(k);
@@ -567,9 +615,9 @@ impl Editor {
                             self.update_slider(k, Some(&mut p));
                             if !p.valid { p.point = None }
                         }
-                        self.rebuild();
                     }
                     self.placing = Some(p);
+                    if k.is_some() { self.rebuild() }
                 }
                 Tool::Spinner => if let Some(k) = self.spinner_placing.and_then(|id| self.idx(id)) {
                     let end = self.snapped_now() + self.beat_length() as i32;
@@ -579,9 +627,20 @@ impl Editor {
                 _ => {}
             }
         }
+        // the sample set drop-downs (an open one first: its rows cover the other's header)
+        let mut dd_taken = false;
+        if self.mode == Mode::Compose {
+            for addition in if self.dd_add.is_open() { [true, false] } else { [false, true] } {
+                let (dd, other) = if addition { (&mut self.dd_add, &self.dd_set) } else { (&mut self.dd_set, &self.dd_add) };
+                let (pick, taken) = dd.update(now, if other.is_open() { (-1.0, -1.0) } else { mv }, i.left && !dd_taken, &mut out.sounds);
+                dd_taken |= taken;
+                if let Some(v) = pick { self.set_sample_set(v, addition) }
+            }
+        }
         // mouse buttons: the top tabs, the buttons, the seek bar, then the mode
         if i.left {
-            if let Some(a) = self.click_ui(mv, vw, &mut out, now, i) { let _ = a; }
+            if dd_taken { }
+            else if let Some(a) = self.click_ui(mv, vw, &mut out, now, i) { let _ = a; }
             else if mv.1 <= 16.0 && mv.0 >= 0.0 && mv.0 <= 400.0 {
                 match (mv.0 / 100.0) as i32 { 0 => self.change_mode(Mode::Compose, &mut out), 1 => out.not_ported = Some("Design"), 2 => self.change_mode(Mode::Timing, &mut out), _ => out.not_ported = Some("Song Setup") }
             } else if in_seek { out.seek = Some(((m.0 - sx) / sw) as f64 * self.audio_len); self.drag = DragKind::Seekbar }
@@ -711,6 +770,11 @@ impl Editor {
         }
         if self.mode == Mode::Timing { return self.timing_click(m, vw, i, out).then_some(()) }
         if self.mode != Mode::Compose { return None }
+        // the beat snap divisor's bar: a click sets it, a drag follows
+        // shortcut: the bar is plain quads with a guessed 10-unit-high hit box, not stable's slider bar sprites; holding Alt doesn't turn it into the distance spacing bar yet
+        if m.0 >= vw.ceil() - 190.0 && m.0 <= vw.ceil() - 50.0 && (m.1 - 30.0).abs() <= 5.0 { self.drag = DragKind::Divisor; self.divisor_from_bar(m.0, vw); return Some(()) }
+        // "Insert Break Time"
+        if m.0 >= vw.ceil() - 190.0 && m.0 <= vw.ceil() - 60.0 && m.1 >= 40.0 && m.1 <= 62.5 { self.insert_break(out); return Some(()) }
         // tools (left), toggles (right)
         if self.placing.is_none() && self.drag_point.is_none() {
             for k in 0..4 { if hit(&self.tex.tools[k], 0.0, 140.0 + 60.0 * k as f32, false) { self.change_tool([Tool::Select, Tool::Circle, Tool::Slider, Tool::Spinner][k]); return Some(()) } }
@@ -719,6 +783,11 @@ impl Editor {
             for k in 0..7 { if hit(&self.tex.toggles[k], vw - 50.0, ty[k], false) { self.toggle(k, now, i); return Some(()) } }
         }
         None
+    }
+
+    /// The divisor from a spot on its bar (1 at the left end, 16 at the right).
+    fn divisor_from_bar(&mut self, x: f32, vw: f32) {
+        self.set_divisor((1.0 + ((x - (vw.ceil() - 190.0)) / 140.0).clamp(0.0, 1.0) * 15.0).round() as i32);
     }
 
     fn set_rate(&mut self, rate: f64, now: f64) {
@@ -775,8 +844,10 @@ impl Editor {
             Tool::Slider => {
                 self.ignore_drag = true;
                 if let Some(mut p) = self.placing.take() {
-                    if let Some(k) = self.idx(p.id) { self.place_point(k, &mut p, false); self.rebuild() }
+                    let k = self.idx(p.id);
+                    if let Some(k) = k { self.place_point(k, &mut p, false) }
                     self.placing = Some(p);
+                    if k.is_some() { self.rebuild() }
                 } else if Self::in_field(field) && Self::in_field((snapped.0 as f32, snapped.1 as f32)) {
                     self.checkpoint();
                     let nc = self.toggles[NEW_COMBO] || self.last_was_spinner();
@@ -921,6 +992,7 @@ impl Editor {
 
     fn drag_update(&mut self, field: (f32, f32), snapped: (i32, i32), m: (f32, f32), i: &In, w: usize, h: usize, out: &mut Out) {
         match self.drag {
+            DragKind::Divisor => { let r = Self::ratio(h); self.divisor_from_bar(m.0 / r, w as f32 / r) }
             DragKind::Seekbar => { let (sx, _, sw, _) = Self::seekbar_rect(h, w); out.seek = Some((((m.0 - sx) / sw) as f64 * self.audio_len).clamp(0.0, self.audio_len)) }
             DragKind::Field if self.drag_select => {
                 self.drag_to = m;
@@ -1026,6 +1098,8 @@ impl Editor {
                             if let Kind::Spinner { end_time } | Kind::Hold { end_time } = &mut self.objs[k].h.kind { *end_time += change }
                         }
                         self.drag_moved = true;
+                        // (a break left too short gives way at its end when the objects moved later, else at its start)
+                        self.break_order = change > 0;
                         self.rebuild();
                     }
                 }
@@ -1039,8 +1113,10 @@ impl Editor {
         if self.drag_moved {
             if let Some(s) = snap { self.undo.push(s); self.redo.clear(); self.dirty = true }
         }
+        let moved = self.drag_moved;
         self.drag = DragKind::None;
         (self.drag_point, self.resize, self.drag_select, self.drag_moved, self.drag_offset) = (None, None, false, false, (0.0, 0.0));
+        if moved { self.update_breaks(false, false, true) }
     }
 
     fn seek_left(&mut self, rate: i32, out: &mut Out) { self.seek_by(-1, rate, out) }
@@ -1098,6 +1174,13 @@ impl Editor {
                 "B" if i.shift => self.bookmark_delete(),
                 "B" => self.bookmark_add(),
                 "S" if !i.shift => out.save = true,
+                "S" => out.not_ported = Some("Scale by"),
+                "D" if i.shift => out.not_ported = Some("Create Polygon Circles"),
+                "F" if i.shift => out.not_ported = Some("Convert slider to stream"),
+                "A" if i.shift => out.not_ported = Some("AiMod"),
+                "U" if i.shift => out.not_ported = Some("Upload Beatmap"),
+                "O" => out.not_ported = Some("Open Difficulty"),
+                "L" => self.ask_revert(i.shift, out),
                 "Z" => self.undo(),
                 "Y" => self.redo(),
                 "C" => self.copy(),
@@ -1149,10 +1232,22 @@ impl Editor {
 
     fn compose_key(&mut self, k: &'static str, first: bool, i: &In, out: &mut Out, now: f64) -> bool {
         if first {
-            if i.shift && !i.ctrl {
+            if i.shift {
                 if let Some(d) = k.strip_prefix('D').and_then(|d| d.parse::<i32>().ok()).filter(|d| (1..=9).contains(d)) { self.set_divisor(d); return true }
+                // the sample set: Q auto, W normal, E soft, R drum
+                match k {
+                    "Q" | "W" | "E" => { let v = match k { "Q" => 0, "W" => 1, _ => 2 }; if self.dd_set.selected != Some(v) { self.key_sample_set(v, false) } return true }
+                    "R" if i.ctrl => { out.not_ported = Some("Rotate by"); return true }
+                    "R" => { self.key_sample_set(3, false); return true }
+                    _ => {}
+                }
             } else if i.ctrl {
                 match k {
+                    // the addition's sample set
+                    "Q" => { self.key_sample_set(0, true); return true }
+                    "W" => { self.key_sample_set(1, true); return true }
+                    "E" => { self.key_sample_set(2, true); return true }
+                    "R" => { self.key_sample_set(3, true); return true }
                     "M" => { self.set_divisor(self.divisor * 2 % 15); return true }
                     "G" => { self.reverse_selection(); return true }
                     "H" => { self.flip(true); return true }
@@ -1451,6 +1546,7 @@ impl Editor {
             let alpha = if self.objs[k].sel { 255.0 } else if va > tw / r / 2.0 { edge(va) } else if vb < tw / r / 2.0 { edge(vb) } else { 170.0 };
             round_line(cv, (a, cy), (b, cy), rad, [c.0, c.1, c.2, alpha as u8]);
         }
+        if self.mode == Mode::Compose { self.draw_breaks(cv, w, h, false) }
         // the mode's timeline sprites (compose: the objects; timing: BPM / SV markers), under the lines
         // objects: hit circles at 0.4 scale on the timeline, faded towards its ends; ends and repeats of sliders; selection rings
         let (mut last_t, mut stack) = (-60000, 0);
@@ -1479,6 +1575,7 @@ impl Editor {
                 for rp in 1..sl.slides { let rt = s + (span * rp as f64) as i32; if rt >= left && rt <= right { draw_at(cv, rt, false, true, false) } }
             }
         }
+        if self.mode == Mode::Compose { self.draw_breaks(cv, w, h, true) }
         if self.mode == Mode::Timing { self.draw_timing_markers(cv, w, h) }
         // timing lines and the preview point (not in timing), the centre line, beat ticks, bookmarks
         let pv = self.bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
@@ -1603,8 +1700,20 @@ impl Editor {
                 Self::quad(cv, (q.0 - 3.0, q.1 - 3.0), (q.0 + 3.0, q.1 + 3.0), if red { [255, 40, 40, 255] } else if Some(j) == self.hover_point { [255, 255, 255, 255] } else { [255, 255, 255, 150] });
             }
         }
+        // "Insert Break Time"
+        if let Some(c) = &self.timing.caps { crate::dialog::draw_button_sized(cv, c, vw.ceil() - 190.0, 40.0, 130.0, 22.5, [112.0 / 255.0, 152.0 / 255.0, 252.0 / 255.0], 1.0, r) }
+        let text = self.l("EditorModeCompose_InsertBreakTime");
+        if let Some(img) = self.texts.img(&text, 12.0, 3, false, h as f32) { put(cv, &img, (vw.ceil() - 190.0 + 65.0, 40.0 + 11.25), (0.5, 0.5), [255; 3], 1.0) }
+        // the sample set drop-downs under their labels (an open one over the other)
+        for (text, y) in [("Sampleset", 84.0), ("Additions", 109.0)] { if let Some(img) = self.texts.img(text, 10.0, 0, false, h as f32) { put(cv, &img, (2.0, y), (0.0, 0.0), [255; 3], 1.0) } }
+        let (first, second) = if self.dd_set.is_open() { (&self.dd_add, &self.dd_set) } else { (&self.dd_set, &self.dd_add) };
+        first.draw(cv, now, &mut self.texts, 1.0);
+        second.draw(cv, now, &mut self.texts, 1.0);
         let _ = mouse;
     }
+
+    /// The mode a reloaded map goes back to (no tab animation).
+    pub fn enter_mode(&mut self, m: Mode) { self.change_mode(m, &mut Out::default()); self.mode_changed = f64::MIN }
 
     /// The playfield's objects as the editor shows them (stable's editor transforms: without hit animations a passed circle turns
     /// white and fades out over 800 ms; selected objects get a selection ring, a selected slider a blue body border).
@@ -1816,6 +1925,64 @@ mod tests {
         e.delete_selection();
         assert_eq!(e.bm.hit_objects.len(), 1);
         assert_eq!(e.bm.hit_objects[0].time, 1500);
+    }
+
+    #[test]
+    fn breaks_follow_the_objects() {
+        // a gap of 5 s or more gets a break: 200 ms after the object before, a preempt (1200 ms at AR 5) before the next
+        let mut e = editor(&format!("{MAP}100,100,1000,1,0\n100,100,10000,1,0\n"));
+        assert_eq!(e.bm.breaks, vec![(1200, 8800)]);
+        assert!(e.save_text().contains("//Break Periods\r\n2,1200,8800\r\n"));
+        // an object placed inside it: the break shrinks to the gap it is left in, and never covers an object
+        e.change_tool(Tool::Circle);
+        e.set_time(7000.0);
+        frame(&mut e, (256.0, 192.0), false, false);
+        frame(&mut e, (256.0, 192.0), true, false);
+        assert_eq!(e.bm.hit_objects.len(), 3);
+        assert_eq!(e.bm.breaks, vec![(1200, 5800)]);
+        e.undo();
+        assert_eq!(e.bm.breaks, vec![(1200, 8800)]);
+        // the button: no room for a second break in the same gap, and none outside the objects
+        let mut out = Out::default();
+        e.set_time(5000.0);
+        e.insert_break(&mut out);
+        assert!(out.big.is_none() && e.bm.breaks.len() == 1);
+        e.set_time(20000.0);
+        e.insert_break(&mut out);
+        assert!(out.big.is_some());
+    }
+
+    #[test]
+    fn a_files_custom_break_end_is_kept() {
+        // the break ends earlier than the gap would put it: a custom end, kept; its start is refitted
+        let e = editor(&format!("{}100,100,1000,1,0\n100,100,10000,1,0\n", MAP.replace("[TimingPoints]", "[Events]\n//Break Periods\n2,1300,7000\n\n[TimingPoints]")));
+        assert_eq!(e.bm.breaks, vec![(1300, 7000)]);
+        assert!(e.breaks[0].custom_start && e.breaks[0].custom_end);
+        assert!(e.save_text().contains("//Break Periods\r\n2,1300,7000\r\n\r\n[TimingPoints]"));
+    }
+
+    #[test]
+    fn sample_set_keys_set_the_selection() {
+        let mut e = editor(&format!("{MAP}256,192,1000,1,0\n100,100,2000,2,0,L|200:100,1,100\n"));
+        e.set_time(1000.0);
+        frame(&mut e, (256.0, 192.0), false, false);
+        frame(&mut e, (256.0, 192.0), true, false);
+        assert_eq!(e.selected(), [0]);
+        let key = |e: &mut Editor, k: &'static str, shift: bool| e.update(0.0, &In { mouse: at((0.0, 0.0)), left_up: true, shift, ctrl: !shift, keys: vec![(k, true)], ..Default::default() }, (1280, 720));
+        key(&mut e, "E", true);
+        key(&mut e, "R", false);
+        assert_eq!((e.bm.hit_objects[0].sample.normal_set, e.bm.hit_objects[0].sample.addition_set), (2, 3));
+        assert_eq!((e.dd_set.selected, e.dd_add.selected), (Some(2), Some(3)));
+        // deselecting puts the drop-downs back on Auto; a slider takes the set on every node
+        e.select_none();
+        assert_eq!(e.dd_set.selected, Some(0));
+        e.objs[1].sel = true;
+        key(&mut e, "W", true);
+        assert!(matches!(&e.bm.hit_objects[1].kind, Kind::Slider { edge_sets, .. } if edge_sets == &[(1, 0), (1, 0)]));
+        // new objects get what the drop-downs show
+        e.select_none();
+        e.key_sample_set(2, false);
+        assert_eq!(e.sample().normal_set, 2);
     }
 
     #[test]
