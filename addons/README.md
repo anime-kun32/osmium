@@ -159,8 +159,8 @@ osmium.logo.animate(function(logo)
 end)
 ```
 
-`osmium.logo.facets(options)` returns the one of osmium!'s logo: its reflection glides over the facets, pushed on by each beat, a ring of
-light spreads from the middle on each beat, and single facets glint, more of them the louder the music. Options, all optional:
+`osmium.logo.facets(options)` returns the one of osmium!'s logo: its reflection glides over the facets, pushed on by each beat,
+and single facets glint, more of them the louder the music. Options, all optional:
 `light` (the light's colour), `strength` (1), `speed` (of the reflection, 1) and `glints` (how many, 1). It only fits that logo, so
 choose by `logo.osmium`, as the built-in add-on does:
 

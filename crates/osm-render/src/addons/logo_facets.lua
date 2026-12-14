@@ -1,5 +1,5 @@
 -- The animation of osmium!'s own logo: light moving over its small metal facets. Its reflection glides across, pushed on by every
--- beat, a ring of light spreads from the middle on each beat, and single facets glint, more of them the louder the music. Part of
+-- beat, and single facets glint, more of them the louder the music. Part of
 -- every add-on's `osmium` table, used by the built-in "Logo animation" add-on.
 --
 -- osmium.logo.facets(options) returns a function for osmium.logo.animate. Options (all optional): light (the light's colour),
@@ -16,7 +16,7 @@ local TOP, BOTTOM = { 112, 129, 152 }, { 46, 60, 80 }
 local SHINE, PLACE, WIDTH = 34, -0.25, 0.22
 -- the moving reflection: how much brighter, and its way: just off the face, then in again on the other side
 local MOVING, FROM, TO = 58, -1.4, 1.4
-local RIPPLE_MS, RIPPLE_WIDTH, GLINT_MS = 900, 0.2, 500
+local GLINT_MS = 500
 -- how often it is drawn (ms) and the most light a facet gets (the logo's text is white)
 local EVERY, MOST = 16, 85
 -- facets are drawn together where they look the same: in so many steps of light, and of dark for each of so many heights
@@ -46,7 +46,7 @@ local function facets(size)
             still = SHINE * band(across - PLACE), glint = 0, height = (v + 1) / 2 * HEIGHTS // 1,
             grey = TOP[2] + (BOTTOM[2] - TOP[2]) * (v + 1) / 2,
             -- where the light meets it, each a little off as if not quite flat, so that light breaks up over the facets
-            across = across + (math.random() - 0.5) * 0.2, out = (u * u + v * v) ^ 0.5 + (math.random() - 0.5) * 0.12,
+            across = across + (math.random() - 0.5) * 0.2,
           }
         end
       end
@@ -59,7 +59,6 @@ function osmium.logo.facets(options)
   local o = options or {}
   local light, strength, speed, glints = o.light or { 214, 230, 255 }, o.strength or 1, o.speed or 1, o.glints or 1
   local list, place, push, due, since = nil, PLACE, 0, 0, EVERY
-  local ripples = {}
   -- the looks, and the facets that have each now: the lights, then the metal less its reflection
   local looks = {}
   for i = 1, LIGHTS do looks[i] = { colour = light, alpha = i / LIGHTS } end
@@ -71,11 +70,7 @@ function osmium.logo.facets(options)
 
   return function(logo)
     list = list or facets(logo.size)
-    if logo.beat then
-      local hit = math.min(1, 0.4 + logo.beat_level)
-      push = push + hit * (logo.kiai and 2 or 1)
-      table.insert(ripples, { age = 0, light = (logo.kiai and 85 or 60) * hit })
-    end
+    if logo.beat then push = push + math.min(1, 0.4 + logo.beat_level) * (logo.kiai and 2 or 1) end
     since = since + logo.dt
     if since < EVERY then return false end
     local dt = since
@@ -84,13 +79,6 @@ function osmium.logo.facets(options)
     push = push * 0.996 ^ dt
     place = place + dt / 1000 * speed * (0.2 + push)
     if place > TO or place < FROM then place = FROM + (place - FROM) % (TO - FROM) end
-    for i = #ripples, 1, -1 do
-      local r = ripples[i]
-      r.age = r.age + dt / RIPPLE_MS
-      -- fast at first, slowing down as it gets to the ring
-      r.at, r.now = 1.25 * (1 - (1 - r.age) ^ 2), r.light * (1 - r.age)
-      if r.age >= 1 then table.remove(ripples, i) end
-    end
     due = due + dt / 1000 * glints * (5 + 50 * logo.level * (logo.kiai and 1.6 or 1))
     while due >= 1 do list[math.random(#list)].glint, due = 1, due - 1 end
 
@@ -101,13 +89,6 @@ function osmium.logo.facets(options)
       local still = f.still
       local more, d = -still, f.across - place
       if d < reach and d > -reach then more = more + shine * exp(-d * d * narrow) end
-      for _, r in ipairs(ripples) do
-        local away = f.out - r.at
-        if away < RIPPLE_WIDTH and away > -RIPPLE_WIDTH then
-          local near = 1 - (away < 0 and -away or away) / RIPPLE_WIDTH
-          more = more + r.now * near * near
-        end
-      end
       if f.glint > 0 then
         more = more + 70 * math.sin(math.pi * f.glint ^ 2)
         f.glint = f.glint - dt / GLINT_MS
