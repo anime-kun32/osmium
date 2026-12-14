@@ -196,6 +196,9 @@ impl Window {
         st.step_repeat(now);
     }
 
+    /// A screen finished loading: no-op, the controllers are polled, so a tap made meanwhile was never seen.
+    pub fn drop_taps(&mut self) {}
+
     /// Drop every button / key / wheel / text event from the next `update` on (stable's input handling off); the cursor keeps moving.
     pub fn block_input(&mut self, on: bool) { self.st.blocked = on }
     /// Mouse options for the next `update`s (the console's pointer is always the game's own).

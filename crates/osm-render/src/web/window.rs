@@ -62,7 +62,10 @@ const HIDDEN: u32 = 12;
 const FULLSCREEN: u32 = 13;
 
 #[derive(Default)]
-struct State { mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
+struct State {
+    /// set by `drop_taps` until the next `update`
+    loaded: bool,
+    mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
     /// key repeats (stable's own timer, see `update`), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
     /// the repeat timer (ms), the last `update`, the window was focused then
@@ -165,6 +168,10 @@ impl Window {
             for e in ev[..n * 4].chunks_exact(4) { st.event(e[0] as u32, e[1], e[2], e[3]) }
             if n < 256 { break }
         }
+        if std::mem::take(&mut st.loaded) {
+            st.pressed.retain(|k| st.keys.contains(k));
+            st.clicked.retain(|b| st.buttons.contains(b));
+        }
         if st.blocked {
             (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.edits.clear(), st.buttons.clear(), st.keys.clear());
             st.wheel = 0.0;
@@ -181,6 +188,9 @@ impl Window {
             if a != a0 { self.apply_opacity(a) }
         }
     }
+
+    /// A screen finished loading: the next `update` leaves out keys and buttons tapped meanwhile, keeping those still held.
+    pub fn drop_taps(&mut self) { self.st.loaded = true }
 
     /// Drop every button / key / wheel / text event from the next `update` on (stable's input handling off); the cursor keeps moving.
     pub fn block_input(&mut self, on: bool) { self.st.blocked = on }
