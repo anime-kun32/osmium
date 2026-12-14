@@ -190,7 +190,7 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
 
 /// The notice for a replay with mods osmium doesn't have (`modselect::unsupported_mods`).
 pub(crate) fn unsupported_text(missing: &[String]) -> String {
-    format!("This replay uses {} osmium doesn't have: {}. It may not play back as it was recorded.", if missing.len() == 1 { "a mod" } else { "mods" }, missing.join(", "))
+    format!("This replay uses {} osmium! doesn't have: {}. It may not play back as it was recorded.", if missing.len() == 1 { "a mod" } else { "mods" }, missing.join(", "))
 }
 
 /// The ranking screen's loop for `rk` until it is left: the applause (or the animations skipped for a watched replay), the music's

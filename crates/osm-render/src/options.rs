@@ -544,9 +544,9 @@ fn addons_section(t: &mut Tree) {
     }
     let rulesets = crate::addons::rulesets();
     if !rulesets.is_empty() {
-        t.sub("Add-on rulesets", &["ruleset", "game mode"], false);
+        t.sub("Add-on game modes", &["ruleset", "game mode"], false);
         let opts = std::iter::once(("osu! (the game's own)".to_string(), String::new())).chain(rulesets.into_iter().map(|(k, n)| (n, k))).collect();
-        t.drop("Play beatmaps with", "AddonRuleset", "", opts);
+        t.drop("Play beatmaps with:", "AddonRuleset", "", opts);
     }
     for (row, name, opts) in groups {
         let s = t.push(Kind::Sub, name, vec![]);
@@ -627,9 +627,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.check("Options_ReduceDroppedFrames", "ForceFrameFlush", false);
     t.check("Options_DetectPerformanceIssues", "DetectPerformanceIssues", true);
     // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
-    if crate::extras::enabled() { t.drop("Threading mode", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]) }
+    if crate::extras::enabled() { t.drop("Threading mode:", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]) }
     // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
-    if crate::extras::enabled() { t.check_lit("HDR output", "On an HDR screen, let bright additive effects (hit lighting, flashes, glows) shine past SDR white. Restarts the game.", "HdrOutput", true) }
+    if crate::extras::enabled() { t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nThe game needs to restart in order for this change to take effect.", "HdrOutput", true) }
     adv_sub!("Options_Graphics_ScreenResolution", &[]);
     t.drop_late("Options_Graphics_SelectResolution", "", "", vec![]);
     t.check("Options_Graphics_Fullscreen", "Fullscreen", true);
@@ -647,7 +647,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("Options_Graphics_Detail", &[], false);
     t.check("Options_Graphics_Snaking", "SnakingSliders", true);
     // osmium's own: slider bodies shrink behind the ball on their last pass
-    if crate::extras::enabled() { t.check_lit("Snaking out sliders", "Slider bodies shrink behind the ball on its last pass.", "SnakingOutSliders", false) }
+    if crate::extras::enabled() { t.check_lit("Snaking out sliders", "Sliders gradually snake in behind the slider ball on its last pass.", "SnakingOutSliders", false) }
     for (l, k, d) in [("Options_Graphics_Video", "Video", true), ("Options_Graphics_Storyboards", "ShowStoryboard", true), ("Options_Graphics_Combo", "ComboBurst", false),
         ("Options_Graphics_HitLighting", "HitLighting", true), ("Options_Graphics_Shader", "Shaders", false), ("Options_Graphics_Softening", "BloomSoftening", false)] { t.check(l, k, d) }
     let o = t.opts(&[("Options_Graphics_Screenshot1", "Png"), ("Options_Graphics_Screenshot2", "Jpg")]);
@@ -655,9 +655,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("Options_Graphics_Menu", &[], false);
     for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
     // osmium's own
-    if crate::addons::supported() { t.check_lit("Animated cookie", "", "LogoAnimation", true) }
+    if crate::addons::supported() { t.check_lit("Animated cookie", "Light plays across the cookie while triangles drift around inside it.", "LogoAnimation", true) }
     // osmium's own: osu!(lazer)'s Welcome or Triangles intro (or osmium's take on the latter) instead of stable's (its files are fetched from osu-resources when chosen)
-    if crate::extras::enabled() { t.drop("Intro sequence", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]) }
+    if crate::extras::enabled() { t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]) }
     let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
     t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
     t.sub("Options_SongSelect", &[], false);
@@ -678,7 +678,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
     if crate::extras::enabled() {
         // (the tooltip: the value, then what it does)
-        t.slider("Hit object brightness", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%\nWhile playing, hit circles and the cursor look as they would at this screen brightness, everything else stays at yours (0%: off). Above your brightness the screen is turned up and the game drawn darker by as much. Needs KDE Plasma, brightnessctl or Windows.");
+        t.slider("Hit object brightness:", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%\nWhile playing, hit circles and the cursor look as they would at this screen brightness, everything else stays at yours (0%: off). Above your brightness the screen is turned up and the game drawn darker by as much. Needs KDE Plasma, brightnessctl or Windows.");
     }
     t.sub("Options_SongSelect", &["difficulty"], false);
     let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
@@ -711,10 +711,10 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true, "x");
     t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
     // osmium's own: the cursor trail can be turned off (stable always draws the skin's)
-    if crate::extras::enabled() { t.check_lit("Cursor trail", "Draw the cursor's trail.", "CursorTrail", true) }
+    if crate::extras::enabled() { t.check_lit("Cursor trail", "Shows the trail that follows the cursor.", "CursorTrail", true) }
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
     // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
-    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Place the HUD where a skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true) }
+    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Places the in-game interface where the skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true) }
 
     t.section("Options_TabInput", 0xf11b, "gamepad");
     t.sub("Options_Input_Mouse", &[], false);
@@ -759,24 +759,24 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.section("Special", 0xf005, "star");
         t.sub("Video export", &["render", "record", "replay", "video"], false);
         let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
-        t.drop("Resolution", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
-        t.slider("Frame rate", "RenderFps", 60.0, 24.0, 240.0, true, false, " fps");
-        t.slider("Motion blur", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
-        t.drop("Encoder", "RenderEncoder", "auto", vec![("Automatic".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
-        t.slider("Compress to", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB\nCompress videos that would be bigger to about this file size (0: off, best quality). Takes a second encoding pass.");
-        t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
-        t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
+        t.drop("Resolution:", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
+        t.slider("Frame rate:", "RenderFps", 60.0, 24.0, 240.0, true, false, "fps");
+        t.slider("Motion blur:", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
+        t.drop("Encoder:", "RenderEncoder", "auto", vec![("Automatic".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
+        t.slider("Compress to:", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB\nCompress videos that would be bigger to about this file size (0: off, best quality). Takes a second encoding pass.");
+        t.check_lit("Skip intro", "Skips the beatmap's intro, like the Skip button does.", "RenderSkipIntro", false);
+        t.slider("Results screen:", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
         let game = || ("Game setting".to_string(), String::new());
-        t.drop_late("Skin", "RenderSkin", "", std::iter::once(game()).chain(skins.iter().map(|s| (s.clone(), s.clone()))).collect());
-        for (l, k) in [("Lazer skin layout", "RenderLazerLayout"), ("Storyboard", "RenderStoryboard"), ("Video", "RenderVideo")] {
+        t.drop_late("Skin:", "RenderSkin", "", std::iter::once(game()).chain(skins.iter().map(|s| (s.clone(), s.clone()))).collect());
+        for (l, k) in [("Lazer skin layout:", "RenderLazerLayout"), ("Storyboards:", "RenderStoryboard"), ("Background video:", "RenderVideo")] {
             t.drop(l, k, "", vec![game(), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
         }
-        t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
+        t.check_lit("Hide in-game interface", "Leaves the score, combo, health bar and the rest of the in-game interface out of the video.", "RenderHideHud", false);
         // (all the way left, -1, the default: the game's background dim)
-        t.slider("Background dim", "RenderDim", -1.0, -1.0, 100.0, true, false, "%");
-        t.slider("Parallax sensitivity", "RenderParallaxAmount", 0.0, 0.0, 500.0, true, false, "%\nHow far the background moves against the cursor (100%: as on the title screen; 0%: off). Off when \"Compress to\" has to lower the resolution.");
+        t.slider("Background dim:", "RenderDim", -1.0, -1.0, 100.0, true, false, "%");
+        t.slider("Parallax sensitivity:", "RenderParallaxAmount", 0.0, 0.0, 500.0, true, false, "%\nHow far the background moves against the cursor (100%: as on the title screen; 0%: off). Off when \"Compress to\" has to lower the resolution.");
         t.check_lit("Smooth parallax", "The background eases after the cursor instead of following it exactly.", "RenderSmoothParallax", false);
-        t.drop("Cursor trail", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
+        t.drop("Cursor trail:", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
         t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
     }
 

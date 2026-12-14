@@ -951,7 +951,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
             if now >= at {
                 alpha_notice = None;
-                let text = "This ruleset is in alpha\nIt may not have full parity with the original game\nPlease report any issues on GitHub";
+                let text = "This game mode is in alpha!\nIt may not play exactly like the original yet.\nPlease report any issues on GitHub.";
                 ctx.notice.borrow_mut().show_kind(text, 5000.0, now, h as f32, osm_render::notice::Kind::Warning);
             }
         }

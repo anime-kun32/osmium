@@ -18,7 +18,7 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
   --skin <name>                skin folder in Skins/ (default: Options > Video export, else the game's skin)
   --hud on|off                 the HUD: score, combo, health bar, key overlay, hit error meter... (default: off with Options > Video
-                               export > Hide HUD, else as the game shows it)
+                               export > Hide in-game interface, else as the game shows it)
   --lazer-layout on|off        skins' osu!(lazer) HUD layouts (default: Options > Video export, else the game's setting)
   --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: master 100, music and effects as in the game;
                                the game's master volume is how loud it plays on your speakers, not part of the video's mix)
@@ -1376,7 +1376,7 @@ impl Ctx<'_> {
             let Ok(Some(st)) = c.try_wait() else { return true };
             let _ = std::fs::remove_file(&*tmp);
             let mut n = self.notes.borrow_mut();
-            if st.success() { n.show(&format!("Video saved to {}", out.display()), [138, 43, 226], 6000.0, Some(format!("file:{}", out.display())), now, h) }
+            if st.success() { n.show(&format!("Saved video to {}.", out.display()), [138, 43, 226], 6000.0, Some(format!("file:{}", out.display())), now, h) }
             else { n.show_default("The video export failed (see Logs/render.log).", now, h) }
             false
         });
