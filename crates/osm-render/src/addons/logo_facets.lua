@@ -18,7 +18,7 @@ local SHINE, PLACE, WIDTH = 34, -0.25, 0.22
 local MOVING, FROM, TO = 58, -1.4, 1.4
 local GLINT_MS = 500
 -- the mouse's light: how much brighter, and how far it reaches (of the logo square's size)
-local MOUSE, MOUSE_REACH = 80, 0.08
+local MOUSE, MOUSE_REACH = 80, 0.055
 -- how often it is drawn (ms) and the most light a facet gets (the logo's text is white)
 local EVERY, MOST = 16, 85
 -- facets are drawn together where they look the same: in so many steps of light, and of dark for each of so many heights
@@ -97,7 +97,7 @@ function osmium.logo.facets(options)
     if moved then still = 0 else still = still + dt end
     moved = false
     local moving, size = mx and still < 50, (logo.size * MOUSE_REACH) ^ 2
-    local warms, cools = 1 - 0.975 ^ dt, 1 - 0.9985 ^ dt
+    local warms, cools = 1 - 0.975 ^ dt, 1 - 0.9978 ^ dt
     for _, f in ipairs(list) do
       local still = f.still
       local more, d = -still, f.across - place
