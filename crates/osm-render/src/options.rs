@@ -677,8 +677,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     if crate::extras::enabled() { t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false) }
     // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
     if crate::extras::enabled() {
-        // (the tooltip: the value, then what it does)
-        t.slider("Hit object brightness:", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%\nWhile playing, hit circles and the cursor look as they would at this screen brightness, everything else stays at yours (0%: off). Above your brightness the screen is turned up and the game drawn darker by as much. Needs KDE Plasma, brightnessctl or Windows.");
+        // (greyed out where no screen brightness can be controlled)
+        t.slider("Hit object brightness:", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%");
     }
     t.sub("Options_SongSelect", &["difficulty"], false);
     let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
@@ -761,11 +761,11 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
         t.drop("Resolution:", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
         t.slider("Frame rate:", "RenderFps", 60.0, 24.0, 240.0, true, false, "fps");
-        t.slider("Motion blur:", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
+        t.slider("Motion blur:", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x");
         t.drop("Encoder:", "RenderEncoder", "auto", vec![("Automatic".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
-        t.slider("Compress to:", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB\nCompress videos that would be bigger to about this file size (0: off, best quality). Takes a second encoding pass.");
+        t.slider("Compress to:", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB");
         t.check_lit("Skip intro", "Skips the beatmap's intro, like the Skip button does.", "RenderSkipIntro", false);
-        t.slider("Results screen:", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
+        t.slider("Results screen:", "RenderResults", 5.0, 0.0, 30.0, true, false, " s");
         let game = || ("Game setting".to_string(), String::new());
         t.drop_late("Skin:", "RenderSkin", "", std::iter::once(game()).chain(skins.iter().map(|s| (s.clone(), s.clone()))).collect());
         for (l, k) in [("Lazer skin layout:", "RenderLazerLayout"), ("Storyboards:", "RenderStoryboard"), ("Background video:", "RenderVideo")] {
@@ -774,7 +774,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.check_lit("Hide in-game interface", "Leaves the score, combo, health bar and the rest of the in-game interface out of the video.", "RenderHideHud", false);
         // (all the way left, -1, the default: the game's background dim)
         t.slider("Background dim:", "RenderDim", -1.0, -1.0, 100.0, true, false, "%");
-        t.slider("Parallax sensitivity:", "RenderParallaxAmount", 0.0, 0.0, 500.0, true, false, "%\nHow far the background moves against the cursor (100%: as on the title screen; 0%: off). Off when \"Compress to\" has to lower the resolution.");
+        t.slider("Parallax sensitivity:", "RenderParallaxAmount", 0.0, 0.0, 500.0, true, false, "%");
         t.check_lit("Smooth parallax", "The background eases after the cursor instead of following it exactly.", "RenderSmoothParallax", false);
         t.drop("Cursor trail:", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
         t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);

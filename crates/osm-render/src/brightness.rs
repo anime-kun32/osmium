@@ -112,6 +112,12 @@ fn find() -> Option<(String, i32, i32)> {
         .or_else(|| brightnessctl().map(|(d, c, m)| (format!("brightnessctl:{d}"), c, m)))
 }
 
+/// Whether there is a screen whose brightness can be controlled (asked once; blocks for a few `busctl` calls the first time).
+pub fn supported() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| find().is_some())
+}
+
 /// Start: where to keep the replaced brightness (the data folder), and a brightness left raised by a killed game put back.
 pub fn init(save: PathBuf) {
     if let Some((path, v)) = std::fs::read_to_string(&save).ok().and_then(|s| { let (p, v) = s.trim().split_once(' ')?; Some((p.to_string(), v.parse().ok()?)) }) {

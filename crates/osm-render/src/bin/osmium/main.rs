@@ -320,7 +320,8 @@ fn screen_setup(cfg: &mut options::Cfg, desktop: (u32, u32), modes: &[(u32, u32)
     (Setup { display, game: (w as usize, h as usize), at, letterbox: lb }, failed)
 }
 
-/// The settings this device can't use, greyed out in the options panel: HDR output where the window can't show it, and on Android,
+/// The settings this device can't use, greyed out in the options panel: HDR output where the window can't show it, the hit object
+/// brightness without a screen brightness to control, and on Android,
 /// the browser, the Wii U and macOS what their windows, input and audio can't do (one GL kind, no raw mouse, no confining the pointer,
 /// always fullscreen, no device list).
 fn unavailable_options(win: &Window) -> Vec<&'static str> {
@@ -330,6 +331,7 @@ fn unavailable_options(win: &Window) -> Vec<&'static str> {
     let hdr = { let _ = win; false };
     let mut off = vec![];
     if !hdr { off.push("HdrOutput") }
+    if !osm_render::brightness::supported() { off.push("HitObjectLevel") }
     if cfg!(any(target_os = "android", target_os = "wasi", target_os = "cafe")) { off.extend(["CompatibilityContext", "RawInput", "AbsoluteToOsuWindow", "AudioDevice"]) }
     if cfg!(any(target_os = "android", target_os = "cafe", target_os = "macos")) { off.push("ConfineMouse") }
     if cfg!(any(target_os = "android", target_os = "cafe")) { off.extend(["Fullscreen", "MinimiseOnAltTabFullscreen", "Tablet"]) }
