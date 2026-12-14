@@ -20,8 +20,8 @@ type P = (f32, f32);
 pub struct Face {
     /// what lies on the face, and the shadow it casts there (apart: white and black in one image would mix to a grey edge when filtered)
     front: Sp, shade: Sp,
-    /// the whole logo but for its face, see-through there
-    shell: Sp,
+    /// the whole logo but for its face, see-through there, and the face alone
+    shell: Sp, plain: Sp,
     /// the face's outline (convex), in shares of the image's width from its centre, and the largest circle inside it
     hull: Vec<P>, inner: f32,
     /// the base, light and dark colours of the triangles (0..255)
@@ -94,6 +94,7 @@ impl Face {
         // (see-through pixels keep the logo's colour: the texture filter blends it into the edge)
         let (mut rgba, mut shell, mut dark) = (img.rgba.clone(), img.rgba.clone(), vec![0u8; w * h * 4]);
         for p in rgba.as_chunks_mut::<4>().0 { p[3] = 0 }
+        let mut plain = rgba.clone();
         for y in 0..h {
             // only over the face (and 2 px more): the rest of the logo is there already
             let at = (y as f32 + 0.5 - cy) / w as f32;
@@ -101,6 +102,7 @@ impl Face {
             for x in ((x0 * w as f32 + cx) as usize).saturating_sub(2)..((x1 * w as f32 + cx) as usize + 3).min(w) {
                 let i = y * w + x;
                 rgba[i * 4..][..4].copy_from_slice(&if near[i] > 1e-4 {
+                    plain[i * 4 + 3] = ((1.0 - cover[i]) * px[i][3] as f32).round() as u8;
                     dark[i * 4 + 3] = (0.266 * shade[i.saturating_sub(down * w)] * 255.0).round() as u8;
                     [255, 255, 255, (cover[i] * 255.0).round() as u8]
                 } else { px[i] });
@@ -112,7 +114,7 @@ impl Face {
         let colours = if replaced { [base, base.map(|c| (c + 22.0).min(255.0)), base.map(|c| (c - 12.0).max(0.0))] }
             else { [[233.0, 103.0, 161.0], [255.0, 125.0, 183.0], [222.0, 91.0, 149.0]] };
         let part = |rgba| Sp { img: Arc::new(Image { w: img.w, h: img.h, rgba }), scale: logo.scale };
-        Some(Face { front: part(rgba), shade: part(dark), shell: part(shell), hull, inner, colours, osmium: addons::osmium_logo() })
+        Some(Face { front: part(rgba), shade: part(dark), shell: part(shell), plain: part(plain), hull, inner, colours, osmium: addons::osmium_logo() })
     }
 
     /// What an animation drew (`SIZE` units), in shares of the image's width from its centre, its shapes cut to the face.
@@ -193,30 +195,39 @@ impl Floating {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, cv: &mut Canvas, face: &FaceCell, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32) {
         let (Some(cmds), Some(Some(face)), true) = (&self.cmds, face.get(), alpha > 0.0) else { return };
-        let k = unit * mult / face.front.scale as f32 * face.front.img.w as f32;
-        let (s, c) = ang.sin_cos();
-        let to = |(x, y): P| (cx + (x * c - y * s) * k, cy + (x * s + y * c) * k);
-        cv.cmds.extend(cmds.iter().filter_map(|cmd| Some(match cmd {
-            Cmd::Tris { pts, rgb, alpha: a, additive } => Cmd::Tris { pts: pts.iter().map(|&p| to(p)).collect(), rgb: *rgb, alpha: a * alpha, additive: *additive },
-            Cmd::Sprite { img, cx, cy, w, h, ang: turn, uv, tint, alpha: a, additive } => {
-                let (cx, cy) = to((*cx, *cy));
-                Cmd::Sprite { img: img.clone(), cx, cy, w: w * k, h: h * k, ang: turn + ang, uv: *uv, tint: *tint, alpha: a * alpha, additive: *additive }
-            }
-            _ => return None,
-        })));
+        place(cv, cmds, face, cx, cy, unit, mult, ang, alpha, false);
         for part in [&face.shade, &face.front] { sprite(cv, part, cx, cy, unit, mult, ang, (255, 255, 255), alpha, false) }
     }
 
-    /// A copy of the logo fading over it, without its face (the still one would show over the animation). False: nothing is animated,
-    /// the copy is the logo's.
+    /// A copy of the logo fading over it, with the animation in it. False: nothing is animated, the copy is the logo's.
+    /// shortcut: its layers fade one over the other, so the animation shows faintly through the copy's text (at most a quarter of it), draw the copy off screen first if that shows
     #[allow(clippy::too_many_arguments)]
     pub fn draw_copy(&self, cv: &mut Canvas, face: &FaceCell, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32, additive: bool) -> bool {
-        let (Some(_), Some(Some(face))) = (&self.cmds, face.get()) else { return false };
+        let (Some(cmds), Some(Some(face))) = (&self.cmds, face.get()) else { return false };
+        if alpha <= 0.0 { return true }
+        sprite(cv, &face.plain, cx, cy, unit, mult, ang, (255, 255, 255), alpha, additive);
+        place(cv, cmds, face, cx, cy, unit, mult, ang, alpha, additive);
         // (no shadow under an additive one)
         if !additive { sprite(cv, &face.shade, cx, cy, unit, mult, ang, (255, 255, 255), alpha, false) }
         sprite(cv, &face.shell, cx, cy, unit, mult, ang, (255, 255, 255), alpha, additive);
         true
     }
+}
+
+/// What the animation drew (`Face::cut`), where the logo is drawn with these values (`sprite`'s); `additive`: all of it as light.
+#[allow(clippy::too_many_arguments)]
+fn place(cv: &mut Canvas, cmds: &[Cmd], face: &Face, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32, additive: bool) {
+    let k = unit * mult / face.front.scale as f32 * face.front.img.w as f32;
+    let (s, c) = ang.sin_cos();
+    let to = |(x, y): P| (cx + (x * c - y * s) * k, cy + (x * s + y * c) * k);
+    cv.cmds.extend(cmds.iter().filter_map(|cmd| Some(match cmd {
+        Cmd::Tris { pts, rgb, alpha: a, additive: add } => Cmd::Tris { pts: pts.iter().map(|&p| to(p)).collect(), rgb: *rgb, alpha: a * alpha, additive: *add || additive },
+        Cmd::Sprite { img, cx, cy, w, h, ang: turn, uv, tint, alpha: a, additive: add } => {
+            let (cx, cy) = to((*cx, *cy));
+            Cmd::Sprite { img: img.clone(), cx, cy, w: w * k, h: h * k, ang: turn + ang, uv: *uv, tint: *tint, alpha: a * alpha, additive: *add || additive }
+        }
+        _ => return None,
+    })));
 }
 
 /// > 0: `p` is on the inner side of the edge a -> b of a hull that runs clockwise on screen.
@@ -361,6 +372,18 @@ mod tests {
         addons::set_logo_animation(true);
         f.update(&logo, &cell, 250.0, None, 1.0);
         assert!(f.cmds.is_some() && addons::listing().iter().all(|l| l.name != "Logo animation"));
+        // the copy that fades over the logo has the animation too, between the face and the ring
+        let mut cv = Canvas::new(64, 64, 0);
+        addons::set_logo_animation(true);
+        f.update(&logo, &cell, 300.0, None, 1.0);
+        assert!(f.draw_copy(&mut cv, &cell, 32.0, 32.0, 1.0, 0.1, 0.0, 0.5, false));
+        let kinds: String = cv.cmds.iter().map(|c| match c { Cmd::Sprite { .. } => 's', Cmd::Tris { alpha, .. } => { assert!(*alpha <= 0.5); 't' } _ => '?' }).collect();
+        assert!(kinds.starts_with("st") && kinds.ends_with("tss"), "{kinds}");
+        // drawing in the logo leaves a play ranked
+        addons::reset_altered();
+        addons::play_start(addons::PlayInfo::default(), true);
+        f.update(&logo, &cell, 400.0, None, 1.0);
+        assert!(!addons::altered());
         let plain = Sp { img: Arc::new(Image { w: 64, h: 64, rgba: [200, 40, 90, 255].repeat(64 * 64) }), scale: 1 };
         assert!(Face::of(&plain).is_none());
         std::fs::remove_dir_all(&root).unwrap();

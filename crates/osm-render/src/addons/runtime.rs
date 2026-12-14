@@ -146,7 +146,9 @@ fn text_image(s: &str, px: f32, wrap: Option<f32>) -> Option<Arc<Image>> {
 }
 
 /// An add-on drew, showed or played something: during a play that makes it unranked (it could be a hint the game doesn't give).
-fn output() { if PLAY.read().unwrap().is_some() { ALTERED.store(true, Relaxed) } }
+fn output() { if PLAY.read().unwrap().is_some() && !IN_LOGO.load(Relaxed) { ALTERED.store(true, Relaxed) } }
+/// The logo's animation is running (add-ons run one at a time): what moves in the logo is no hint for a play, drawing it leaves the play as it is.
+static IN_LOGO: AtomicBool = AtomicBool::new(false);
 
 fn push_draw(lua: &Lua, cmd: Cmd) -> mlua::Result<()> {
     match st(lua).draw.as_mut() { Some(d) => { d.push(cmd); output(); Ok(()) } None => Err(err("drawing only works inside a \"frame\" handler or a ruleset's draw")) }
@@ -932,6 +934,7 @@ pub fn logo_frame(i: &LogoFrame) -> Option<LogoDraw> {
     let mut g = HOST.lock().unwrap();
     let h = g.as_mut()?;
     let (a, f) = logo_addon(h)?;
+    IN_LOGO.store(true, Relaxed);
     let screen = {
         let mut s = h.addons[a].lua.app_data_mut::<St>()?;
         s.draw = Some(vec![]);
@@ -946,6 +949,7 @@ pub fn logo_frame(i: &LogoFrame) -> Option<LogoDraw> {
         for (k, c) in ["colour", "light", "dark"].into_iter().zip(i.colours) { t.set(k, lua.create_sequence_from(c)?)? }
         f.call::<Value>(t)
     });
+    IN_LOGO.store(false, Relaxed);
     let mut s = h.addons[a].lua.app_data_mut::<St>()?;
     s.size = screen;
     let cmds = s.draw.take()?;
