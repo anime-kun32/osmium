@@ -1184,7 +1184,8 @@ impl Menu {
             }
             (self.perm_bits, self.perm_seen) = (bits, Some(events));
         }
-        self.perm_hover = (0..2).filter(|&i| !gate && self.perm_look(i, now).0 > 0.0).find(|&i| self.perm_place(i, (w, h)).is_some_and(|((x, y), sp)| {
+        // (not under an overlay that has the mouse: its own sprites are the hovered ones)
+        self.perm_hover = (0..2).filter(|&i| !gate && !taken && self.perm_look(i, now).0 > 0.0).find(|&i| self.perm_place(i, (w, h)).is_some_and(|((x, y), sp)| {
             // (the rectangle it is drawn in, at its current scale)
             let k = 0.625 * ratio * self.perm_look(i, now).1 / sp.scale as f32 / 2.0;
             let half = (sp.img.w as f32 * k, sp.img.h as f32 * k);
