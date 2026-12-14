@@ -1021,6 +1021,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             }
             let input = osm_render::replay_overlay::In { mouse: (loaded_at.is_some() && !taken.mouse).then(|| win.get_mouse_pos()), buttons: if taken.mouse { 0 } else { win.mouse_buttons() },
                 edits: if taken.keys || loaded_at.is_none() { &[] } else { win.edits() }, song: t, paused: pause.menu(), size: (w, h), cinema };
+            replay_overlay.set_exporting(!ctx.renders.borrow().is_empty());
             let mut events = if loaded_at.is_some() { replay_overlay.update(now, &input) } else { vec![] };
             let typing = typing || replay_overlay.typing();
             if (replaying || generated) && !taken.keys && !typing && win.is_key_pressed(Key::KeyF) { events.push(Event::Clicked(Button::Speed)) }

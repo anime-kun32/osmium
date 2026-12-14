@@ -1336,9 +1336,10 @@ impl Ctx<'_> {
     /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
     /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
     /// (with the bancho server, and the player's id when the game knows it, for a lazer layout's avatar and flag; `ppy_first`: a replay
-    /// not downloaded from the server, its player looked up on osu.ppy.sh first)
+    /// not downloaded from the server, its player looked up on osu.ppy.sh first). One at a time: refused with a notification while one runs.
     pub(crate) fn start_render(&self, osr: &[u8], title: &str, player: &str, ppy_first: bool, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        if !self.renders.borrow().is_empty() { return self.notes.borrow_mut().show_default("A video export is already running.", now, h) }
         // the export reads the settings from the cfg file: options changed since the last save must be in it
         if let Err(e) = self.opts.borrow_mut().save() { eprintln!("saving the cfg: {e}") }
         let dir = self.inst.join("Videos");

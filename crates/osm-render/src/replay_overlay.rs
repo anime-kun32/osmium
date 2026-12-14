@@ -12,7 +12,7 @@
 //!   over one clicks it. Played with mods (the load completes), all move down 55 over 500 ms (quad out). Not drawn / clickable with
 //!   Cinema or after H.
 //! - osmium's own (not in stable): an Export button under End Replay (`overlay-endreplay`'s look, a video camera icon and "Export"), which
-//!   renders the watched replay to a video file.
+//!   renders the watched replay to a video file; grey and not clickable while a video export runs.
 //! - Discussion: toggles the comment box (every part fades in / out over 100 ms from where it is; the button shows
 //!   `overlay-discussion2` while it is open). Built-in `commentbox`, TopRight at 70 from the right, 24 above the button: its top 52
 //!   texture rows, one middle row stretched to the text's extra lines, then the rest. Inside: a pTextBox 12 (bold) 6 right of the box's
@@ -152,7 +152,7 @@ enum Press { Text, Check(usize), Show }
 pub struct CommentSetup { pub online: bool, pub supporter: bool, pub show: bool }
 
 pub struct ReplayOverlay { marquee: Option<Marquee>, unranked: Option<Sp>, start: f64, hidden: bool,
-    buttons: Vec<OverlayButton>, textures: std::collections::HashMap<&'static str, Sp>, speed: Speed, discussion_open: bool,
+    buttons: Vec<OverlayButton>, textures: std::collections::HashMap<&'static str, Sp>, speed: Speed, discussion_open: bool, exporting: bool,
     /// when the buttons started moving down
     pushed: Option<f64>,
     comment_box: Option<CommentBox>, shown: Vec<Shown>, prev_buttons: i32,
@@ -188,7 +188,10 @@ impl ReplayOverlay {
             for name in ["overlay-collections", "overlay-discussion", "overlay-discussion2", "overlay-1x", "overlay-2x", "overlay-half", "overlay-endreplay"] {
                 if let Some(f) = skin.find_flags(name, 1) { textures.insert(name, sp(f)); }
             }
-            if let Some(e) = textures.get("overlay-endreplay").filter(|_| export).and_then(|b| export_button(b, res)) { textures.insert("overlay-export", e); }
+            if let Some(e) = textures.get("overlay-endreplay").filter(|_| export).and_then(|b| export_button(b, res)) {
+                textures.insert("overlay-export-off", greyed(&e));
+                textures.insert("overlay-export", e);
+            }
             let kinds = [Button::Collections, Button::Discussion, Button::Speed, Button::End, Button::Export];
             buttons = kinds.into_iter().filter(|&k| (k != Button::Discussion || discussion) && (k != Button::Export || export))
                 .map(|kind| OverlayButton { kind, img: None, hovered: false, tint: (WHITE, WHITE, f64::MIN) }).collect();
@@ -202,7 +205,7 @@ impl ReplayOverlay {
                 checks: [ck("Difficulty", 250.0), ck("Song", 170.0), ck("Player", 90.0)], online: c.online, show, target: None, counts: [0; 3],
                 supporter: c.supporter, colour: None, commit_start: 0, requested: false, press: None, tip: None }
         });
-        let mut o = Self { marquee, unranked, start: now, hidden: false, buttons, textures, speed: Speed::Normal, discussion_open: false, pushed: None,
+        let mut o = Self { marquee, unranked, start: now, hidden: false, buttons, textures, speed: Speed::Normal, discussion_open: false, exporting: false, pushed: None,
             comment_box, shown: vec![], prev_buttons: 0, last_vw: 640.0 };
         o.retexture();
         o
@@ -271,7 +274,7 @@ impl ReplayOverlay {
                 Button::Discussion => if self.discussion_open { "overlay-discussion2" } else { "overlay-discussion" },
                 Button::Speed => self.speed.texture(),
                 Button::End => "overlay-endreplay",
-                Button::Export => "overlay-export",
+                Button::Export => if self.exporting { "overlay-export-off" } else { "overlay-export" },
             };
             b.img = self.textures.get(name).cloned();
         }
@@ -282,6 +285,9 @@ impl ReplayOverlay {
 
     /// The load completed on a play with mods: the buttons make room for the mod icons.
     pub fn push_down(&mut self, now: f64) { if self.pushed.is_none() { self.pushed = Some(now) } }
+
+    /// A video export is running: the Export button is grey and ignores clicks.
+    pub fn set_exporting(&mut self, on: bool) { if self.exporting != on { self.exporting = on; self.retexture() } }
 
     /// The speed button's next step (its click or F); returns the new speed.
     pub fn speed(&self) -> Speed { self.speed }
@@ -325,7 +331,7 @@ impl ReplayOverlay {
         // a press the comment box used (or that dropped its focus) still reaches the buttons, like stable's separate handlers
         let rects = self.rects((w, h), now);
         for (b, &(cx, cy, bw, bh)) in self.buttons.iter_mut().zip(&rects) {
-            let hov = b.img.is_some() && mouse.is_some_and(|(x, y)| (x - cx).abs() <= bw / 2.0 && (y - cy).abs() <= bh / 2.0);
+            let hov = b.img.is_some() && !(b.kind == Button::Export && self.exporting) && mouse.is_some_and(|(x, y)| (x - cx).abs() <= bw / 2.0 && (y - cy).abs() <= bh / 2.0);
             if hov != b.hovered {
                 b.hovered = hov;
                 b.tint = (tint_at(b.tint, now), if hov { HOVER } else { WHITE }, now);
@@ -436,6 +442,16 @@ fn export_button(base: &Sp, res: &[&Resources]) -> Option<Sp> {
     let m = icons.metrics(icon, ipx);
     stamp(&mut rgba, (w, h), &icons, &icon.to_string(), ipx, 23.0 * sx - m.width as f32 / 2.0 - m.xmin as f32, 24.5 * sy + m.height as f32 / 2.0 + m.ymin as f32);
     Some(Sp { img: Arc::new(Image { w: w as u32, h: h as u32, rgba }), scale: base.scale })
+}
+
+/// A button's disabled look: its colours as dark greys.
+fn greyed(s: &Sp) -> Sp {
+    let mut rgba = s.img.rgba.clone();
+    for p in rgba.chunks_exact_mut(4) {
+        let g = (p[..3].iter().map(|&c| c as u32).sum::<u32>() / 6) as u8;
+        p[..3].fill(g);
+    }
+    Sp { img: Arc::new(Image { w: s.img.w, h: s.img.h, rgba }), scale: s.scale }
 }
 
 /// White `text` blended into straight-alpha RGBA, from `x` on a baseline at `baseline` (px).
@@ -675,6 +691,28 @@ fn comment_box_commits_like_stable() {
     let mut out = vec![];
     b.update(0.0, None, false, false, &In { song: 6001, ..i }, (640.0, 480.0), 105.0, &mut out);
     assert!(b.enabled && b.text == PLACEHOLDER);
+}
+
+#[test]
+fn export_button_is_off_while_exporting() {
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
+    let mut o = ReplayOverlay::new(&skin, &[], Some("osu!"), "t", false, None, true, 0.0);
+    let img = Sp { img: Arc::new(Image { w: 178, h: 50, rgba: vec![255; 178 * 50 * 4] }), scale: 2 };
+    for n in ["overlay-export", "overlay-export-off"] { o.textures.insert(n, img.clone()); }
+    o.retexture();
+    // Export is the fourth button without Discussion: y 85 + 3 * 20
+    let mut click = |o: &mut ReplayOverlay| {
+        let mut i = In { mouse: Some((600.0, 145.0)), buttons: 1, edits: &[], song: 0, paused: false, size: (640, 480), cinema: false };
+        let e = o.update(0.0, &i);
+        i.buttons = 0;
+        o.update(0.0, &i);
+        e
+    };
+    assert_eq!(click(&mut o), [Event::Clicked(Button::Export)]);
+    o.set_exporting(true);
+    assert_eq!(click(&mut o), []);
+    o.set_exporting(false);
+    assert_eq!(click(&mut o), [Event::Clicked(Button::Export)]);
 }
 
 #[test]
