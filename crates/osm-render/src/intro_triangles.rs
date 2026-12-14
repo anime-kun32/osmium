@@ -3,6 +3,8 @@
 //! itself and a white flash as the menu appears. Its files are ppy's osu-resources (CC BY-NC 4.0), fetched into `Data/lazer` by the
 //! game; without them the Circles intro plays.
 //!
+//! Add-ons can replace its assets (`assets/triangles-*`, see addons/README.md) and its text (the string `Intro_Triangles`).
+//!
 //! Layout is in lazer's units: the screen scaled to fit 1024 x 768 (`min(w / 1024, h / 768)` px per unit), everything centred.
 use crate::draw::{Canvas, Cmd};
 use osm_assets::Image;
@@ -31,6 +33,10 @@ const TRIANGLE_EVERY: f64 = 22.0;
 const LOGO_START: f64 = 2080.0;
 const LOGO_SCALE_MS: f64 = 920.0;
 
+/// The text's string, for add-ons to replace: its steps apart by `|`.
+pub const TEXT_KEY: &str = "Intro_Triangles";
+pub const TEXT: &str = "wel|come| to| osu!";
+
 struct Glyph { src: [f32; 4], off: (f32, f32), adv: f32 }
 
 /// One glitching triangle: when it appeared (ms), outline only, its size (units) and place (0..1 of the box).
@@ -39,6 +45,8 @@ struct Tri { t0: f64, outline: bool, size: f32, x: f32, y: f32 }
 pub struct Triangles {
     font: Arc<Image>, glyphs: HashMap<char, Glyph>, kerning: HashMap<(char, char), f32>,
     icons: Vec<Arc<Image>>,
+    /// the text at each step (200, 400, 700 and 900 ms)
+    text: [String; 4],
     /// the logo's layers (progress in red, alpha in green), highlight then background
     logo: [Arc<Image>; 2],
     /// the glitching triangles showing, when the last one was due, and the random state
@@ -48,24 +56,29 @@ pub struct Triangles {
 }
 
 impl Triangles {
-    /// The intro from the files in `dir` (`Data/lazer`); `None` if any is missing or broken.
-    pub fn load(dir: &Path, seed: u64, voice: bool) -> Option<Self> {
+    /// The intro from the files in `dir` (`Data/lazer`); `None` if any is missing or broken. `text`: the string `TEXT_KEY`.
+    pub fn load(dir: &Path, seed: u64, voice: bool, text: &str) -> Option<Self> {
         let png = |p: &str| osm_assets::decode_png(&std::fs::read(dir.join(p)).ok()?);
-        let font = png("Fonts/Exo2.0-Light_0.png")?;
-        let (glyphs, kerning) = bmfont(&std::fs::read(dir.join("Fonts/Exo2.0-Light.bin")).ok()?)?;
+        // an add-on's replacement (one that doesn't decode leaves lazer's)
+        let replaced = |name: &str| osm_assets::decode_any(osm_assets::overridden(name)?);
+        let text = steps(text);
+        let (font, (glyphs, kerning)) = match osm_assets::overridden("triangles-font").and_then(|b| ttf_glyphs(b, &text[3])) {
+            Some(f) => f,
+            None => (png("Fonts/Exo2.0-Light_0.png")?, bmfont(&std::fs::read(dir.join("Fonts/Exo2.0-Light.bin")).ok()?)?),
+        };
         // the ruleset icons, in ruleset order (osu!, taiko, catch, mania): the icon font's glyphs, cut out of its atlas
         let (atlas, icon_glyphs) = (png("Fonts/osuFont_0.png")?, bmfont(&std::fs::read(dir.join("Fonts/osuFont.bin")).ok()?)?.0);
-        let icons = ['\u{e000}', '\u{e003}', '\u{e002}', '\u{e001}'].iter().map(|c| {
+        let icons = [('\u{e000}', "osu"), ('\u{e003}', "taiko"), ('\u{e002}', "fruits"), ('\u{e001}', "mania")].iter().map(|(c, name)| {
+            if let Some(i) = replaced(&format!("triangles-icon-{name}")) { return Some(Arc::new(i)) }
             let [x, y, w, h] = icon_glyphs.get(c)?.src.map(|v| v as usize);
             if w == 0 || h == 0 || x + w > atlas.w as usize || y + h > atlas.h as usize { return None }
             let rgba = (y..y + h).flat_map(|row| atlas.rgba[(row * atlas.w as usize + x) * 4..][..w * 4].iter().copied()).collect();
             Some(Arc::new(Image { w: w as u32, h: h as u32, rgba }))
         }).collect::<Option<Vec<_>>>()?;
         // the logo's layers: grey = when a texel appears, alpha = its alpha; kept as red / green for `Cmd::Reveal`
-        let layer = |p: &str| { let mut i = png(p)?; for t in i.rgba.chunks_exact_mut(4) { (t[1], t[3]) = (t[3], 255) } Some(i) };
-        let (hl, bg) = (layer("Textures/Intro/Triangles/logo-highlight.png")?, layer("Textures/Intro/Triangles/logo-background.png")?);
-        if (hl.w, hl.h) != (bg.w, bg.h) { return None }
-        Some(Self { font: Arc::new(font), glyphs, kerning, icons, logo: [Arc::new(hl), Arc::new(bg)], tris: vec![], last_gen: None, rng: seed, voice })
+        let layer = |name: &str| { let mut i = replaced(&format!("triangles-{name}")).or_else(|| png(&format!("Textures/Intro/Triangles/{name}.png")))?; for t in i.rgba.chunks_exact_mut(4) { (t[1], t[3]) = (t[3], 255) } Some(i) };
+        let (hl, bg) = (layer("logo-highlight")?, layer("logo-background")?);
+        Some(Self { font: Arc::new(font), glyphs, kerning, icons, text, logo: [Arc::new(hl), Arc::new(bg)], tris: vec![], last_gen: None, rng: seed, voice })
     }
 
     /// Advance to `t` ms from the sequence's start. The glitching triangles (1060 until the rulesets come in at 1450): a new one on
@@ -90,7 +103,7 @@ impl Triangles {
         self.draw_triangles(cv, t, (w as f32 / u, h as f32 / u), u, (cx, cy));
         // "welcome to osu!", typed in four steps; letter spacing 5 then widening to 50 over 5 s from 900
         if t < 1450.0 {
-            let text = match t { t if t >= 900.0 => "welcome to osu!", t if t >= 700.0 => "welcome to", t if t >= 400.0 => "welcome", t if t >= 200.0 => "wel", _ => "" };
+            let text = match t { t if t >= 900.0 => &self.text[3], t if t >= 700.0 => &self.text[2], t if t >= 400.0 => &self.text[1], t if t >= 200.0 => &self.text[0], _ => "" };
             let spacing = if t < 900.0 { 5.0 } else { 5.0 + 45.0 * ((t - 900.0) / 5000.0).min(1.0) as f32 };
             self.draw_text(cv, text, spacing, u, (cx, cy));
         }
@@ -184,8 +197,42 @@ fn splitmix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The text at each of the four steps, from a string whose `|` part them (past the third one they're dropped; with fewer, the whole
+/// text shows from its last step on).
+fn steps(s: &str) -> [String; 4] {
+    let mut parts = s.splitn(4, '|');
+    let mut all = String::new();
+    std::array::from_fn(|_| { all += &parts.next().unwrap_or("").replace('|', ""); all.clone() })
+}
+
+type Glyphs = (HashMap<char, Glyph>, HashMap<(char, char), f32>);
+
+/// A TrueType / OpenType font's glyphs for `text` in a row in an image, in the same terms as `bmfont`: 100 px to a line.
+fn ttf_glyphs(b: &[u8], text: &str) -> Option<(Image, Glyphs)> {
+    let font = fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).map_err(|e| eprintln!("Triangles intro: the add-on's font: {e}")).ok()?;
+    let line = font.horizontal_line_metrics(100.0)?;
+    let px = 100.0 * 100.0 / (line.ascent - line.descent);
+    let ascent = line.ascent * px / 100.0;
+    let mut chars: Vec<char> = text.chars().filter(|&c| font.has_glyph(c)).collect();
+    // a font for another script: lazer's rather than no text
+    if chars.iter().all(|c| c.is_whitespace()) { return None }
+    chars.sort_unstable();
+    chars.dedup();
+    let drawn: Vec<_> = chars.into_iter().map(|c| (c, font.rasterize(c, px))).collect();
+    // (a texel between glyphs, for the filtering)
+    let (w, h) = (drawn.iter().map(|g| g.1.0.width + 1).sum::<usize>().max(1), drawn.iter().map(|g| g.1.0.height).max()?.max(1));
+    let (mut rgba, mut glyphs, mut x) = ([255, 255, 255, 0].repeat(w * h), HashMap::new(), 0);
+    for (c, (m, cover)) in drawn {
+        for (i, a) in cover.into_iter().enumerate() { rgba[(i / m.width * w + x + i % m.width) * 4 + 3] = a }
+        let top = ascent - (m.ymin + m.height as i32) as f32;
+        glyphs.insert(c, Glyph { src: [x as f32, 0.0, m.width as f32, m.height as f32], off: (m.xmin as f32, top), adv: m.advance_width });
+        x += m.width + 1;
+    }
+    Some((Image { w: w as u32, h: h as u32, rgba }, (glyphs, HashMap::new())))
+}
+
 /// A binary BMFont (version 3): glyphs (atlas rect, offset, advance; font px) and kerning pairs.
-fn bmfont(b: &[u8]) -> Option<(HashMap<char, Glyph>, HashMap<(char, char), f32>)> {
+fn bmfont(b: &[u8]) -> Option<Glyphs> {
     if b.get(..4)? != b"BMF\x03" { return None }
     let (u16_, i16_, u32_) = (|d: &[u8], o: usize| u16::from_le_bytes([d[o], d[o + 1]]) as f32, |d: &[u8], o: usize| i16::from_le_bytes([d[o], d[o + 1]]) as f32,
         |d: &[u8], o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]));
@@ -229,6 +276,28 @@ mod tests {
         let w = &g[&'w'];
         assert_eq!((w.src, w.off, w.adv), ([544.0, 674.0, 54.0, 43.0], (3.0, 41.0), 59.0));
         assert_eq!(k[&('w', 'o')], -3.0);
+    }
+
+    #[test]
+    fn text_steps() {
+        assert_eq!(steps(TEXT), ["wel", "welcome", "welcome to", "welcome to osu!"]);
+        assert_eq!(steps("hi"), ["hi"; 4]);
+        assert_eq!(steps("a|b|c|d|e"), ["a", "ab", "abc", "abcde"]);
+    }
+
+    /// An add-on's font: each glyph of the text placed within the 100 px line, its ink where it says.
+    #[test]
+    fn ttf_in_bmfont_terms() {
+        let Some(ttf) = osm_assets::builtin().iter().find_map(|r| r.bytes("Aller").map(<[u8]>::to_vec)) else { return eprintln!("skip: no assets") };
+        let (img, (g, _)) = ttf_glyphs(&ttf, "to osu!").unwrap();
+        assert_eq!(g.len(), 6);
+        for (c, g) in g.iter().filter(|g| *g.0 != ' ') {
+            assert!(g.off.1 >= 0.0 && g.off.1 + g.src[3] <= 100.5 && g.adv > 0.0, "{c}");
+            let alpha = |x: f32, y: f32| img.rgba[(y as usize * img.w as usize + x as usize) * 4 + 3];
+            assert!((0..g.src[2] as usize * g.src[3] as usize).any(|i| alpha(g.src[0] + (i % g.src[2] as usize) as f32, (i / g.src[2] as usize) as f32) > 200), "{c}");
+        }
+        assert!(ttf_glyphs(b"not a font", "x").is_none());
+        assert!(ttf_glyphs(&ttf, " \u{1200}").is_none(), "none of the text's letters");
     }
 
     #[test]

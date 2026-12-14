@@ -46,7 +46,7 @@ pub(crate) fn load(ctx: &Ctx, m: &mut menu::Menu, voice: bool) -> Option<(Kind, 
     let (d, kind) = (dir(ctx.inst), wanted(ctx)?);
     if !ready(&d, kind) { return None }
     match kind {
-        Kind::Triangles => m.triangles = Some(osm_render::intro_triangles::Triangles::load(&d, rng().next_int() as u64, voice)?),
+        Kind::Triangles => m.triangles = Some(osm_render::intro_triangles::Triangles::load(&d, rng().next_int() as u64, voice, &ctx.opts.borrow().l(osm_render::intro_triangles::TEXT_KEY))?),
         Kind::Welcome => {
             let mut w = osm_render::intro_welcome::Welcome::load(&d)?;
             // the skin's own text for supporters
@@ -64,6 +64,8 @@ pub(crate) fn set_active(kind: Kind) { ACTIVE.store(kind as u8, Relaxed) }
 /// lazer's "welcome" / "seeya" voice (or Welcome's "welcome_piano"), while this run's intro is one of lazer's.
 pub(crate) fn voice(inst: &Path, name: &str) -> Option<Arc<osm_audio::Sample>> {
     let kind = Kind::from(ACTIVE.load(Relaxed))?;
+    // an add-on's (`triangles-welcome`, `triangles-seeya`)
+    if let Some(s) = osm_assets::overridden(&format!("triangles-{name}")).filter(|_| kind == Kind::Triangles).and_then(osm_audio::decode) { return Some(Arc::new(s)) }
     osm_audio::decode_compressed(&std::fs::read(dir(inst).join(kind.samples()).join(format!("{name}.mp3"))).ok()?).map(Arc::new)
 }
 

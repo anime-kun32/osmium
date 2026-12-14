@@ -13,7 +13,7 @@ const LOAD_LIMIT: Duration = Duration::from_secs(3);
 /// Errors after which an add-on is switched off for the session.
 const MAX_ERRORS: u32 = 10;
 /// The `assets/` files that may replace built-in entries.
-const ASSET_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "wav", "ogg", "mp3", "ttf", "otf", "glsl"];
+const ASSET_EXTS: [&str; 10] = ["png", "jpg", "jpeg", "wav", "ogg", "mp3", "ttf", "otf", "glsl", "osu"];
 
 pub fn supported() -> bool { crate::extras::enabled() }
 

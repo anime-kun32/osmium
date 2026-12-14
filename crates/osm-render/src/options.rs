@@ -843,7 +843,8 @@ impl Options {
         // (the overlay's group is rebuilt with the rest)
         self.close_view(self.last_t);
         let mut table = osm_assets::loc::localised(&self.english, &self.inst, lang).unwrap_or_else(|| self.english.clone());
-        // add-ons' strings over the game's (osmium's own)
+        // osmium's own strings (add-ons can replace them too), then add-ons' over the game's
+        table.push((crate::intro_triangles::TEXT_KEY.into(), crate::intro_triangles::TEXT.into()));
         crate::addons::strings(lang, &mut table);
         let l = |k: &str| table.iter().find(|e| e.0 == k).map_or_else(|| k.to_string(), |e| e.1.clone());
         self.title = [l("Options_Options"), l("Options_HeaderBlurb"), l("SongSelection_TypeToBegin")];

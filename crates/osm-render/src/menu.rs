@@ -147,10 +147,18 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
 }
 
 /// One of osu!(lazer)'s intro tracks (Triangles: the menu appears on its first beat at 3011 ms; Welcome: started as the menu
-/// appears), from its unpacked package in `dir` (osmium's "Intro sequence" option).
+/// appears), from its unpacked package in `dir` (osmium's "Intro sequence" option). Triangles' audio and .osu can be an add-on's
+/// (`triangles-track`, `triangles-map`).
 pub fn lazer_track(dir: &Path) -> Option<Track> {
-    track_from(std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, std::fs::read(e.path()).ok()?))).collect())
+    let files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, std::fs::read(e.path()).ok()?))).collect();
+    let replaced = |name: &str| osm_assets::overridden(name).filter(|_| dir.ends_with("triangles"));
+    let mut t = track_from(files)?;
+    if let Some(s) = replaced("triangles-track").and_then(osm_audio::decode) { t.music = music_of(&s) }
+    if let Some(osu) = replaced("triangles-map") { t.bm = osm_beatmap::parse(&osm_beatmap::decode(osu)) }
+    Some(t)
 }
+
+fn music_of(s: &osm_audio::Sample) -> Arc<osm_audio::Music> { Arc::new(osm_audio::Music::from_pcm(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect())) }
 
 /// A built-in intro track from its package's files (a .osu and its audio). `path` is the .osu's name, not a real file.
 fn track_from(files: Vec<(String, Vec<u8>)>) -> Option<Track> {
@@ -158,7 +166,7 @@ fn track_from(files: Vec<(String, Vec<u8>)>) -> Option<Track> {
     let (name, osu) = file(".osu")?;
     let bm = osm_beatmap::parse(&osm_beatmap::decode(osu));
     let s = osm_audio::decode_compressed(&file(bm.general.get("AudioFilename").map_or(".ogg", |f| f.as_str()))?.1)?;
-    let music = Arc::new(osm_audio::Music::from_pcm(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect()));
+    let music = music_of(&s);
     let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
     let offset = if bm.format_version < 5 { 24.0 } else { 0.0 };
     Some(Track { path: PathBuf::from(name), bm, music, preview_ms, offset })

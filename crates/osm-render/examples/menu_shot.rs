@@ -25,7 +25,9 @@ fn main() {
     m.welcome_intro = std::env::var_os("OSM_WELCOME").and_then(|d| osm_render::intro_welcome::Welcome::load(d.as_ref()));
     // OSM_INTRO=1: the startup welcome sequence from 0 ms
     // OSM_TRIANGLES=<Data/lazer dir>: with OSM_INTRO, lazer's Triangles intro
-    m.triangles = std::env::var_os("OSM_TRIANGLES").and_then(|d| osm_render::intro_triangles::Triangles::load(d.as_ref(), 1, false));
+    let mut text = [(osm_render::intro_triangles::TEXT_KEY.to_string(), osm_render::intro_triangles::TEXT.to_string())];
+    osm_render::addons::strings("en", &mut text);
+    m.triangles = std::env::var_os("OSM_TRIANGLES").and_then(|d| osm_render::intro_triangles::Triangles::load(d.as_ref(), 1, false, &text[0].1));
     if std::env::var_os("OSM_INTRO").is_some() { m.start_intro(0.0) }
     // OSM_SNOW=1: MenuSnow on
     m.snow_on = std::env::var_os("OSM_SNOW").is_some();

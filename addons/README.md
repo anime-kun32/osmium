@@ -207,7 +207,7 @@ game's settings as `Addon.<id>.<key>`.
 
 Every file in `assets/` replaces the game's default asset of the same name without its extension: `hitcircle.png`,
 `hitcircle@2x.png`, `normal-hitnormal.wav`, `menuhit.ogg`, `Aller.ttf` (the UI font), `sh_Texture_fs.glsl` (a shader). Accepted:
-`.png .jpg .jpeg .wav .ogg .mp3 .ttf .otf .glsl`. `osmium.assets.replace(name, path)` does the same from Lua. These replace the
+`.png .jpg .jpeg .wav .ogg .mp3 .ttf .otf .glsl .osu`. `osmium.assets.replace(name, path)` does the same from Lua. These replace the
 **default** assets: a user skin that has the same element still wins. Some assets (fonts in particular) are read once at start-up,
 so replacing them needs a restart.
 
@@ -218,6 +218,23 @@ tint would have had. Make both images the same size; this one is shown whole, so
 `strings/all.txt` (every language) and `strings/<language>.txt` (`en`, `de`, `pt`, ... as in Options > Language) hold
 `Key=Text` lines replacing the game's text (the keys are stable's string names, e.g. `Options_HeaderBlurb`).
 `osmium.strings.set(key, text, language)` and `osmium.strings.get(key)` do it from Lua.
+
+### The Triangles intro
+
+The "Triangles" intro sequence (Options > Graphics, "Intro sequence") takes these from `assets/`; what you leave out stays as it is.
+It plays at start-up only, so restart the game to see a change.
+
+| File | Replaces |
+| --- | --- |
+| `triangles-logo-highlight.png`, `triangles-logo-background.png` | the logo that draws itself: the leading white line and the grey line under it. Grey + alpha images, square, any size (960 units on screen): the grey is *when* a pixel appears (0 first, 254 last, 255 never), the alpha how visible it is |
+| `triangles-icon-osu.png`, `-icon-taiko`, `-icon-fruits`, `-icon-mania` | the four mode icons (shown at up to 120 units) |
+| `triangles-font.ttf` / `.otf` | the text's font |
+| `triangles-track.mp3` / `.ogg` / `.wav` | the music. The menu appears 3000 ms in |
+| `triangles-map.osu` | the music's beatmap: its timing (the menu's beat, kiai) and the title shown |
+| `triangles-welcome.*`, `triangles-seeya.*` | the voices: at the start when "osu! music theme" is off (the music has its own), and on exit |
+
+Its text is the string `Intro_Triangles`, typed out in four steps parted by `|`: `Intro_Triangles=wel|come| to| osu!`. With fewer
+parts the whole text is there earlier. Without `triangles-font`, letters lazer's font (Exo 2.0) doesn't have are left out.
 
 ## Mods (`osmium.mods`)
 
