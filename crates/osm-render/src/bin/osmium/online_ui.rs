@@ -559,8 +559,9 @@ fn ppy_profile(who: &str, mode: u8) -> Option<(i32, Option<String>, Option<osm_r
 /// (the signed-in player), else looked up by name on the bancho server's API (`bancho::parse_player_info`); the avatar from
 /// `a.<server>/<id>`, the flag from lazer's flag textures. The lookup tries bancho.py's API, the Ripple-style one (Akatsuki), then the
 /// profile page (iridium!), then osu.ppy.sh (also the only source without a bancho server, where a known id is osu.ppy.sh's).
+/// `ppy_first`: a replay that didn't come from the bancho server (an imported .osr) asks osu.ppy.sh first, the server after.
 /// Blocks on the network: run it on a thread. The avatar is cached in `<data>/Data/a/` like stable's (`cached_avatar`).
-pub(crate) fn player_images(inst: &Path, name: &str, known: Option<(i32, Option<String>)>) -> (Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>) {
+pub(crate) fn player_images(inst: &Path, name: &str, known: Option<(i32, Option<String>)>, ppy_first: bool) -> (Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>) {
     use osm_render::bancho;
     if name.trim().is_empty() { return (None, None) }
     let enc = url_name(name);
@@ -568,7 +569,8 @@ pub(crate) fn player_images(inst: &Path, name: &str, known: Option<(i32, Option<
         .find_map(|u| osu_get(u).and_then(|b| bancho::parse_player_info(&String::from_utf8_lossy(&b))))
         .or_else(|| osu_get(&format!("{}/users/@{enc}", bancho::web("osu"))).and_then(|b| bancho::parse_profile_page(&String::from_utf8_lossy(&b))));
     let ppy = || ppy_profile(&format!("@{enc}"), 0).map(|(id, c, _)| (PPY, (id, c)));
-    let found = match bancho::server() { Some(server) => known.or_else(|| on_server(server)).map(|k| (server, k)), None => known.map(|k| (PPY, k)) }.or_else(ppy);
+    let server = || match bancho::server() { Some(server) => known.clone().or_else(|| on_server(server)).map(|k| (server, k)), None => known.clone().map(|k| (PPY, k)) };
+    let found = if ppy_first { ppy().or_else(server) } else { server().or_else(ppy) };
     let Some((host, (id, country))) = found else { return (None, None) };
     let image = |url: &str| osu_get(url).and_then(|b| osm_assets::decode_any(&b)).map(Arc::new);
     let flag = |c: &str| image(&format!("https://raw.githubusercontent.com/ppy/osu-resources/master/osu.Game.Resources/Textures/Flags/{c}.png"));
@@ -586,8 +588,8 @@ pub(crate) fn team_flag(name: &str) -> Option<Arc<osm_assets::Image>> {
 
 /// A watched replay's player's avatar and statistics in `mode` for the render's intro card (osmium's own), by `id` when known, else by
 /// name: bancho.py's API, the Ripple-style one (Akatsuki), then the profile page (iridium!), then osu.ppy.sh (also the only source
-/// without a bancho server, where a known id is osu.ppy.sh's). Blocks on the network.
-pub(crate) fn player_profile(inst: &Path, name: &str, id: Option<i32>, mode: u8) -> (Option<Arc<osm_assets::Image>>, Option<osm_render::bancho::Stats>) {
+/// without a bancho server, where a known id is osu.ppy.sh's); `ppy_first` as `player_images`'. Blocks on the network.
+pub(crate) fn player_profile(inst: &Path, name: &str, id: Option<i32>, mode: u8, ppy_first: bool) -> (Option<Arc<osm_assets::Image>>, Option<osm_render::bancho::Stats>) {
     use osm_render::bancho;
     if name.trim().is_empty() { return (None, None) }
     let enc = url_name(name);
@@ -603,8 +605,10 @@ pub(crate) fn player_profile(inst: &Path, name: &str, id: Option<i32>, mode: u8)
     };
     // (an id known for the server isn't osu.ppy.sh's: that lookup goes by name)
     let ppy = |who: &str| ppy_profile(who, mode).map(|(i, _, s)| (PPY, i, s));
+    let server = |server| on_server(server).map(|(i, s)| (server, id.unwrap_or(i), s));
     let found = match bancho::server() {
-        Some(server) => on_server(server).map(|(i, s)| (server, id.unwrap_or(i), s)).or_else(|| ppy(&format!("@{enc}"))),
+        Some(s) if ppy_first => ppy(&format!("@{enc}")).or_else(|| server(s)),
+        Some(s) => server(s).or_else(|| ppy(&format!("@{enc}"))),
         None => ppy(&page),
     };
     match found { Some((host, id, stats)) => (cached_avatar(inst, host, id), stats), None => (None, None) }

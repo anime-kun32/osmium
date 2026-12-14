@@ -377,6 +377,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // lazer skin layouts: what their text items show (the star rating / max pp only when one shows them: that calculation takes a moment)
     // a watched player's avatar, country and team flags, for the render thread's scene once looked up
     let (images_tx, images_rx) = mpsc::channel::<(Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>)>();
+    // a watched replay that wasn't downloaded from the bancho server (an imported .osr, a local score): its player is looked up on
+    // osu.ppy.sh first (a re-watch of this session's own play has no watched player: that's yours, from the server)
+    let ppy_first = replay.is_some() && ctx.watch_player.borrow().is_some() && !ctx.watch_online.get().1;
     if let Some(l) = ctx.sprites().layout.as_ref() {
         // (the player as the replay overlay names them below: a watched score's player, Auto's "osu!", else the cfg name)
         let player = ctx.watch_player.borrow().clone().filter(|_| replay.is_some())
@@ -387,7 +390,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // looked up on the bancho server, then osu.ppy.sh, off this thread and handed to the render thread when they arrive (Auto's "osu!" gets none)
         // (stable only uses user ids it already has: the sign-in, bancho's users, leaderboard rows; the server is asked by name only when
         // none of them knows the player)
-        let known = (mods & osm_render::modselect::AUTO == 0).then(|| ctx.known_player(&player)).flatten();
+        // (what the game knows is the server's, so a ppy.sh-first lookup leaves it for the fallback)
+        let known = (mods & osm_render::modselect::AUTO == 0 && !ppy_first).then(|| ctx.known_player(&player)).flatten();
         let (id, (avatar, flag)) = known.map_or((None, (None, None)), |(id, images)| (Some(id), images));
         let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
         let want_images = (avatar.is_none() || flag.is_none()) && (shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag));
@@ -395,7 +399,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         if (replay.is_some() || id.is_some()) && mods & osm_render::modselect::AUTO == 0 && (want_images || want_team) {
             let (tx, name, inst, (a0, f0)) = (images_tx.clone(), player.clone(), ctx.inst.to_path_buf(), (avatar.clone(), flag.clone()));
             std::thread::spawn(move || {
-                let (a, f) = if want_images { player_images(&inst, &name, id) } else { (None, None) };
+                let (a, f) = if want_images { player_images(&inst, &name, id, ppy_first) } else { (None, None) };
                 let _ = tx.send((a0.or(a), f0.or(f), want_team.then(|| team_flag(&name)).flatten()));
             });
         }
@@ -1053,7 +1057,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                     Event::Clicked(Button::Export) => if let Some(osr) = &export_osr.clone().or_else(|| auto_render.then(|| auto_osr(map_path, mode_n, mods))) {
                         let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
                         let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
-                        ctx.start_render(osr, &title, &replay_player, h as f32);
+                        ctx.start_render(osr, &title, &replay_player, ppy_first, h as f32);
                     },
                     Event::Clicked(Button::Speed) if loaded_at.is_some() => {
                         retempo = Some(started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor))));
@@ -1392,7 +1396,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
                 let play = local_play(&s, &md5, &j, true, &rec, skip_boundary);
                 if save { ctx.export_replay(&play, &title, h as f32) }
-                if render { ctx.start_render(&play.osr(), &title, &play.player, h as f32) }
+                if render { ctx.start_render(&play.osr(), &title, &play.player, false, h as f32) }
             }
             track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: buttons | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
         }

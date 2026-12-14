@@ -86,7 +86,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     rk.shared_dark = true;
     let export = |h: f32| match &play { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
     // (osmium's F3: the play rendered to a video, Auto's too; a watched replay has its overlay's Export button instead)
-    let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, h) } else if let Some(b) = auto_osr { ctx.start_render(b, &s_title, "osu!", h) };
+    let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, false, h) } else if let Some(b) = auto_osr { ctx.start_render(b, &s_title, "osu!", false, h) };
     let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, &render, false, None, net);
     // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
     // online favourite is added when ticked, and the score kept under the name in its box, exported too when "Save replay" is ticked
@@ -154,8 +154,8 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     rk.shared_dark = true;
     rk.online_replay = online.is_some();
     let export = |h: f32| ctx.export_saved(&rp, sc, &title, h);
-    // (an online score's replay isn't kept locally)
-    let render = |h: f32| if let (None, Ok(b)) = (online, std::fs::read(&rp)) { ctx.start_render(&b, &title, &sc.player, h) };
+    // (an online score's replay isn't kept locally; a saved one's player is looked up on osu.ppy.sh first)
+    let render = |h: f32| if let (None, Ok(b)) = (online, std::fs::read(&rp)) { ctx.start_render(&b, &title, &sc.player, true, h) };
     let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, &render, true, online.map(|o| (o.0, sc.mode)), None);
     ctx.forget_boards(&sc.beatmap_md5);
     // an online score's replay: the downloaded frames with the score (stable's online scores carry the game's version)

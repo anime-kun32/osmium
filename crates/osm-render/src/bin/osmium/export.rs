@@ -34,6 +34,7 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --player-id <id> --player-country <XX>   the player's user id and country on the bancho server (on osu.ppy.sh without one; for
                                a lazer layout's avatar and flag; default: looked up by the replay's player name on the bancho
                                server, then osu.ppy.sh)
+  --ppy-first                  look the player up on osu.ppy.sh before the bancho server (a replay that didn't come from it)
   --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
   --compress <MB>              compress the video to about this file size when it would be bigger (1 MB = 1,000,000 bytes; a second encode;
@@ -232,6 +233,8 @@ pub fn run(a: &[String], inst: &Path) {
     let mut rate = None::<f64>;
     // the player's user id and country code on the bancho server, when the caller knows them (else looked up by name)
     let (mut player_id, mut player_country) = (None::<i32>, None::<String>);
+    // the player is looked up on osu.ppy.sh before the bancho server (a replay that didn't come from it)
+    let mut ppy_first = false;
     // draw on the CPU even with a GPU
     let mut cpu = false;
     let mut i = 2;
@@ -243,6 +246,7 @@ pub fn run(a: &[String], inst: &Path) {
         match flag {
             "--skip" => { skip_intro = true; i += 1; continue }
             "--cpu" => { cpu = true; i += 1; continue }
+            "--ppy-first" => { ppy_first = true; i += 1; continue }
             "--map" => map = Some(PathBuf::from(val())),
             "--size" => size = Some(parse_size(val()).unwrap_or_else(|| arg_err("--size: <w>x<h>, both even"))),
             "--fps" => fps = num(1.0, 1000.0) as u32,
@@ -428,7 +432,7 @@ pub fn run(a: &[String], inst: &Path) {
         // the player's avatar and flag, when the layout shows them (from the bancho server, else osu.ppy.sh)
         let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
         let (avatar, flag) = if shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag) {
-            player_images(inst, &player, player_id.map(|id| (id, player_country.clone())))
+            player_images(inst, &player, player_id.map(|id| (id, player_country.clone())), ppy_first)
         } else { (None, None) };
         scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), avatar.clone(), flag.clone());
         if shows(osm_render::hud_layout::Kind::TeamFlag) { scene.set_hud_images(avatar, flag, team_flag(&player)) }
@@ -499,7 +503,7 @@ pub fn run(a: &[String], inst: &Path) {
         // (the card fades out from 500 ms before the skip point: that far in, in real ms)
         let fade_by = (at as f64 - 500.0 - start_at) / (tempo * freq);
         // the player's card (avatar and stats from the bancho server, else osu.ppy.sh)
-        let (avatar, stats) = player_profile(inst, &player, player_id, mode.clamp(0, 3) as u8);
+        let (avatar, stats) = player_profile(inst, &player, player_id, mode.clamp(0, 3) as u8, ppy_first);
         let card_player = osm_render::intro_card::Player { name: player.clone(), avatar, stats };
         Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, Some(card_player), fade_by, h, 0.0)?))
     });
@@ -1331,8 +1335,9 @@ impl Ctx<'_> {
 
     /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
     /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
-    /// (with the bancho server, and the player's id when the game knows it, for a lazer layout's avatar and flag)
-    pub(crate) fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
+    /// (with the bancho server, and the player's id when the game knows it, for a lazer layout's avatar and flag; `ppy_first`: a replay
+    /// not downloaded from the server, its player looked up on osu.ppy.sh first)
+    pub(crate) fn start_render(&self, osr: &[u8], title: &str, player: &str, ppy_first: bool, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // the export reads the settings from the cfg file: options changed since the last save must be in it
         if let Err(e) = self.opts.borrow_mut().save() { eprintln!("saving the cfg: {e}") }
@@ -1342,7 +1347,7 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(self.known_player(player).map(|k| k.0))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(if ppy_first { None } else { self.known_player(player).map(|k| k.0) }, ppy_first)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
         match child {
             Ok(mut c) => {
@@ -1409,10 +1414,11 @@ impl Ctx<'_> {
 }
 
 /// `start_render`'s extra arguments: the bancho server (the export looks the player up there) and the player's id and country when the
-/// game knows them (`Ctx::known_player`).
-fn render_args(known: Option<(i32, Option<String>)>) -> Vec<String> {
+/// game knows them (`Ctx::known_player`), `--ppy-first` for a replay that didn't come from the server.
+fn render_args(known: Option<(i32, Option<String>)>, ppy_first: bool) -> Vec<String> {
     let mut a = vec![];
     if let Some(s) = osm_render::bancho::server() { a.extend(["--devserver".to_string(), s.to_string()]) }
+    if ppy_first { a.push("--ppy-first".to_string()) }
     if let Some((id, country)) = known {
         a.extend(["--player-id".to_string(), id.to_string()]);
         if let Some(c) = country { a.extend(["--player-country".to_string(), c]) }
