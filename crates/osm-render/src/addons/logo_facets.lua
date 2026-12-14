@@ -30,6 +30,13 @@ local function band(d)
   return d * d < 6 and math.exp(-d * d) or 0
 end
 
+-- whether a place in the logo square is on the face
+local function on_face(x, y, size)
+  local k = 0.942 * IMAGE / size / RADIUS
+  local u, v = math.abs((x - size / 2) * k - (CX - IMAGE / 2) / RADIUS), math.abs((y - size / 2) * k - (CY - IMAGE / 2) / RADIUS)
+  return u * 3 ^ 0.5 / 2 + v / 2 < 0.87 and v < 0.87
+end
+
 local function facets(size)
   -- the image's pixels in the logo square's units (its disc is 0.942 of the image)
   local k = size / (0.942 * IMAGE)
@@ -93,12 +100,16 @@ function osmium.logo.facets(options)
     for _, look in ipairs(looks) do look.n = 0 end
     -- (hundreds of facets: no more calls per facet than needed)
     local shine, reach, narrow, exp = MOVING * (logo.kiai and 1.4 or 1), WIDTH * 2.45, 1 / WIDTH ^ 2, math.exp
-    -- it is on the mouse while that moves; once it stops (or leaves), the light fades where it is
+    -- it is on the mouse while that moves; once it stops or leaves the face, the light fades where it is (not under the ring, unseen)
     -- (the cursor on screen: the logo pulses under a stopped one)
-    if moved and logo.mouse_x then still, mx, my = 0, logo.mouse_x, logo.mouse_y else still = still + dt end
+    if moved and logo.mouse_x and on_face(logo.mouse_x, logo.mouse_y, logo.size) then
+      still, mx, my = 0, logo.mouse_x, logo.mouse_y
+    else
+      still = still + dt
+    end
     moved = false
     local lit = still < 100
-    glow = glow + ((lit and 1 or 0) - glow) * (1 - (lit and 0.975 or 0.985) ^ dt)
+    glow = glow + ((lit and 1 or 0) - glow) * (1 - (lit and 0.975 or 0.994) ^ dt)
     local size = (logo.size * MOUSE_REACH) ^ 2
     for _, f in ipairs(list) do
       local still = f.still

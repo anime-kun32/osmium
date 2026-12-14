@@ -325,7 +325,11 @@ mod tests {
             // no trail: the mouse moves on, its light goes with it at once
             run(&mut f, true);
             t += 16.0; f.hover(&logo, Some((mouse.0, -mouse.1)), 2.0, 0.0, (0.0, 600.0)); f.update(&logo, &cell, t, None, 1.0);
-            around > 20 && lit > stopped + 5.0 && lit > light(&f) + 5.0
+            let moved_on = light(&f);
+            // off over the ring and away: it fades on the face, not at once
+            run(&mut f, true);
+            for d in [Some((0.0, -0.46 * 540.0 * 2.0)), None] { t += 16.0; f.hover(&logo, d, 2.0, 0.0, (0.0, t as f32)); f.update(&logo, &cell, t, None, 1.0) }
+            around > 20 && lit > stopped + 5.0 && lit > moved_on + 5.0 && light(&f) > stopped + 5.0
         });
         assert!(shown, "lit around the moving mouse, faded once it stopped");
 
