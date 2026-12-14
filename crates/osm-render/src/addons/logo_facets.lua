@@ -18,7 +18,7 @@ local SHINE, PLACE, WIDTH = 34, -0.25, 0.22
 local MOVING, FROM, TO = 58, -1.4, 1.4
 local GLINT_MS = 500
 -- the mouse's light: how much brighter, and how far it reaches (of the logo square's size)
-local MOUSE, MOUSE_REACH = 150, 0.055
+local MOUSE, MOUSE_REACH = 150, 0.062
 -- how often it is drawn (ms) and the most light a facet gets, but for the mouse's (the logo's text is white)
 local EVERY, MOST = 16, 85
 -- facets are drawn together where they look the same: in so many steps of light, and of dark for each of so many heights
