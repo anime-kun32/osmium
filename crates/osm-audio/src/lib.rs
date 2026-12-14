@@ -184,7 +184,8 @@ impl<'a> Bank<'a> {
     }
     fn load_named(skin_dir: &HashMap<String, PathBuf>, builtin: &[&Resources], name: &str) -> Option<Arc<Sample>> {
         name.split('|').find_map(|n| Self::skin_file(skin_dir, n))
-            .or_else(|| name.split('|').find_map(|n| builtin.iter().find_map(|r| r.bytes(n))).and_then(decode).map(Arc::new))
+            // (a name can also be an image's, e.g. `menu-osu`: only an entry that decodes counts)
+            .or_else(|| name.split('|').find_map(|n| builtin.iter().find_map(|r| r.bytes(n).and_then(decode))).map(Arc::new))
     }
     /// Decode `names` in parallel into the `named` cache: a first-use decode runs on the caller's thread.
     pub fn preload(&self, names: &[&str]) {
