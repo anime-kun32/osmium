@@ -279,6 +279,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if m.exit_progress(now).is_some() { ctx.mark_exit() }
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
+        if let Some(k) = m.perm_tooltip() { let text = ctx.opts.borrow().l(k); ctx.tip.borrow_mut().set(Some(&text), cnow) }
         let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
         // random track: not the playing song's title, with its audio file (up to 100 re-rolls)
         let cur_title = track.as_ref().map(|t| { let m = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default();
@@ -509,6 +510,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if p >= 1.0 { return None }
         }
         { let (b, bg) = (ctx.builtin, ctx.menu_bg.get()); if let Some(Some(sp)) = ctx.reskin_bg(move |s| menu::MenuSprites::load(s, b, bg)) { m.reskin(sp); menu_skin = skin_now() } }
+        // (lazer's Welcome sequence: the interface over it fades in, the connection status box with it)
+        super::lazer_intro::set_ui_fading(!m.handles_input(now) && m.intro_appear(now) > 0.0);
         if let Some(t) = m.flash_ms(now) { super::lazer_intro::set_flash(ctx.t0.elapsed().as_secs_f64() * 1000.0 - t) }
         let mut cv = m.draw(now, (w, h), &ctx.sprites());
         // the Jump To window draws the music controls again over itself

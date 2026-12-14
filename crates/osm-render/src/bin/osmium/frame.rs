@@ -524,7 +524,7 @@ impl Ctx<'_> {
             fps.draw(&mut cv, now);
         }
         // its layer fades in only while input is handled and no play runs (the intro and the exit fade it out)
-        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() || exiting);
+        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() && !super::lazer_intro::ui_fading() || exiting);
         // the Triangles intro's flash: over all of the above, under the cursor
         let flash = super::lazer_intro::flash(now);
         if flash > 0.0 {

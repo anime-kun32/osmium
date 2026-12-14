@@ -9,11 +9,11 @@ fn main() {
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: h >= 800 };
     let sprites = Sprites::load(&skin).unwrap();
     let ms: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1000.0);
-    // OSM_ME=name,pp,acc,rank,total score: a signed-in user for the panel
+    // OSM_ME=name,pp,acc,rank,total score: a signed-in user for the panel (OSM_PRIVILEGES=<bits>: 2 the bat, 4 the supporter heart)
     if let Ok(v) = std::env::var("OSM_ME") {
         let f: Vec<&str> = v.split(',').collect();
         let stats = osm_render::bancho::Stats { pp: f[1].parse().unwrap(), accuracy: f[2].parse().unwrap(), rank: f[3].parse().unwrap(), total_score: f[4].parse().unwrap(), ranked_score: 1, ..Default::default() };
-        osm_render::bancho::update_me(|m| *m = Some(osm_render::bancho::Me { name: f[0].into(), stats: Some(stats), ..Default::default() }));
+        osm_render::bancho::update_me(|m| *m = Some(osm_render::bancho::Me { name: f[0].into(), stats: Some(stats), privileges: std::env::var("OSM_PRIVILEGES").ok().and_then(|p| p.parse().ok()).unwrap_or(0), ..Default::default() }));
     }
     let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
     // OSM_WELCOME=<Data/lazer dir>: with OSM_INTRO, lazer's Welcome intro

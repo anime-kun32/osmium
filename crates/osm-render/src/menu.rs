@@ -180,6 +180,8 @@ pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp
     /// osmium's own: an add-on's `menu-copyright-hover` (stable has none). With it, nothing is tinted on hover: `menu-copyright` fades
     /// into it instead, as the tint would have (`credit_blend`)
     copyright_hover: Option<Sp>,
+    /// the permission icons, bottom right: `menu-bat` and the supporter heart `menu-subscriber` (built-in only)
+    perm_icons: [Option<Sp>; 2],
     /// the blends between `copyright` and `copyright_hover` made so far, by step (`CREDIT_STEPS`)
     credit_blends: std::sync::Mutex<Vec<Option<Arc<Image>>>> }
 
@@ -252,7 +254,7 @@ impl MenuSprites {
         Some(Self {
             // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
             // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu), else built-in
-            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), credit_blends: Default::default(), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
+            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), perm_icons: [builtin("menu-bat"), builtin("menu-subscriber")], copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), credit_blends: Default::default(), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
                 // offline: no multiplayer; solo and back close up around the same centre
@@ -505,6 +507,9 @@ pub struct Menu {
     ui_a: f32,
     /// osu!direct tab: fade-in start (the menu's start, or the intro cover lifting) and the `-over` sprite's hover (on, since, alpha then)
     direct_at: f64, direct_hov: (bool, f64, f32),
+    /// the permission icons (bat, heart): the permission bits they were last set for (2, 4), and each one's (shown, since, alpha
+    /// then); the one under the mouse
+    perm_bits: i32, perms: [(bool, f64, f32); 2], perm_hover: Option<usize>,
     /// osu!direct offered last frame; while not: when it stopped and the tab's alphas then (FadeOut(100) on both)
     direct_on: bool, direct_off: Option<(f64, f32, f32)>,
     /// background darkness (of the background manager), kept across `reenter` like stable's global background
@@ -717,7 +722,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -728,6 +733,31 @@ impl Menu {
 
     /// When the intro's cover lifts (ms from its start): 120 ms before stable's intro length, or as lazer's Triangles logo goes.
     pub fn lift_ms(&self) -> f64 { self.lazer_lift().unwrap_or(COVER_OFF) }
+    /// When the menu's interface (bars, tip, osu!direct tab, permission icons) comes in, ms from the intro's start: as the cover lifts;
+    /// with lazer's Welcome intro at once, fading in over its sequence (`intro_appear`).
+    fn ui_ms(&self) -> f64 { if self.welcome_intro.is_some() { 0.0 } else { self.lift_ms() } }
+    /// The alpha of what the menu draws over the intro's cover: 1, but during a lazer sequence 0 (Triangles) or rising to 1 over the
+    /// Welcome sequence's 1800 ms.
+    pub fn intro_appear(&self, now: f64) -> f32 {
+        match (self.lazer_lift(), self.intro_t(now)) {
+            (Some(l), Some(t)) if t < l => if self.welcome_intro.is_some() && !self.intro_held { (t / 1800.0).clamp(0.0, 1.0) as f32 } else { 0.0 },
+            _ => 1.0,
+        }
+    }
+    /// A permission icon's (alpha, scale): shown, Fade 0 -> 1 over 200 ms and Scale 0.25 -> 1 over 1200 ms (OutElastic) from its
+    /// start; hidden, a 100 ms fade-out.
+    fn perm_look(&self, i: usize, now: f64) -> (f32, f32) {
+        let (on, t0, a0) = self.perms[i];
+        if !on { return (a0 * (1.0 - ((now - t0) / 100.0).clamp(0.0, 1.0)) as f32, 1.0) }
+        (((now - t0) / 200.0).clamp(0.0, 1.0) as f32, 0.25 + 0.75 * crate::back::out_elastic(((now - t0) / 1200.0) as f32))
+    }
+    /// The string key of the hovered permission icon's tooltip.
+    pub fn perm_tooltip(&self) -> Option<&'static str> { self.perm_hover.map(|i| ["Menu_BAT", "Menu_Supporter"][i]) }
+    /// A permission icon's centre (window px) and its sprite: 20 (heart) / 50 (bat) units from the right edge, 30 from the bottom.
+    fn perm_place(&self, i: usize, (w, h): (usize, usize)) -> Option<((f32, f32), &Sp)> {
+        let ratio = h as f32 / 480.0;
+        Some(((w as f32 - [50.0, 20.0][i] * ratio, h as f32 - 30.0 * ratio), self.sp.perm_icons[i].as_ref()?))
+    }
     /// One of lazer's intros plays: when its sequence ends.
     fn lazer_lift(&self) -> Option<f64> { if self.triangles.is_some() { Some(crate::intro_triangles::LIFT_MS) } else { self.welcome_intro.as_ref().map(|_| crate::intro_welcome::LIFT_MS) } }
     fn intro_ms(&self) -> f64 { self.lift_ms() + 120.0 }
@@ -738,7 +768,7 @@ impl Menu {
     pub fn start_intro(&mut self, now: f64) {
         self.intro_held = false;
         (self.intro_lead, self.lift) = (self.frame_ms.floor(), None);
-        self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + self.lift_ms(); self.direct_at = now + self.lift_ms();
+        self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + self.lift_ms(); self.direct_at = now + self.ui_ms();
         // the background is hidden under the cover and fades in over 100 ms as it lifts
         (self.bg_in, self.bg_fade) = (now + self.lift_ms(), self.lift_fade());
         self.login_due = Some(now + self.lift_ms() + 800.0);
@@ -891,6 +921,8 @@ impl Menu {
         self.bg_dark = crate::bg_darkness();
         self.info_vis = (false, now, 0.0);
         (self.direct_at, self.direct_hov) = (now, (false, f64::MIN, 0.01));
+        // (a new menu in stable: the permission icons come in again)
+        (self.perm_bits, self.perms) = (0, [(false, f64::MIN, 0.0); 2]);
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
         self.hover.fill(Hover::default());
         // stable builds a new menu: the cookie's beat/level state starts over too
@@ -1136,6 +1168,23 @@ impl Menu {
             if let Some(p) = self.ppy_press.take() { if (mouse.0 - p.0).hypot(mouse.1 - p.1) / ratio < 10.0 { action = Action::Copyright } }
         }
         self.update_banners(now, hm, mouse, pressed, raw, gate, (w, h), &mut action);
+        // the permission icons, once the interface is in and whenever the signed-in user's permissions change: the bat (2) from 250 ms
+        // on, the heart (4) 400 ms after it when both show; a lost one fades out
+        let ui_in = !self.intro_held && self.intro.is_none_or(|i| now >= i + self.ui_ms());
+        let bits = crate::bancho::ME.read().ok().and_then(|m| m.as_ref().map(|m| m.privileges & 6)).unwrap_or(0);
+        if ui_in && bits != self.perm_bits {
+            let mut at = now + 250.0;
+            for (i, bit) in [2, 4].into_iter().enumerate() {
+                let (was, on) = (self.perm_bits & bit != 0, bits & bit != 0);
+                if on && !was { self.perms[i] = (true, at, 0.0) } else if was && !on { self.perms[i] = (false, now, self.perm_look(i, now).0) }
+                if on { at += 400.0 }
+            }
+            self.perm_bits = bits;
+        }
+        self.perm_hover = (0..2).filter(|&i| !gate && self.perm_look(i, now).0 > 0.0).find(|&i| self.perm_place(i, (w, h)).is_some_and(|((x, y), sp)| {
+            let half = (sp.img.w as f32 / sp.scale as f32 * 0.625 * ratio / 2.0, sp.img.h as f32 / sp.scale as f32 * 0.625 * ratio / 2.0);
+            (mouse.0 - x).abs() <= half.0 && (mouse.1 - y).abs() <= half.1
+        }));
         // osu!direct tab (window px: right edge, vertically centred); a press opens osu!direct ("menu-direct-click", else "menuhit")
         // offered or not (stable re-checks on every permission change); the tab is hoverable only while drawn
         let offered = crate::direct::shown();
@@ -1394,15 +1443,12 @@ impl Menu {
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         // a lazer intro: the alpha of everything drawn over the cover during its sequence
-        let mut appear = 1.0f32;
+        let appear = self.intro_appear(now);
         // one of lazer's intros, while its sequence runs
         let triangles = self.lazer_lift().zip(it).filter(|&(l, t)| t < l).map(|x| x.1);
         if let Some(t) = triangles {
             // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, below)
             cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false);
-            // what the menu draws over the cover (ppy logo, online banner, tip, osu!direct tab, music controls, user panel): hidden
-            // during Triangles; fading in with the Welcome sequence itself (0 -> 1 over its 1800 ms)
-            appear = if self.welcome_intro.is_some() && !self.intro_held { (t / 1800.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
             if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
             if let (Some(wl), false) = (&self.welcome_intro, self.intro_held) { wl.draw(&mut cv, t, (w, h)) }
         } else if let Some(t) = it.filter(|_| self.welcome_intro.is_some()) {
@@ -1432,7 +1478,8 @@ impl Menu {
         let over_cover = cv.cmds.len();
         let exit_fade = self.exit_progress(now).unwrap_or(0.0);
         // top / bottom bars: alpha 0 during the intro, FadeTo(0.4, 500) when the menu appears
-        let bar_a = it.map_or(0.4, |t| 0.4 * ((t - self.lift_ms()) / 500.0).clamp(0.0, 1.0) as f32);
+        // (with lazer's Welcome intro they come in over its sequence, by `appear`)
+        let bar_a = if self.welcome_intro.is_some() { if self.intro_held { 0.0 } else { 0.4 } } else { it.map_or(0.4, |t| 0.4 * ((t - self.lift_ms()) / 500.0).clamp(0.0, 1.0) as f32) };
         let layer = cv.cmds.len();
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
@@ -1449,6 +1496,13 @@ impl Menu {
                 None => (c.img.clone(), tint),
             };
             cv.cmds.push(Cmd::Sprite { img, cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: 1.0, additive: false });
+        }
+        for i in 0..2 {
+            let (a, sc) = self.perm_look(i, now);
+            if let (Some(((x, y), sp)), true) = (self.perm_place(i, (w, h)), a > 0.0) {
+                let k = 0.625 * ratio * sc / sp.scale as f32;
+                cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x, cy: y, w: sp.img.w as f32 * k, h: sp.img.h as f32 * k, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+            }
         }
         if let Some((bg, over)) = &self.sp.direct {
             let (a, oa) = self.direct_alpha(now);
@@ -1536,7 +1590,8 @@ impl Menu {
         if let Some((t, d, a)) = self.tip_out { return a * (1.0 - ((now - t) / d).clamp(0.0, 1.0)) as f32 }
         let Some((_, at)) = &self.tip else { return 0.0 };
         let t = now - at - INTRO_MS;
-        ((t / 1000.0).clamp(0.0, 1.0) - ((t - 12000.0) / 500.0).clamp(0.0, 1.0)) as f32
+        // (with lazer's Welcome intro it comes in with the rest of the interface, over the sequence)
+        (if self.welcome_intro.is_some() { 1.0 } else { (t / 1000.0).clamp(0.0, 1.0) } - ((t - 12000.0) / 500.0).clamp(0.0, 1.0)) as f32
     }
 
     fn draw_tip(&self, cv: &mut Canvas, now: f64, (w, h): (usize, usize), ratio: f32) {
