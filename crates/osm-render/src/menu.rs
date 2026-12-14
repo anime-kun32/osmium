@@ -1012,7 +1012,6 @@ impl Menu {
             // (Welcome's piano plays whatever the voice option says)
             if self.welcome_intro.is_some() { sounds.push("!welcome_piano") } } }
         if let (Some(tr), Some(t), false) = (self.triangles.as_mut(), it, self.intro_held) { tr.update(t) }
-        if let (Some(wl), Some(t), false) = (self.welcome_intro.as_mut(), it, self.intro_held) { wl.update(t) }
         if it.is_some_and(|t| t >= self.lift_ms()) && self.lift.is_none() && !self.intro_held { self.lift = Some((now, dt.floor())) }
         let covered = it.is_some_and(|t| t < self.lift_ms());
         // activity: the mouse moved more than 5 px per frame or something was clicked
@@ -1191,6 +1190,9 @@ impl Menu {
             // the playing track's spectrum (stable's `Visualisation.data`), × epicness: 2 during the intro, 1.6 after
             let gain = if covered { 2.0 } else { 1.6 };
             self.data = spectrum(&tr.music, audio.song_ms).into_iter().map(|v| v * gain).collect();
+        } else if let Some((wl, t)) = self.welcome_intro.as_ref().zip(it).filter(|&(_, t)| covered && !self.intro_held && t < crate::intro_welcome::LIFT_MS) {
+            // lazer's Welcome sequence: no track yet, the bars follow its piano sample (as they follow circles! in stable's intro)
+            self.data = spectrum(&wl.piano, t).into_iter().map(|v| v * 2.0).collect();
         } else {
             // no music running: the last spectrum decays by 0.95 per frame (gone below 0.01) and keeps feeding the bars
             let d = 0.95f32.powf((dt / (1000.0 / 60.0)) as f32);
@@ -1425,9 +1427,9 @@ impl Menu {
                 }
             }
         }
+        // (no visualiser over lazer's Triangles; over its Welcome sequence the menu's own, as over stable's intro)
+        if early && (triangles.is_none() || self.welcome_intro.is_some()) { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         let over_cover = cv.cmds.len();
-        // (no visualiser over lazer's intro)
-        if early && triangles.is_none() { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         let exit_fade = self.exit_progress(now).unwrap_or(0.0);
         // top / bottom bars: alpha 0 during the intro, FadeTo(0.4, 500) when the menu appears
         let bar_a = it.map_or(0.4, |t| 0.4 * ((t - self.lift_ms()) / 500.0).clamp(0.0, 1.0) as f32);
