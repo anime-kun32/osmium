@@ -60,6 +60,8 @@ const CUT_AHEAD: f32 = 0.06;
 /// The whole logo in it, in units: still a bit taller than the screen, it comes down slowly from the first size to the second, then drops over the last
 /// `DROP_MS` to less than the third (the menu's cookie, which `bounce`s back up to it).
 const LOGO_SIZES: [f32; 3] = [950.0, 825.0, 525.0];
+/// The logo's outline is drawn this much bigger than those, to lie on the edge of the menu's cookie (whose ring is a bit wider in its picture).
+const OUTLINE_FIT: f32 = 1.012;
 pub const DROP_MS: f64 = 120.0;
 /// How much smaller than the cookie it gets.
 const SQUASH: f32 = 0.15;
@@ -253,7 +255,7 @@ impl Triangles {
         // 1 -> 0.8 over 1000 ms, then from wherever that is at 1850 to 1.3 over 1000 ms; gone at 2080
         if self.reloaded.is_some() && t < LOGO_START {
             // (Triangles Reloaded: the logo's close-ups instead, already drawing itself)
-            if t >= HUGE.0 { let (size, tilt) = reloaded_size(t); self.draw_logo(cv, (cx, cy), size * u, tilt.to_radians(), reloaded_progress(t)) }
+            if t >= HUGE.0 { let (size, tilt) = reloaded_size(t); self.draw_logo(cv, (cx, cy), size * OUTLINE_FIT * u, tilt.to_radians(), reloaded_progress(t)) }
             else if let Some((from, (x, y))) = CLOSE_UPS.iter().rfind(|c| t >= c.0) {
                 let size = CLOSE_UP_SIZE * w.max(h) as f32;
                 let drift = x.signum() * CLOSE_UP_DRIFT * ((t - from - 100.0) / 1000.0) as f32 * w as f32;
@@ -280,7 +282,7 @@ impl Triangles {
             let late = ((f - 0.7) / 0.3).clamp(0.0, 1.0);
             let own = 1.2 - 0.8 * late.powi(5);
             let outer = 1.2 - 0.2 * f * f;
-            let ((size, tilt), progress) = if self.reloaded.is_some() { (reloaded_size(t), reloaded_progress(t)) } else { ((960.0 * own * outer, 0.0), f) };
+            let ((size, tilt), progress) = if self.reloaded.is_some() { ({ let (size, tilt) = reloaded_size(t); (size * OUTLINE_FIT, tilt) }, reloaded_progress(t)) } else { ((960.0 * own * outer, 0.0), f) };
             self.draw_logo(cv, (cx, cy), size * u, tilt.to_radians(), progress);
         }
     }
@@ -346,9 +348,9 @@ impl Triangles {
 pub fn flash_alpha(t: f64) -> f32 { let f = (t / FLASH_MS).clamp(0.0, 1.0) as f32; 1.0 - f * (2.0 - f) }
 
 /// Triangles Reloaded's splash opens the whole screen during the drop (the flash comes as it lands). Its edge: how long before it has cleared a place it starts to fade in there (0..1 of the whole).
-const SPLASH_SOFT: f32 = 0.7;
+const SPLASH_SOFT: f32 = 0.35;
 /// How far along it is as it starts: already showing around the cookie (from `1 + SPLASH_SOFT` it would come out only a bit later).
-const SPLASH_FROM: f32 = 1.4;
+const SPLASH_FROM: f32 = 1.05;
 
 /// The splash as a picture for `Cmd::Reveal`, from the centre to the screen's corners: in red, when it gets to each place (255 at once,
 /// 0 last), growing from the border of the cookie as it lands on a `w` x `h` px screen, further in some directions than in others (`seed`)

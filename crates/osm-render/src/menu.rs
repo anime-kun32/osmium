@@ -1506,8 +1506,11 @@ impl Menu {
                 let (k, ang, _) = crate::intro_triangles::arrival(t);
                 blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s * k, ang, (0, 0, 0), 1.0);
             }
+            let outline = cv.cmds.len();
             if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
             if dropping {
+                // the logo's outline is as big as the cookie under it, which pulses with the music (1.05: the cookie's size without a beat)
+                crate::draw::zoom_shift(&mut cv, outline.., logo_s / 1.05, (lcx, lcy), (0.0, 0.0));
                 let (k, ang, a) = crate::intro_triangles::arrival(t);
                 if a > 0.0 {
                     blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s * k, ang, (255, 255, 255), a);
