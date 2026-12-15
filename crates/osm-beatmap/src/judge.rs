@@ -269,9 +269,11 @@ impl Judged {
         if (shown - target).abs() < snap { target } else { shown }
     }
     /// real HP 0..200 at `t`: HP after the last event minus the drain since.
-    pub fn hp_at(&self, t: i32) -> f64 {
+    pub fn hp_at(&self, t: i32) -> f64 { self.hp_after(self.last(t), t) }
+    /// `hp_at` given the last event at or before `t`.
+    fn hp_after(&self, last: Option<&Event>, t: i32) -> f64 {
         if self.fail.is_some_and(|f| t >= f) { return 0.0; }
-        let (t0, hp) = self.last(t).map_or((i32::MIN, 200.0), |e| (e.t, e.hp));
+        let (t0, hp) = last.map_or((i32::MIN, 200.0), |e| (e.t, e.hp));
         (hp - self.drain_rate * drain_ms(&self.drain, t0, t)).max(0.0)
     }
     /// the health bar's eased display HP (0..200): intro fill, then drops |d|/6 and refills |d|/4 per 60 fps frame.
@@ -1758,6 +1760,8 @@ impl Judged {
             _ => (start, vec![], vec![]),
         };
         let mut resume = None;
+        // events at or before the step: the steps only go forward, so found once and walked on from there
+        let mut seen = self.events.partition_point(|e| e.t <= st.t as i32);
         while st.t <= t_end as f64 {
             if resume.is_none() && st.t > (t_end - DISP_HORIZON) as f64 { resume = Some((st, out.len(), pulses.len())) }
             let DispState { disp, fill_on, recovering, look, pulse_end, t, prev, real } = &mut st;
@@ -1766,7 +1770,8 @@ impl Judged {
             if playing && ti >= drain_from.min(first_event) { (*fill_on, *recovering) = (false, false) }
             // the look updates first in stable's update, from the previous frame's display, unless a fill from the start is running
             if !((*fill_on || *recovering) && fill_from <= 0.0) { *look = *disp }
-            let real_hp = self.hp_at(ti);
+            while self.events.get(seen).is_some_and(|e| e.t <= ti) { seen += 1 }
+            let real_hp = self.hp_after(seen.checked_sub(1).map(|i| &self.events[i]), ti);
             // a recovery: the bar refills in real time while the song waits, until 5 short of the HP (then the song goes on)
             if self.recoveries.iter().any(|&r| r > *prev as i32 && r <= ti) { *disp = disp.max(real_hp - 5.0); *recovering = true }
             if *disp < real_hp {
