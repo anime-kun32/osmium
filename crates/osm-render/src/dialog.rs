@@ -68,13 +68,15 @@ pub(crate) fn out_bounce(x: f32) -> f32 {
 pub(crate) fn prog(now: f64, t0: f64, ms: f64) -> f32 { ((now - t0) / ms).clamp(0.0, 1.0) as f32 }
 
 /// Text effect 1: the string at (−d, +d) and (+d, +d) in (0,0,0,100), then the text; d = 1 (clamp(pt/14, 0.5, 1)).
+/// Drawn into the text's own bitmap as stable does (same size, the text at its origin, shadow pixels past the edges clipped).
+/// shortcut: d is always 1 px, stable's is under 1 below 14 pt (small text on windows under ~1075 px tall); add sub-pixel shadows if that shows.
 pub(crate) fn shadowed(t: &Image) -> Image {
-    let (w, h) = (t.w as usize + 2, t.h as usize + 2);
+    let (w, h) = (t.w as usize, t.h as usize);
     let mut acc = vec![[0f32; 4]; w * h];
-    let cov = |x: usize, y: usize| t.rgba[(y * t.w as usize + x) * 4 + 3] as f32 / 255.0;
+    let cov = |x: usize, y: usize| t.rgba[(y * w + x) * 4 + 3] as f32 / 255.0;
     let mut over = |x: usize, y: usize, rgb: f32, a: f32| { let p = &mut acc[y * w + x]; for c in 0..3 { p[c] = rgb * a + p[c] * (1.0 - a) } p[3] = a + p[3] * (1.0 - a) };
-    for ox in [0, 2] { for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + ox, y + 2, 0.0, cov(x, y) * 100.0 / 255.0) } } }
-    for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + 1, y + 1, 1.0, cov(x, y)) } }
+    for ox in [-1isize, 1] { for y in 0..h.saturating_sub(1) { for x in 0..w { let sx = x as isize + ox; if sx >= 0 && (sx as usize) < w { over(sx as usize, y + 1, 0.0, cov(x, y) * 100.0 / 255.0) } } } }
+    for y in 0..h { for x in 0..w { over(x, y, 1.0, cov(x, y)) } }
     let rgba = acc.iter().flat_map(|p| { let a = p[3]; let c = |v: f32| if a > 0.0 { (v / a * 255.0).round() as u8 } else { 0 }; [c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8] }).collect();
     Image { w: w as u32, h: h as u32, rgba }
 }
