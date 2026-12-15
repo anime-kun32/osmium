@@ -856,9 +856,11 @@ impl Menu {
 
     /// The background manager's parallax (same units as `parallax`, drawn at a third): it has its own gate, game time ≥ the intro length
     /// (`TransitionManager.Update`), so on a first menu it switches on (with the 1.01 zoom) about when the cover lifts and the background
-    /// starts fading in, whatever the menu's stage counter says.
+    /// starts fading in, whatever the menu's stage counter says. A lazer intro shows the background at once at its own reveal, which can
+    /// come first (Welcome's): the gate opens there too, so the zoom and offset don't snap in on a visible background.
     fn bg_parallax(&self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) -> Option<(f32, f32)> {
-        if !self.parallax_on || now - self.game_start < INTRO_MS || !mouse.0.is_finite() { return None }
+        let revealed = !self.intro_held && self.lazer_lift().is_some() && self.intro.is_some_and(|i| now >= i + self.reveal_ms());
+        if !self.parallax_on || (now - self.game_start < INTRO_MS && !revealed) || !mouse.0.is_finite() { return None }
         Some(((mouse.0 - w as f32 / 2.0) / 60.0, (mouse.1 - h as f32 / 2.0) / 60.0))
     }
 
@@ -2413,6 +2415,12 @@ mod tests {
             let at = cv.cmds.iter().find_map(|c| match c { Cmd::Sprite { img, cx, cy, .. } if Arc::ptr_eq(img, &wt) => Some((*cx, *cy)), _ => None });
             assert_eq!(at, Some((640.0, 360.0)));
         }
+        // lazer's Welcome intro reveals the background at its lift, before game time 2558: the background's gate opens there
+        let mut wm = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        wm.welcome_intro = Some(crate::intro_welcome::Welcome { text: (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), 1.0), piano: Arc::new(osm_audio::Music::from_pcm(vec![])) });
+        wm.start_intro(100.0);
+        let lift = 100.0 + crate::intro_welcome::LIFT_MS;
+        assert!(wm.bg_parallax(lift - 1.0, mouse, size).is_none() && wm.bg_parallax(lift, mouse, size).is_some());
         // no intro: stage past 100 at once
         assert!(Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0).stage(0.0) > 100.0);
         // the cover lifts on the first update past 2438 ms, its fade-outs starting that frame early
