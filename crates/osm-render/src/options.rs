@@ -409,6 +409,8 @@ pub struct Options {
     /// osmium's Accounts list: "Add account..." picked (the form has a Server box) until a sign-in succeeds; an entry picked in the list
     /// (applied on the next update); the server changed (`take_server_change`)
     adding: bool, account_pick: Option<String>, server_changed: bool,
+    /// a notification for the game to show (`take_notice`)
+    notice: Option<String>,
     /// a sign-in asked for (username, password MD5), for `take_login`; when a successful one closes the login-only panel
     login_request: Option<(String, String)>, close_at: Option<f64>,
     /// the saved password's MD5 (stable keeps it encrypted; here it is the hash), None: none
@@ -465,7 +467,10 @@ const FIELD_KEYS: [Option<&str>; 5] = [Some("Username"), None, Some("IgnoreList"
 /// A saved password as its MD5 (32 hex digits); anything else (stable's encrypted one) counts as none.
 fn saved_md5(p: &str) -> Option<String> { (p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit())).then(|| p.to_lowercase()) }
 
-/// The Accounts dropdown (osmium's own; not a cfg key: its value is the server, "" for none) and its "Add account..." value.
+/// Whether osmium's Accounts list is on (not in the browser build: nothing signs in there).
+fn accounts_on() -> bool { crate::extras::enabled() && !cfg!(target_os = "wasi") }
+
+/// The Accounts dropdown (osmium's own; not a cfg key: its value is `server|username`, "" for none) and its "Add account..." value.
 const ACCOUNT: &str = "\u{1}account";
 const ADD_ACCOUNT: &str = "\u{2}";
 /// Search term of the notice under the Server box.
@@ -831,7 +836,7 @@ impl Options {
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: DragPan::default(), back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
-            login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None, offline: crate::bancho::offline(), adding: false, account_pick: None, server_changed: false };
+            login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None, offline: crate::bancho::offline(), adding: false, account_pick: None, server_changed: false, notice: None };
         o.load_credentials();
         o.apply_language("en");
         o.poll_language();
@@ -902,7 +907,8 @@ impl Options {
         if self.cfg.str("SavePassword").is_none() { self.cfg.set("SavePassword", if self.password.is_some() { "1" } else { "0" }.into()) }
         let server = crate::bancho::server().unwrap_or("");
         if self.cfg.str("CredentialEndpoint").unwrap_or("") != server {
-            let saved = self.server_logins().into_iter().find(|l| l.0 == server && crate::extras::enabled());
+            // (the account used last on it)
+            let saved = self.server_logins().into_iter().rev().find(|l| l.0 == server && crate::extras::enabled());
             self.password = saved.as_ref().and_then(|l| saved_md5(&l.2));
             self.cfg.set("Username", saved.map(|l| l.1).unwrap_or_default());
         }
@@ -910,17 +916,20 @@ impl Options {
         self.sync_offline_name();
     }
 
-    /// The Accounts dropdown (osmium's own, none with it off or in the browser build): None, each server signed in on
-    /// ("server [username]"), Add account...; its value: the server ("" none), `ADD_ACCOUNT` while adding.
+    /// The Accounts dropdown (osmium's own, none with it off or in the browser build): None, each account signed in on
+    /// ("server [username]"; an account is a server and a username on it), Add account...; its value: `server|username` ("" none),
+    /// `ADD_ACCOUNT` while adding.
     fn accounts(&self) -> Option<(Vec<(String, String)>, String)> {
-        if !crate::extras::enabled() || cfg!(target_os = "wasi") { return None }
-        let server = crate::bancho::server().unwrap_or("");
+        if !accounts_on() { return None }
+        let (server, user) = (crate::bancho::server().unwrap_or(""), self.cfg.str("Username").unwrap_or(""));
         let mut list: Vec<(String, String)> = self.server_logins().into_iter().filter(|l| !l.0.is_empty()).map(|l| (l.0, l.1)).collect();
-        // the server in use, before its sign-in is saved
-        if !server.is_empty() && !list.iter().any(|l| l.0 == server) { list.push((server.into(), self.cfg.str("Username").unwrap_or("").into())) }
-        let rows = list.into_iter().map(|(s, u)| (if u.is_empty() { s.clone() } else { format!("{s} [{u}]") }, s));
+        let current = |l: &(String, String)| l.0 == server && l.1.eq_ignore_ascii_case(user);
+        // the one in use, before its sign-in is saved
+        if !self.adding && !server.is_empty() && !list.iter().any(current) { list.push((server.into(), user.into())) }
+        let cur = if self.adding { ADD_ACCOUNT.into() } else { list.iter().find(|l| current(l)).map(|(s, u)| format!("{s}|{u}")).unwrap_or_default() };
+        let rows = list.into_iter().map(|(s, u)| (if u.is_empty() { s.clone() } else { format!("{s} [{u}]") }, format!("{s}|{u}")));
         let opts = std::iter::once(("None".to_string(), String::new())).chain(rows).chain([("Add account...".to_string(), ADD_ACCOUNT.to_string())]).collect();
-        Some((opts, if self.adding { ADD_ACCOUNT.into() } else { server.into() }))
+        Some((opts, cur))
     }
 
     /// An Accounts entry picked: None (no server), an account (its server, signing in with its saved password) or "Add account..."
@@ -928,27 +937,55 @@ impl Options {
     fn pick_account(&mut self, v: &str, now: f64) {
         if v == ADD_ACCOUNT {
             if self.adding { return }
-            self.switch_server(None);
-            self.adding = true;
-            self.fields[4].clear();
-            self.rebuild();
+            self.start_adding("");
             return self.focus_field(Some(4), now, &mut vec![]);
         }
-        if !std::mem::take(&mut self.adding) && crate::bancho::server().unwrap_or("") == v { return }
-        self.switch_server((!v.is_empty()).then(|| v.to_string()));
+        let (server, user) = v.split_once('|').unwrap_or(("", ""));
+        if !std::mem::take(&mut self.adding) && self.is_account(server, user) { return }
+        self.switch_account(server, user);
         self.rebuild();
     }
 
-    /// Change the bancho server: this server's sign-in is kept in the per-server list, the new one's is taken from it, the game
-    /// reconnects (`take_server_change`).
-    fn switch_server(&mut self, new: Option<String>) {
-        let old = crate::bancho::server().unwrap_or("");
-        if new.as_deref().unwrap_or("") == old { return }
-        let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
-        self.remember_login(old, &pw);
-        crate::bancho::set_server(new);
-        let server = crate::bancho::server().unwrap_or("");
-        let saved = self.server_logins().into_iter().find(|l| l.0 == server);
+    /// The account in use is `user` on `server` ("": no server, whatever the name).
+    fn is_account(&self, server: &str, user: &str) -> bool {
+        server == crate::bancho::server().unwrap_or("") && (server.is_empty() || user.eq_ignore_ascii_case(self.cfg.str("Username").unwrap_or("")))
+    }
+
+    /// The form for a new account: no server, empty boxes, the Server box holding `server`.
+    fn start_adding(&mut self, server: &str) {
+        self.switch_account("", "");
+        self.adding = true;
+        self.fields[4] = server.into();
+        self.fields[..2].iter_mut().for_each(String::clear);
+        self.rebuild();
+    }
+
+    /// Adding an account: the Server box's server becomes the bancho server (the other boxes keep their texts). False, with a
+    /// notification, when it isn't a server's address; false for the official server (the form is greyed out then).
+    fn use_typed_server(&mut self) -> bool {
+        if crate::bancho::is_official(&self.fields[4]) { return false }
+        let Ok(s) = crate::bancho::parse_server(&self.fields[4]) else {
+            self.notice = Some("Couldn't connect to Bancho! Please check the server address.".into());
+            return false;
+        };
+        if crate::bancho::server() != Some(s.as_str()) {
+            let typed = [std::mem::take(&mut self.fields[0]), std::mem::take(&mut self.fields[1])];
+            self.switch_account(&s, "");
+            [self.fields[0], self.fields[1]] = typed;
+        }
+        true
+    }
+
+    /// A notification asked for since the last call.
+    pub fn take_notice(&mut self) -> Option<String> { self.notice.take() }
+
+    /// Change the account (`user` on the bancho server `server`, "" for none): the one in use is kept in the per-server list, the
+    /// new one's sign-in is taken from it, the game reconnects (`take_server_change`).
+    fn switch_account(&mut self, server: &str, user: &str) {
+        if self.is_account(server, user) { return }
+        self.remember_current();
+        crate::bancho::set_server((!server.is_empty()).then(|| server.to_string()));
+        let saved = self.server_logins().into_iter().find(|l| l.0 == server && (server.is_empty() || l.1.eq_ignore_ascii_case(user)));
         self.password = saved.as_ref().and_then(|l| saved_md5(&l.2));
         self.cfg.set("Username", saved.map(|l| l.1).unwrap_or_default());
         self.cfg.set("CredentialEndpoint", server.into());
@@ -956,6 +993,14 @@ impl Options {
         self.fields[1].clear();
         self.load_fields();
         self.sync_offline_name();
+    }
+
+    /// The sign-in in use goes into the per-server list: an account once it is signed in, the offline name always.
+    fn remember_current(&mut self) {
+        let server = crate::bancho::server().unwrap_or("");
+        if !server.is_empty() && !matches!(self.login, Login::SignedIn(_)) { return }
+        let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
+        self.remember_login(server, &pw);
     }
 
     /// The server changed since the last call (an account picked or added): the game reconnects to it.
@@ -978,12 +1023,9 @@ impl Options {
     /// Show the sign-in section as `l` (the list is rebuilt, from the top, when it changes; stable's `ReloadElements`).
     pub fn set_login(&mut self, l: Login) {
         if self.login == l { return }
-        // an added account joins the Accounts list once signed in
-        if matches!(l, Login::SignedIn(_)) && std::mem::take(&mut self.adding) {
-            let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
-            self.remember_login(crate::bancho::server().unwrap_or(""), &pw);
-        }
         self.login = l;
+        // an account joins the Accounts list once signed in
+        if matches!(self.login, Login::SignedIn(_)) { self.adding = false; self.remember_current() }
         self.load_fields();
         let lang = self.lang.clone();
         self.apply_language(&lang);
@@ -1001,21 +1043,22 @@ impl Options {
 
     /// Sign out (stable's `PerformLogout`): no username or password.
     pub fn logout(&mut self) {
+        let (server, user) = (crate::bancho::server().unwrap_or(""), self.cfg.str("Username").unwrap_or("").to_string());
         self.cfg.set("Username", String::new());
         self.password = None;
         self.fields[..2].iter_mut().for_each(String::clear);
+        // osmium's Accounts list: the account leaves it, and the form is "Add account..." again with its server filled in
+        if accounts_on() && !server.is_empty() {
+            let logins = self.server_logins().into_iter().filter(|l| !(l.0 == server && l.1.eq_ignore_ascii_case(&user))).collect();
+            self.set_server_logins(logins);
+            self.start_adding(server);
+        }
     }
 
     /// The sign-in boxes' login.
     fn perform_login(&mut self) {
         // adding an account: its server first (never the official one: the form is greyed out then)
-        if self.adding {
-            if crate::bancho::is_official(&self.fields[4]) { return }
-            match crate::bancho::parse_server(&self.fields[4]) {
-                Ok(s) => { let user = std::mem::take(&mut self.fields[0]); self.switch_server(Some(s)); self.fields[0] = user }
-                Err(_) => return,
-            }
-        }
+        if self.adding { if !self.use_typed_server() { return } }
         // offline: the typed name is the player's (empty: Guest again), and the sign-in panel closes
         else if self.offline {
             let name = self.fields[0].trim().to_string();
@@ -1041,7 +1084,8 @@ impl Options {
     fn focus_field(&mut self, f: Option<usize>, now: f64, sounds: &mut Vec<(&'static str, f32)>) {
         if self.focus == f { return }
         // leaving a box commits it to its setting (stable's OptionTextbox)
-        if let Some(k) = self.focus.and_then(|f| FIELD_KEYS[f]) { let v = self.fields[self.focus.unwrap()].clone(); self.cfg.set(k, v); self.sync_offline_name() }
+        // (not an account being added's username: there is no server yet, and the setting is the offline name)
+        if let Some(k) = self.focus.and_then(|f| FIELD_KEYS[f]).filter(|_| !(self.adding && self.focus == Some(0))) { let v = self.fields[self.focus.unwrap()].clone(); self.cfg.set(k, v); self.sync_offline_name() }
         if self.focus.is_some() { sounds.push(("key-confirm", 1.0)) }
         (self.focus, self.focus_at, self.field_edit) = (f, now, TextEdit::default());
     }
@@ -1175,21 +1219,23 @@ impl Options {
         self.cfg.set("CredentialEndpoint", server.into());
         // shortcut: the password's MD5 is saved as is (stable encrypts it for the Windows user); stable reads it as no password
         let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
-        self.remember_login(server, &pw);
+        self.remember_current();
         self.cfg.set("Password", pw);
         self.cfg.save(["ConfigManager_OsuConfigurationFor0", "ConfigManager_LastUpdatedOn0", "ConfigManager_DoNotShare", "ConfigManager_DoNotShare2"].map(|k| self.l(k)))
     }
 
-    /// This server's sign-in replaces its entry in the per-server list (signed out: dropped, a server's kept by name for the Accounts
-    /// list), so switching back restores it.
+    /// This sign-in replaces its entry in the per-server list (an account: the same username on the server; no server: the one
+    /// offline name, dropped when empty), so switching back restores it.
     fn remember_login(&mut self, server: &str, pw: &str) {
         if !crate::extras::enabled() { return }
-        let mut user = self.cfg.str("Username").unwrap_or("").to_string();
+        let user = self.cfg.str("Username").unwrap_or("").to_string();
         let mut logins = self.server_logins();
-        // signed out on a server: it stays in the Accounts list (by name, no password)
-        if user.is_empty() && !server.is_empty() { user = logins.iter().find(|l| l.0 == server).map(|l| l.1.clone()).unwrap_or_default() }
-        logins.retain(|l| l.0 != server);
+        logins.retain(|l| l.0 != server || (!server.is_empty() && !l.1.eq_ignore_ascii_case(&user)));
         if !user.is_empty() { logins.push((server.to_string(), user, pw.to_string())) }
+        self.set_server_logins(logins);
+    }
+
+    fn set_server_logins(&mut self, logins: Vec<(String, String, String)>) {
         self.cfg.set("ServerLogins", logins.iter().map(|(s, u, p)| format!("{s}|{u}|{p}")).collect::<Vec<_>>().join(";"));
     }
 
@@ -1405,6 +1451,8 @@ impl Options {
                 self.clicked = self.items[j].terms.first().cloned();
                 sounds.push(("!click-short-confirm", 1.0));
                 if self.clicked.as_deref() == Some("general_login") { self.perform_login() }
+                // "Create an account" for an account being added: on the server typed so far
+                else if self.adding && self.clicked == Some(self.l("Options_CreateAnAccount").to_lowercase()) && !self.use_typed_server() { self.clicked = None }
             }
             Kind::Field { which } => { let w = *which; self.focus_field(Some(w), now, sounds) }
             Kind::Link => self.clicked = Some("options_loggedin".into()),
@@ -2260,7 +2308,7 @@ mod tests {
         o.load_credentials();
         assert_eq!((o.cfg.str("Username"), o.password.as_deref()), (Some("here"), Some(pw)));
         assert!(o.server_logins().iter().any(|l| l.0 == "other.gg" && l.1 == "there"));
-        // signing out drops the entry (a server's keeps its name for the Accounts list)
+        // signing out drops the entry
         o.logout();
         o.remember_login("", "");
         assert!(!o.server_logins().iter().any(|l| l.0.is_empty()));
@@ -2277,9 +2325,19 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);
         o.cfg.set("ServerLogins", "nmac.me|tester|;|offline|".into());
+        // a second account on the server joins the list; the same one (names compare without case) replaces its entry
+        o.cfg.set("Username", "Other".into());
+        o.remember_login("nmac.me", "");
+        o.cfg.set("Username", "TESTER".into());
+        o.remember_login("nmac.me", "");
+        o.cfg.set("Username", String::new());
         let (opts, cur) = o.accounts().unwrap();
-        assert_eq!(opts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["None", "nmac.me [tester]", "Add account..."]);
-        assert_eq!((opts[1].1.as_str(), cur.as_str()), ("nmac.me", ""));
+        assert_eq!(opts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["None", "nmac.me [Other]", "nmac.me [TESTER]", "Add account..."]);
+        assert_eq!((opts[1].1.as_str(), cur.as_str()), ("nmac.me|Other", ""));
+        // an address that isn't a server's: a notification, no sign-in
+        (o.adding, o.fields[4]) = (true, "not a server".into());
+        assert!(!o.use_typed_server() && o.take_notice().is_some());
+        o.adding = false;
         o.adding = true;
         o.rebuild();
         let off = |o: &Options| o.items.iter().find(|it| matches!(it.kind, Kind::Field { which: 0 })).unwrap().off;

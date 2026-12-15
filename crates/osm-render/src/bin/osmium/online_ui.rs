@@ -221,6 +221,7 @@ impl Ctx<'_> {
             bancho::update_me(|m| *m = None);
             self.chat.borrow_mut().disconnected(&mut self.opts.borrow_mut().cfg, now);
         }
+        if let Some(t) = self.opts.borrow_mut().take_notice() { self.notes.borrow_mut().show_default(&t, now, h) }
         let typed = self.opts.borrow_mut().take_login();
         if typed.is_some() || changed { self.sign_in(typed, h) }
         let mut ui = self.online.borrow_mut();
