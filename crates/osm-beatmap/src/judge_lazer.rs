@@ -521,7 +521,7 @@ impl Run {
         let tracking = (!self.objs[i].judged || t as f64 <= l.end) && valid && held & allowed != 0;
         l.tracking = tracking;
         if tracking != self.objs[i].tracking {
-            if tracking { (self.objs[i].tracking, self.objs[i].track_since) = (true, t) } else { self.close_follow(i, t) }
+            if tracking { (self.objs[i].tracking, self.objs[i].track_since) = (true, t); self.tracking.push(i) } else { self.close_follow(i, t) }
         }
     }
 

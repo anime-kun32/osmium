@@ -1273,7 +1273,7 @@ impl Scene {
                 let c = self.col(o, sp);
                 for r in (0..sl.slides).rev() {
                     let (ap, e) = (appear(r), pass_end(r));
-                    let gone = end_gone(e, o.end, self.judged.follow_spans().filter(|f| f.0 == oi).map(|f| (f.1, f.2)), hidden);
+                    let gone = end_gone(e, o.end, self.follow_of(oi), hidden);
                     if t < ap || t >= gone || (instafade() && t >= e) { continue }
                     // hit animation: scale 1 -> 1.4 (ease out) + fade 1 -> 0 over 240 ms from `e`
                     let h = ((t - e) as f32 / 240.0).clamp(0.0, 1.0);
@@ -1356,7 +1356,7 @@ impl Scene {
             }
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0;
-                for &(_, from, to) in self.judged.follow_spans().filter(|f| f.0 == oi) {
+                for (from, to) in self.follow_of(oi) {
                     if let Some((a, sc)) = follow_frame(sl, from, to, t) {
                         let p = sl.ball_at(tb.min(sl.end_time));
                         let (fx, fy) = at(p.0 + off, p.1 + off);

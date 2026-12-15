@@ -296,6 +296,8 @@ impl Judged {
     pub fn key_spans(&self) -> &[Vec<(i32, i32)>; 4] { &self.key_spans }
     /// Follow-circle spans (obj, from, to): the ended ones, then the ones still tracking (to = the judged time).
     pub fn follow_spans(&self) -> impl Iterator<Item = &(usize, i32, i32)> { self.follow.iter().chain(&self.follow_open) }
+    /// The ended follow-circle spans (shared between snapshots until one more ends) and the ones still tracking.
+    pub fn follow_parts(&self) -> (&std::sync::Arc<Vec<(usize, i32, i32)>>, &[(usize, i32, i32)]) { (&self.follow, &self.follow_open) }
     /// per-lamp press count at `t`; presses during a break / outside the drain window are not counted
     pub fn key_count(&self, lamp: usize, t: i32) -> i32 {
         self.key_spans()[lamp].iter().filter(|s| s.0 <= t && self.drain.iter().any(|d| d.0 <= s.0 && s.0 <= d.1)).count() as i32
@@ -478,6 +480,8 @@ struct Run {
     hp: f64, hp_t: i32, score: i32, combo: i32, n: [i32; 4], /// gekis, katus
     gk: (i32, i32), c100: i32, c50miss: i32,
     events: Vec<Event>, fail: Option<i32>, follow: std::sync::Arc<Vec<(usize, i32, i32)>>, spins: Vec<SpinSample>, shakes: std::sync::Arc<Vec<(usize, i32)>>,
+    /// sliders whose follow circle is active now (`Obj::tracking`), in the order they started
+    tracking: Vec<usize>,
     w: [i32; 3], radius: f32, preempt: i32,
     /// buttons pressed on the previous step (1 = left M1|K1, 2 = right M2|K2)
     prev_btn: i32,
@@ -725,8 +729,16 @@ impl Run {
         })
     }
 
+    /// The sliders being followed now, in object order.
+    fn tracking_now(&self) -> impl Iterator<Item = (usize, &Obj)> {
+        let mut v = self.tracking.clone();
+        v.sort_unstable();
+        v.into_iter().map(|i| (i, &self.objs[i])).filter(|(_, o)| o.slider.is_some() && o.tracking)
+    }
+
     fn close_follow(&mut self, i: usize, t: i32) {
         self.objs[i].tracking = false;
+        self.tracking.retain(|&k| k != i);
         let from = self.objs[i].track_since;
         std::sync::Arc::make_mut(&mut self.follow).push((i, from, t));
     }
@@ -764,7 +776,7 @@ impl Run {
         }
         self.objs[i].latch = latch;
         let mut since = self.objs[i].track_since;
-        if flag && !tracking { self.objs[i].tracking = true; self.objs[i].track_since = t; since = t }
+        if flag && !tracking { self.objs[i].tracking = true; self.objs[i].track_since = t; since = t; self.tracking.push(i) }
         if idx < passed {
             if flag && since <= point_t.unwrap_or(i32::MAX) {
                 self.objs[i].hit_pts += 1;
@@ -1190,7 +1202,7 @@ impl Session {
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
         // (Auto marked objects that end before the play's start (0, or the replay start time) as hit above: they are never judged)
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
-        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: Default::default(), spins: vec![], shakes: Default::default(), w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
+        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: Default::default(), spins: vec![], shakes: Default::default(), tracking: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay_to_end: opts.replay_to_end, test: opts.test, lazer: lz };
         let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default(), shared_lazer: Default::default(), lazer_frames: false };
@@ -1329,7 +1341,7 @@ impl Session {
         Some(o.slider.as_ref().map_or(o.pos, |s| r.slider_pos(i, s.position_at(o.end))))
     }
 
-    pub fn open_follow(&self) -> Vec<(usize, i32)> { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since)).collect() }
+    pub fn open_follow(&self) -> Vec<(usize, i32)> { self.r.tracking_now().map(|(i, o)| (i, o.track_since)).collect() }
     /// Under the Lazer mod with Relax: the buttons Relax holds now (lazer records those in the play's replay).
     pub fn lazer_relax_keys(&self) -> Option<i32> { self.r.lazer_relax_keys() }
     /// most recent spinner frame
@@ -1705,7 +1717,7 @@ impl Session {
             j.build_display_cached(bm, -(leadin.max(1800 - first).max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }
-        let follow_open = if live { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t)).collect() } else { vec![] };
+        let follow_open = if live { self.r.tracking_now().map(|(i, o)| (i, o.track_since, self.t)).collect() } else { vec![] };
         let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow: self.r.follow.clone(), follow_open, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, taiko: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone(),
             target: self.r.target.as_ref().map(|g| g.hits.clone()), lazer: self.r.lazer.as_ref().map(|l| self.share_lazer(&l.play)) };
         j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay, live.then(|| &mut *cache));
