@@ -26,7 +26,10 @@ const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! bran
         ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png")),
         // the Triangles intro's logo drawing itself
         ("triangles-logo-highlight", include_bytes!("../../assets/osmium-logo/triangles-logo-highlight.png")),
-        ("triangles-logo-background", include_bytes!("../../assets/osmium-logo/triangles-logo-background.png"))] }];
+        ("triangles-logo-background", include_bytes!("../../assets/osmium-logo/triangles-logo-background.png")),
+        // the beat's shockwave in the logo's shape (its own name: the cursor's click ripple stays round)
+        ("menu-osmium-shockwave", include_bytes!("../../assets/osmium-logo/menu-osmium-shockwave.png")),
+        ("menu-osmium-shockwave@2x", include_bytes!("../../assets/osmium-logo/menu-osmium-shockwave@2x.png"))] }];
 
 /// The logo's built-in animation (the "Animated cookie" option), run as the first add-on without being listed as one; its id can't be
 /// a folder's.

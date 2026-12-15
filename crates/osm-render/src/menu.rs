@@ -263,7 +263,7 @@ impl MenuSprites {
         Some(Self {
             // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
             // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu), else built-in
-            logo, face: Default::default(), outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), perm_icons: [builtin("menu-bat"), builtin("menu-subscriber")], copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), credit_blends: Default::default(), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
+            logo, face: Default::default(), outline, shock: builtin("menu-osmium-shockwave").or_else(|| builtin("menu-osu-shockwave"))?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), perm_icons: [builtin("menu-bat"), builtin("menu-subscriber")], copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), credit_blends: Default::default(), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
                 // offline: no multiplayer; solo and back close up around the same centre
@@ -1861,6 +1861,23 @@ mod tests {
         // no file in the skin: the built-in background
         let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir), builtin: &b, hires: true };
         assert_ne!(MenuSprites::load(&skin, &b, 1).unwrap().bg.w, want.w);
+    }
+
+    /// With "osmium! branding" the beat's shockwave has the osmium! logo's shape; without it, stable's round one (under its own
+    /// name: the cursor's click ripple falls back to the round one and stays round).
+    #[test]
+    fn shockwave_follows_the_logo() {
+        let _turn = crate::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let root = std::env::temp_dir().join("osm_addons_shock");
+        let width = || MenuSprites::load(&skin, &b, 1).unwrap().shock.img.w;
+        crate::addons::load(&root, &|_| None);
+        assert_eq!(width(), 1100);
+        crate::addons::load(&root, &|k| (k == "Addon.osmium-logo").then(|| "0".into()));
+        assert_eq!(width(), 1040);
+        crate::addons::load(&root, &|_| None);
     }
 
     /// With lazer's Welcome intro the bars show from early on in its sequence, and go behind the logo as soon as the menu appears.
