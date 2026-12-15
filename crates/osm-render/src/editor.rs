@@ -14,7 +14,12 @@ use std::sync::Arc;
 mod timing;
 mod menu;
 mod breaks;
-pub use menu::Ask;
+mod forms;
+mod song_setup;
+mod timing_setup;
+pub use song_setup::HitPreview;
+use forms::{After, Open};
+use timing_setup::Focus;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool { Select, Circle, Slider, Spinner }
@@ -55,15 +60,22 @@ pub struct Out {
     pub play: Option<bool>,
     /// new playback rate (percent)
     pub rate: Option<f64>,
-    pub save: bool, pub exit: bool, pub test: bool,
+    /// the map was saved (Ctrl+S): "Saved Beatmap"; or writing it failed: why
+    pub saved: bool, pub failed: Option<String>,
+    /// the editor is left / the test play starts (everything asked and saved already)
+    pub left: bool, pub test: bool,
+    /// open this file in the editor (true: a new difficulty just made from the map, `Editor::take_over`)
+    pub load: Option<(std::path::PathBuf, bool)>,
+    /// the Volume window's sliders: music, effects (percent)
+    pub volume: Option<(i32, i32)>,
+    /// play a hit sound (the sample buttons of the setup windows)
+    pub hit: Option<HitPreview>,
+    /// text for the clipboard
+    pub clip: Option<String>,
     pub notice: Option<String>,
     pub sounds: Vec<&'static str>,
     /// a mode the port doesn't have yet was asked for
     pub not_ported: Option<&'static str>,
-    /// a message box (stable's WinForms MessageBox, OK only)
-    pub message: Option<String>,
-    /// a yes / no question (stable's MessageBox), answered with `Editor::answered`
-    pub ask: Option<Ask>,
     /// open a web page / folder, or (true) a text file in the text editor
     pub open: Option<(String, bool)>,
     /// reload the map from its file (true: its skin too)
@@ -85,7 +97,11 @@ struct Placing { id: u64, point: Option<(i32, i32)>, valid: bool, success: bool,
 
 /// The state an undo step brings back: objects, bookmarks, timing points, slider velocity and tick rate.
 #[derive(Clone)]
-struct Snapshot { objs: Vec<Obj>, breaks: Vec<breaks::Break>, bookmarks: Vec<i32>, tps: Vec<osm_beatmap::TimingPoint>, sm: Option<f64>, tr: Option<f64> }
+struct Snapshot { objs: Vec<Obj>, breaks: Vec<breaks::Break>, bookmarks: Vec<i32>, tps: Vec<osm_beatmap::TimingPoint>, sm: Option<f64>, tr: Option<f64>, preview: i32 }
+
+/// What the windows need from the game: the player's name, the installed skins, the skin's combo colours, the volumes (music, effects).
+#[derive(Default)]
+pub struct Env { pub user: String, pub skins: Vec<String>, pub combo: Vec<(u8, u8, u8)>, pub volumes: (i32, i32) }
 
 /// A left-button drag: in the playfield or on the timeline.
 #[derive(Clone, Copy, PartialEq)]
@@ -117,8 +133,7 @@ pub struct Editor {
     tool_fade: [(f32, f32, f64); 4], toggle_fade: [(f32, f32, f64); 7],
     /// the bookmark buttons over the seek bar: shown, since (game ms)
     bm_menu: (bool, f64),
-    /// "Remove all bookmarks?" was asked (the screen answers with `reset_bookmarks`)
-    pub ask_reset_bookmarks: bool, drawn_at: f64, rate_from: (f64, f64, f64), kiai_on: (bool, f64), opened: f64,
+    drawn_at: f64, rate_from: (f64, f64, f64), kiai_on: (bool, f64), opened: f64,
     tex: Tex, select_sp: Option<Sp>, texts: Texts, tip: String, coord_text: String,
     bg: Option<Arc<osm_assets::Image>>,
     pub snaking: bool, pub hit_animations: bool, pub follow_points: bool,
@@ -135,6 +150,15 @@ pub struct Editor {
     dd_set: Dropdown, dd_add: Dropdown,
     /// the View menu's switches the port only keeps (cfg EditorVideo, EditorDim, the sample names, EditorStacking)
     pub view: ViewOpts,
+    /// the open windows (the last one on top), whether they have the keyboard, the mouse button as they last saw it
+    forms: Vec<Open>, form_focus: bool, form_down: bool, form_mouse: (f32, f32),
+    /// what a question about a save goes on to
+    after: Option<After>,
+    /// the storyboard file's name when the map was loaded (its name follows the metadata)
+    osb: String,
+    pub env: Env,
+    /// timing points copied in the Timing Setup window (compose pastes them when no object was copied)
+    copied_points: Vec<osm_beatmap::TimingPoint>,
 }
 
 #[derive(Clone, Copy)]
@@ -194,12 +218,14 @@ impl Editor {
             placing: None, spinner_placing: None, preview: None,
             drag: DragKind::None, drag_from: (0.0, 0.0), drag_to: (0.0, 0.0), drag_moved: false, drag_offset: (0.0, 0.0), drag_time: 0, timeline_drag: (0, 0), drag_snapshot: None, drag_select: false, drag_point: None, resize: None,
             hovered: None, hover_point: None, ignore_drag: false, copied: vec![],
-            bm_menu: (false, f64::MIN), ask_reset_bookmarks: false, drawn_at: 0.0, tool_fade: [(0.0, 0.4, now); 4], toggle_fade: [(0.0, 0.4, now); 7], rate_from: (100.0, 100.0, f64::MIN), kiai_on: (false, f64::MIN), opened: now,
+            bm_menu: (false, f64::MIN), drawn_at: 0.0, tool_fade: [(0.0, 0.4, now); 4], toggle_fade: [(0.0, 0.4, now); 7], rate_from: (100.0, 100.0, f64::MIN), kiai_on: (false, f64::MIN), opened: now,
             tex, select_sp: sp(skin, "hitcircleselect", false), texts: Texts::new(res), tip, coord_text: String::new(), bg,
             snaking: cfg.bool("SnakingSliders", true) && cfg.bool("EditorSnakingSliders", true), hit_animations: cfg.bool("EditorHitAnimations", false), follow_points: cfg.bool("EditorFollowPoints", true), settings, clock: now,
             timing: timing::TimingPanel::new(skin, &|k| loc.get(k).cloned().unwrap_or_else(|| k.to_string())), loc, mode_changed: f64::MIN, tab_from: 0.0, mouse_held: false,
             view: ViewOpts { video: cfg.bool("EditorVideo", true), dim: cfg.bool("EditorDim", false), sample_names: true, stacking: cfg.bool("EditorStacking", true), snaking: cfg.bool("EditorSnakingSliders", true), snaking_option: cfg.bool("SnakingSliders", true) },
+            forms: vec![], form_focus: false, form_down: false, form_mouse: (0.0, 0.0), after: None, osb: String::new(), env: Env::default(), copied_points: vec![],
         };
+        ed.osb = ed.osb_name();
         // stable recomputes every slider on load (its curve type written back as what the curve is) and starts with the select tool,
         // or the circle tool on an empty map
         for i in 0..ed.objs.len() { ed.update_slider(i, None) }
@@ -214,6 +240,12 @@ impl Editor {
         // an untimed map opens in the timing mode
         if ed.bm.timing_points.is_empty() { ed.mode = Mode::Timing; ed.enter_timing() }
         ed
+    }
+
+    /// What the windows need from the game. A map without a creator opens in Song Setup.
+    pub fn set_env(&mut self, env: Env) {
+        self.env = env;
+        if self.bm.metadata.get("Creator").is_none_or(|c| c.trim().is_empty()) { self.open_song_setup(false, false) }
     }
 
     /// The map as it would be saved.
@@ -248,15 +280,18 @@ impl Editor {
 
     fn snapshot(&self) -> Snapshot {
         Snapshot { objs: self.objs.clone(), breaks: self.breaks.clone(), bookmarks: self.settings.bookmarks.clone(), tps: self.bm.timing_points.clone(),
-            sm: self.bm.difficulty.get("SliderMultiplier").copied(), tr: self.bm.difficulty.get("SliderTickRate").copied() }
+            sm: self.bm.difficulty.get("SliderMultiplier").copied(), tr: self.bm.difficulty.get("SliderTickRate").copied(), preview: self.preview_time() }
     }
+
+    /// The audio preview's time (−1: none set).
+    fn preview_time(&self) -> i32 { self.bm.general.get("PreviewTime").and_then(|v| v.trim().parse().ok()).unwrap_or(-1) }
 
     fn idx(&self, id: u64) -> Option<usize> { self.objs.iter().position(|o| o.id == id) }
 
     /// Remember the state before a change (undo).
     fn checkpoint(&mut self) {
         self.undo.push(self.snapshot());
-        if self.undo.len() > 200 { self.undo.remove(0); }
+        if self.undo.len() > 100 { self.undo.remove(0); }
         self.redo.clear();
         self.dirty = true;
     }
@@ -267,6 +302,7 @@ impl Editor {
         self.settings.bookmarks = s.bookmarks;
         self.bm.timing_points = s.tps;
         for (k, v) in [("SliderMultiplier", s.sm), ("SliderTickRate", s.tr)] { match v { Some(v) => { self.bm.difficulty.insert(k.into(), v); } None => { self.bm.difficulty.remove(k); } } }
+        self.bm.general.insert("PreviewTime".into(), s.preview.to_string());
         (self.placing, self.spinner_placing, self.hovered, self.drag_point) = (None, None, None, None);
         self.rebuild();
     }
@@ -642,7 +678,7 @@ impl Editor {
             if dd_taken { }
             else if let Some(a) = self.click_ui(mv, vw, &mut out, now, i) { let _ = a; }
             else if mv.1 <= 16.0 && mv.0 >= 0.0 && mv.0 <= 400.0 {
-                match (mv.0 / 100.0) as i32 { 0 => self.change_mode(Mode::Compose, &mut out), 1 => out.not_ported = Some("Design"), 2 => self.change_mode(Mode::Timing, &mut out), _ => out.not_ported = Some("Song Setup") }
+                match (mv.0 / 100.0) as i32 { 0 => self.change_mode(Mode::Compose), 1 => out.not_ported = Some("Design"), 2 => self.change_mode(Mode::Timing), _ => self.open_song_setup(false, true) }
             } else if in_seek { out.seek = Some(((m.0 - sx) / sw) as f64 * self.audio_len); self.drag = DragKind::Seekbar }
             // over the bookmark buttons' area (not the bar itself) clicks go nowhere while they show
             else if self.bm_menu.0 && in_seek2 { }
@@ -749,10 +785,14 @@ impl Editor {
         let bx = [175.0, 205.0, 225.0, 245.0];
         for k in 0..4 {
             if hit(&self.tex.buttons[k], vw - bx[k], 470.0, true) {
-                match k { 0 => out.test = true, 1 => { self.playing = false; out.play = Some(false); out.seek = Some(0.0) } 2 => self.toggle_pause(out), _ => if self.playing { self.toggle_pause(out) } else { out.seek = Some(0.0); self.playing = true; out.play = Some(true) } }
+                match k { 0 => self.start_test(out), 1 => { self.playing = false; out.play = Some(false); out.seek = Some(0.0) } 2 => self.toggle_pause(out), _ => if self.playing { self.toggle_pause(out) } else { out.seek = Some(0.0); self.playing = true; out.play = Some(true) } }
                 return Some(())
             }
         }
+        // the time (any mode) and the coordinates (compose) are typed in a window
+        let mut on_text = |x: f32, y: f32, t: &str, size: f32| m.0 >= x && m.0 < x + self.texts.width(t, size, 0, 480.0) && m.1 >= y && m.1 < y + size;
+        if on_text(10.0, 463.0, &forms::form_time(self.time as i32), 14.0) { self.open_goto(self.form_mouse); return Some(()) }
+        if self.mode == Mode::Compose && on_text(vw.ceil() - 50.0, 36.0, &self.coord_text, 10.0) { self.open_coords(out); return Some(()) }
         // bookmarks: add, delete, previous, next, reset
         if self.bm_menu.0 && now - self.bm_menu.1 >= 200.0 {
             let t = self.time as i32;
@@ -763,7 +803,7 @@ impl Editor {
                 Some(1) => self.bookmark_delete(),
                 Some(2) => if let Some(&b) = self.settings.bookmarks.iter().rev().find(|&&b| b < t - 500) { out.seek = Some(b as f64) },
                 Some(3) => if let Some(&b) = self.settings.bookmarks.iter().find(|&&b| b > t + 50) { out.seek = Some(b as f64) },
-                Some(_) => self.ask_reset_bookmarks = true,
+                Some(_) => self.ask("osu!", "Remove all bookmarks?", forms::OK_CANCEL, forms::BOOKMARKS),
                 None => {}
             }
             if k.is_some() { return Some(()) }
@@ -1173,20 +1213,20 @@ impl Editor {
                 "Right" => { let t = self.time as i32; if let Some(&b) = self.settings.bookmarks.iter().find(|&&b| b > t + 50) { out.seek = Some(b as f64) } }
                 "B" if i.shift => self.bookmark_delete(),
                 "B" => self.bookmark_add(),
-                "S" if !i.shift => out.save = true,
-                "S" => out.not_ported = Some("Scale by"),
-                "D" if i.shift => out.not_ported = Some("Create Polygon Circles"),
-                "F" if i.shift => out.not_ported = Some("Convert slider to stream"),
+                "S" if !i.shift => self.save(After::Shown, out),
+                "S" => self.open_scale(),
+                "D" if i.shift => self.open_polygon(),
+                "F" if i.shift => self.open_stream(),
                 "A" if i.shift => out.not_ported = Some("AiMod"),
                 "U" if i.shift => out.not_ported = Some("Upload Beatmap"),
-                "O" => out.not_ported = Some("Open Difficulty"),
+                "O" => self.open_difficulty(),
                 "L" => self.ask_revert(i.shift, out),
                 "Z" => self.undo(),
                 "Y" => self.redo(),
-                "C" => self.copy(),
+                "C" => self.copy(out),
                 "V" => self.paste(),
-                "N" => self.ask_clear(out),
-                "P" => self.timing_add(!i.shift, out),
+                "N" => self.ask_clear(),
+                "P" => self.timing_add(!i.shift),
                 "I" if !i.shift => self.timing_delete(),
                 "D1" => self.grid = GRID[0], "D2" => self.grid = GRID[1], "D3" => self.grid = GRID[2], "D4" => self.grid = GRID[3],
                 _ => {}
@@ -1209,17 +1249,20 @@ impl Editor {
         if bound("GridChange") && self.mode == Mode::Compose { self.grid = if self.grid * 2 > 32 { 4 } else { self.grid * 2 }; out.notice = Some(format!("Grid Size: {}", grid_name(self.grid))); return }
         if !i.alt {
             match k {
-                "F1" => self.change_mode(Mode::Compose, out),
+                "F1" => self.change_mode(Mode::Compose),
                 "F2" => out.not_ported = Some("Design"),
-                "F3" => self.change_mode(Mode::Timing, out),
-                "F4" => out.not_ported = Some("Song Setup"),
-                "F5" => out.test = true,
-                "F6" => out.not_ported = Some("Timing Setup"),
-                "Escape" => if self.compose_escape() { out.exit = true },
+                "F3" => self.change_mode(Mode::Timing),
+                "F4" => self.open_song_setup(false, true),
+                "F5" => self.start_test(out),
+                "F6" => self.open_timing_setup(Focus::Bpm, true),
+                "Escape" => self.escape(out),
                 _ => {}
             }
         }
     }
+
+    /// Esc: what `compose_escape` gives up, then the Difficulty window, then the editor.
+    fn escape(&mut self, out: &mut Out) { if self.compose_escape() && !self.close_difficulty() { self.leave(out) } }
 
     /// Esc in compose: drop a slider / spinner being placed, else clear the selection, else back to the select tool; then the editor exits.
     fn compose_escape(&mut self) -> bool {
@@ -1237,7 +1280,7 @@ impl Editor {
                 // the sample set: Q auto, W normal, E soft, R drum
                 match k {
                     "Q" | "W" | "E" => { let v = match k { "Q" => 0, "W" => 1, _ => 2 }; if self.dd_set.selected != Some(v) { self.key_sample_set(v, false) } return true }
-                    "R" if i.ctrl => { out.not_ported = Some("Rotate by"); return true }
+                    "R" if i.ctrl => { self.open_rotate(); return true }
                     "R" => { self.key_sample_set(3, false); return true }
                     _ => {}
                 }
@@ -1256,7 +1299,7 @@ impl Editor {
                     "OemPeriod" => { self.rotate(true); return true }
                     "D" => { self.clone_selection(); return true }
                     "V" => { self.paste(); return true }
-                    "X" => { self.copy(); self.delete_selection(); return true }
+                    "X" => { self.copy(out); self.delete_selection(); return true }
                     "A" => { self.change_tool(Tool::Select); for o in &mut self.objs { o.sel = true } self.sync_toggles(); return true }
                     _ => {}
                 }
@@ -1378,10 +1421,18 @@ impl Editor {
         self.update_slider(k, None);
     }
 
-    fn copy(&mut self) { self.copied = self.selected().into_iter().map(|k| self.objs[k].clone()).collect() }
+    /// Ctrl+C: the selection, and as text for a chat or a post: its time and combo numbers.
+    fn copy(&mut self, out: &mut Out) {
+        let sel = self.selected();
+        self.copied = sel.iter().map(|&k| self.objs[k].clone()).collect();
+        self.copied_points.clear();
+        let t = forms::form_time(sel.first().map_or(self.time as i32, |&k| self.objs[k].h.time));
+        let numbers: Vec<String> = sel.iter().map(|&k| self.scene.objs[k].combo_no.to_string()).collect();
+        out.clip = Some(if sel.is_empty() { format!("{t} - ") } else { format!("{t} ({}) - ", numbers.join(",")) });
+    }
 
     fn paste(&mut self) {
-        if self.copied.is_empty() { return }
+        if self.copied.is_empty() { return self.paste_points() }
         self.checkpoint();
         self.select_none();
         let mut c = self.copied.clone();
@@ -1434,8 +1485,8 @@ impl Editor {
         if let Some((k, _)) = near { self.checkpoint(); self.settings.bookmarks.remove(k); }
     }
 
-    /// "Remove all bookmarks?" answered yes.
-    pub fn reset_bookmarks(&mut self) { self.checkpoint(); self.settings.bookmarks.clear() }
+    /// "Remove all bookmarks?" answered OK.
+    fn reset_bookmarks(&mut self) { self.checkpoint(); self.settings.bookmarks.clear() }
 
     fn seek_timing_point(&mut self, dir: i32, out: &mut Out) {
         let t = self.time as i32 as f64 + 5.0;
@@ -1479,7 +1530,7 @@ impl Editor {
         if self.mode == Mode::Compose { self.draw_compose(&mut cv, now, w, h, mouse) }
         if self.mode == Mode::Timing { self.draw_timing(&mut cv, w, h) }
         // the bottom bar: time, percentage, rate, buttons, kiai alert
-        let time_text = if t >= 0 { format!("{:02}:{:02}:{:03}", t / 60000, t % 60000 / 1000, t.max(0) % 1000) } else { format!("-{:02}:{:02}:{:03}", -t / 60000, -t % 60000 / 1000, (-t).max(0) % 1000) };
+        let time_text = forms::form_time(t);
         let pct = if t < 0 { "intro".to_string() } else if t as f64 > self.audio_len { "outro".into() } else { format!("{:.1}%", t as f64 / self.audio_len * 100.0) };
         if let Some(img) = self.texts.img(&time_text, 14.0, 0, false, h as f32) { put(&mut cv, &img, (10.0, 463.0), (0.0, 0.0), [255; 3], 1.0) }
         if let Some(img) = self.texts.img(&pct, 12.0, 0, false, h as f32) { put(&mut cv, &img, (70.0, 465.0), (0.0, 0.0), [255; 3], 1.0) }
@@ -1578,7 +1629,7 @@ impl Editor {
         if self.mode == Mode::Compose { self.draw_breaks(cv, w, h, true) }
         if self.mode == Mode::Timing { self.draw_timing_markers(cv, w, h) }
         // timing lines and the preview point (not in timing), the centre line, beat ticks, bookmarks
-        let pv = self.bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
+        let pv = self.preview_time();
         if self.mode != Mode::Timing && pv >= 0 && pv >= left && pv <= right { let x = self.time_to_x(pv as f64, w, h); Self::line(cv, (x, y0), (x, bottom), [255, 247, 17, 150]) }
         for p in self.tps().iter().filter(|_| self.mode != Mode::Timing) {
             if p.time >= left as f64 && p.time <= right as f64 {
@@ -1633,7 +1684,7 @@ impl Editor {
         for b in &self.bm.breaks { Self::quad(cv, (pos(b.0 as f64), y + sh * 0.4), (pos(b.1 as f64), y + sh * 0.6), [255, 255, 255, 140]) }
         let mid = y + (sh / 2.0).trunc();
         Self::line(cv, (x, mid), (x + sw, mid), [255, 255, 255, 128]);
-        let pv = self.bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
+        let pv = self.preview_time();
         if pv >= 0 { Self::line(cv, (pos(pv as f64), y), (pos(pv as f64), y + sh), [255, 247, 17, 150]) }
         for &b in &self.settings.bookmarks { Self::line(cv, (pos(b as f64), mid), (pos(b as f64), y + sh), [58, 110, 170, 240]) }
         for p in &tps { Self::line(cv, (pos(p.time), y), (pos(p.time), mid), if p.uninherited { [180, 20, 20, 150] } else { [156, 255, 0, 100] }) }
@@ -1713,7 +1764,7 @@ impl Editor {
     }
 
     /// The mode a reloaded map goes back to (no tab animation).
-    pub fn enter_mode(&mut self, m: Mode) { self.change_mode(m, &mut Out::default()); self.mode_changed = f64::MIN }
+    pub fn enter_mode(&mut self, m: Mode) { self.change_mode(m); self.mode_changed = f64::MIN }
 
     /// The playfield's objects as the editor shows them (stable's editor transforms: without hit animations a passed circle turns
     /// white and fades out over 800 ms; selected objects get a selection ring, a selected slider a blue body border).
@@ -1828,12 +1879,12 @@ fn centre(cv: &mut Canvas, s: &Sp, x: f32, y: f32, r: f32, scale: f32, tint: [u8
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    const MAP: &str = "osu file format v14\n\n[General]\nAudioFilename: a.mp3\n\n[Difficulty]\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n";
+    pub(super) const MAP: &str = "osu file format v14\n\n[General]\nAudioFilename: a.mp3\n\n[Difficulty]\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n";
 
-    fn editor(src: &str) -> Editor {
+    pub(super) fn editor(src: &str) -> Editor {
         let res = osm_assets::builtin();
         let builtin: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: false };

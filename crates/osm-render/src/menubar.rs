@@ -283,7 +283,7 @@ fn box_(cv: &mut Canvas, r: [f32; 4], fill: [f32; 3], border: [f32; 3], s: f32) 
 }
 
 /// A line `t` px thick.
-fn thick(cv: &mut Canvas, a: (f32, f32), b: (f32, f32), t: f32, rgb: [f32; 3]) {
+pub(crate) fn thick(cv: &mut Canvas, a: (f32, f32), b: (f32, f32), t: f32, rgb: [f32; 3]) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l = dx.hypot(dy).max(0.001);
     let (nx, ny) = (-dy / l * t / 2.0, dx / l * t / 2.0);

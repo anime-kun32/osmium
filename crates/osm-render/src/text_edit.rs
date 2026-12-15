@@ -40,7 +40,7 @@ static COPIED: Mutex<Option<String>> = Mutex::new(None);
 pub fn take_copied() -> Option<String> { COPIED.lock().unwrap().take() }
 /// Put `s` on the clipboard at the next window update.
 #[cfg(feature = "window")]
-pub(crate) fn copy_text(s: String) { *COPIED.lock().unwrap() = Some(s) }
+pub fn copy_text(s: String) { *COPIED.lock().unwrap() = Some(s) }
 
 /// One box's caret, selection anchor (char indices) and undo state, kept next to its text.
 #[derive(Default)]
@@ -90,6 +90,12 @@ impl TextEdit {
 
     /// Put the caret at `at` (characters), nothing selected.
     pub fn set_caret(&mut self, text: &str, at: usize) { self.reset(text); self.caret = at.min(text.chars().count()); self.anchor = self.caret }
+
+    /// Select the characters from `anchor` to the caret `at`.
+    pub(crate) fn select(&mut self, text: &str, anchor: usize, at: usize) { self.set_caret(text, at); self.anchor = anchor.min(text.chars().count()) }
+
+    /// The caret goes to `at`, the selection reaching from where it was started (a mouse drag).
+    pub(crate) fn extend(&mut self, text: &str, at: usize) { if text == self.seen { self.caret = at.min(text.chars().count()); self.run = Run::None } }
 
     fn reset(&mut self, text: &str) {
         self.caret = text.chars().count();

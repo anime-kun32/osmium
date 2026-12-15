@@ -1,11 +1,8 @@
 //! The editor's menu (stable's EditorControl menu strip): its items with their checks and enabled states as stable sets them when a
 //! menu opens, and what each one does.
+use super::forms::{OK_CANCEL, YES_NO, YES_NO_CANCEL};
 use super::*;
 use crate::menubar::{Entry, Item};
-
-/// A yes / no (or OK / Cancel) question the screen asks (stable's MessageBox), answered with `Editor::answered(id)` on yes / OK.
-pub struct Ask { pub text: String, pub ok_cancel: bool, /// Yes / No / Cancel
-    pub cancel: bool, pub id: u32 }
 
 // item ids (0: none, for menus with a drop-down)
 const CLEAR: u32 = 1; const OPEN_EDIT: u32 = 2; const OPEN_REF: u32 = 3; const SAVE: u32 = 4; const SAVE_AS: u32 = 5; const REVERT: u32 = 6;
@@ -39,12 +36,7 @@ impl Editor {
         let it = |id: u32, k: &str, sc: &'static str| Item::new(id, self.l(k), sc);
         let sel = self.mode == Mode::Compose && !self.selected().is_empty();
         let compose = self.mode == Mode::Compose;
-        let osb = self.path.parent().is_some_and(|d| {
-            let m = |k: &str| self.bm.metadata.get(k).map_or("", |s| s.as_str());
-            let audio = self.bm.general.get("AudioFilename").map_or("", |a| a.trim());
-            let stem = std::path::Path::new(audio).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-            crate::storyboard::find_ci(d, &osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), &stem)).is_some()
-        });
+        let osb = self.path.parent().is_some_and(|d| crate::storyboard::find_ci(d, &self.osb_name()).is_some());
         let (map_id, _) = self.map_ids();
         let meter = self.active_point().map_or(4, |p| p.meter);
         let single_slider = { let s = self.selected(); s.len() == 1 && matches!(self.objs[s[0]].h.kind, Kind::Slider { .. }) };
@@ -115,7 +107,7 @@ impl Editor {
         ]
     }
 
-    fn ask(&self, out: &mut Out, key: &str, ok_cancel: bool, id: u32) { out.ask = Some(Ask { text: self.l(key), ok_cancel, cancel: false, id }) }
+    fn ask_key(&mut self, key: &str, ok_cancel: bool, id: u32) { let t = self.l(key); self.ask("osu!", &t, if ok_cancel { OK_CANCEL } else { YES_NO }, id) }
 
     /// A menu item was picked.
     pub fn menu_pick(&mut self, id: u32, out: &mut Out) {
@@ -123,12 +115,12 @@ impl Editor {
         let web = crate::bancho::web("osu");
         let (map_id, set_id) = self.map_ids();
         match id {
-            CLEAR => self.ask_clear(out),
-            OPEN_EDIT | OPEN_REF => out.not_ported = Some("Open Difficulty"),
-            SAVE => out.save = true,
-            SAVE_AS => out.not_ported = Some("Create a new Difficulty"),
+            CLEAR => self.ask_clear(),
+            OPEN_EDIT | OPEN_REF => self.open_difficulty(),
+            SAVE => self.save(After::Shown, out),
+            SAVE_AS => self.open_song_setup(true, false),
             REVERT | REVERT_FULL => self.ask_revert(id == REVERT_FULL, out),
-            TEST => out.test = true,
+            TEST => self.start_test(out),
             AIMOD => out.not_ported = Some("AiMod"),
             UPLOAD => out.not_ported = Some("Upload Beatmap"),
             EXPORT => out.not_ported = Some("Export Package"),
@@ -136,18 +128,12 @@ impl Editor {
             BMS => out.big = Some((self.l("EditorControl_OnlyAvailableForMania"), 2000.0)),
             SONG_FOLDER => out.open = self.path.parent().map(|d| (d.to_string_lossy().into_owned(), false)),
             OSU_TEXT => out.open = Some((self.path.to_string_lossy().into_owned(), true)),
-            OSB_TEXT => {
-                let m = |k: &str| self.bm.metadata.get(k).map_or("", |s| s.as_str());
-                let audio = self.bm.general.get("AudioFilename").map_or("", |a| a.trim());
-                let stem = std::path::Path::new(audio).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-                let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), &stem);
-                out.open = self.path.parent().and_then(|d| crate::storyboard::find_ci(d, &name)).map(|p| (p.to_string_lossy().into_owned(), true));
-            }
-            EXIT => if self.compose_escape() { out.exit = true },
+            OSB_TEXT => out.open = self.path.parent().and_then(|d| crate::storyboard::find_ci(d, &self.osb_name())).map(|p| (p.to_string_lossy().into_owned(), true)),
+            EXIT => self.escape(out),
             UNDO => self.undo(),
             REDO => self.redo(),
-            CUT => if !self.selected().is_empty() { self.copy(); self.delete_selection() },
-            COPY => self.copy(),
+            CUT => if !self.selected().is_empty() { self.copy(out); self.delete_selection() },
+            COPY => self.copy(out),
             PASTE => self.paste(),
             DELETE => self.delete_selection(),
             SELECT_ALL => if self.mode == Mode::Compose { self.change_tool(Tool::Select); for o in &mut self.objs { o.sel = true } self.sync_toggles() },
@@ -157,20 +143,20 @@ impl Editor {
             FLIP_V => self.flip(false),
             ROT_CW => self.rotate(true),
             ROT_ACW => self.rotate(false),
-            ROTATE_BY => out.not_ported = Some("Rotate by"),
-            SCALE_BY => out.not_ported = Some("Scale by"),
+            ROTATE_BY => self.open_rotate(),
+            SCALE_BY => self.open_scale(),
             RESET_SEL_SAMPLES => { let s = self.selected(); self.reset_samples(&s) }
-            RESET_ALL_SAMPLES => self.ask(out, "EditorControl_ResetSamplesWarning", true, RESET_ALL_SAMPLES),
+            RESET_ALL_SAMPLES => self.ask_key("EditorControl_ResetSamplesWarning", true, RESET_ALL_SAMPLES),
             RESET_COMBO => if self.objs.iter().any(|o| o.h.combo_skip > 0) { self.checkpoint(); for o in &mut self.objs { o.h.combo_skip = 0 } self.rebuild() },
             RESET_BREAKS => self.reset_breaks(),
             NUDGE_BACK => self.nudge(-1),
             NUDGE_FWD => self.nudge(1),
-            COMPOSE => self.change_mode(Mode::Compose, out),
+            COMPOSE => self.change_mode(Mode::Compose),
             DESIGN => out.not_ported = Some("Design"),
-            TIMING => self.change_mode(Mode::Timing, out),
-            SONG_SETUP => out.not_ported = Some("Song Setup"),
-            TIMING_SETUP | TIMING_SETUP2 => out.not_ported = Some("Timing Setup"),
-            VOLUME => out.not_ported = Some("Volume"),
+            TIMING => self.change_mode(Mode::Timing),
+            SONG_SETUP => self.open_song_setup(false, true),
+            TIMING_SETUP | TIMING_SETUP2 => self.open_timing_setup(Focus::Bpm, true),
+            VOLUME => self.open_volume(),
             g if (GRID..GRID + 4).contains(&g) => { self.grid = [32, 16, 8, 4][(g - GRID) as usize]; out.big = Some((format!("Grid Size: {}", super::grid_name(self.grid)), 1000.0)) }
             VIDEO => self.view.video = !self.view.video,
             DIM => self.view.dim = !self.view.dim,
@@ -182,25 +168,26 @@ impl Editor {
             d if (DIVISOR + 1..=DIVISOR + 16).contains(&d) => self.set_divisor((d - DIVISOR) as i32),
             r if (RATE..RATE + 4).contains(&r) => { let v = 25.0 * (r - RATE + 1) as f64; self.set_rate(v, now); out.rate = Some(v) }
             GRID_SNAPPING => { let i = In::default(); self.toggle(GRID_SNAP, now, &i) }
-            POLYGON => out.not_ported = Some("Create Polygon Circles"),
-            STREAM => out.not_ported = Some("Convert slider to stream"),
+            POLYGON => self.open_polygon(),
+            STREAM => self.open_stream(),
             LIVE => out.not_ported = Some("Live mapping"),
             SAMPLE_IMPORT => {}
-            MOVE_ELEMENTS | MOVE_NOTES => out.not_ported = Some("Move in time"),
+            MOVE_ELEMENTS => out.not_ported = Some("Move in time"),
+            MOVE_NOTES => self.open_move_notes(),
             SIG_44 => self.set_meter(4),
             SIG_34 => self.set_meter(3),
             METRONOME => self.timing.metronome = !self.timing.metronome,
-            ADD_TIMING => self.timing_add(true, out),
-            ADD_INHERITED => self.timing_add(false, out),
-            RESET_SECTION => self.ask(out, "EditorControl_ResetCurrentTimingWarning", false, RESET_SECTION),
+            ADD_TIMING => self.timing_add(true),
+            ADD_INHERITED => self.timing_add(false),
+            RESET_SECTION => self.ask_key("EditorControl_ResetCurrentTimingWarning", false, RESET_SECTION),
             DELETE_TIMING => self.timing_delete(),
-            RESNAP_SECTION => if self.syncing() { self.ask(out, "EditorControl_SnapNotesCurrentTimingWarning", false, RESNAP_SECTION) } else { out.message = Some(self.l("EditorControl_OneSectionRequiredWarning")) },
-            RESNAP_ALL => self.ask(out, "EditorControl_SnapAllNotesWarning", false, RESNAP_ALL),
-            RECALC_SLIDERS => self.ask(out, "EditorControl_RecalculateSlidersMessage", true, RECALC_SLIDERS),
-            DELETE_ALL_TIMING => self.ask(out, "EditorControl_ResetTimingsWarning", false, DELETE_ALL_TIMING),
+            RESNAP_SECTION => if self.syncing() { self.ask_key("EditorControl_SnapNotesCurrentTimingWarning", false, RESNAP_SECTION) } else { let t = self.l("EditorControl_OneSectionRequiredWarning"); self.say(&t) },
+            RESNAP_ALL => self.ask_key("EditorControl_SnapAllNotesWarning", false, RESNAP_ALL),
+            RECALC_SLIDERS => self.ask_key("EditorControl_RecalculateSlidersMessage", true, RECALC_SLIDERS),
+            DELETE_ALL_TIMING => self.ask_key("EditorControl_ResetTimingsWarning", false, DELETE_ALL_TIMING),
             PREVIEW_POINT => {
                 let t = self.time as i32;
-                let pv = self.bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
+                let pv = self.preview_time();
                 if t >= 0 && t != pv { self.checkpoint(); self.bm.general.insert("PreviewTime".into(), t.to_string()); }
             }
             WEB_INFO => out.open = Some((format!("{web}/beatmaps/{map_id}"), false)),
@@ -213,13 +200,15 @@ impl Editor {
     }
 
     /// Ctrl+N / Clear All Notes: asks first (OK / Cancel) when there are objects.
-    pub(super) fn ask_clear(&mut self, out: &mut Out) {
-        if !self.objs.is_empty() { out.ask = Some(Ask { text: "Are you sure you want to clear all objects in the current difficulty?".into(), ok_cancel: true, cancel: false, id: CLEAR }) }
+    pub(super) fn ask_clear(&mut self) {
+        if !self.objs.is_empty() { self.ask("osu!", "Are you sure you want to clear all objects in the current difficulty?", OK_CANCEL, CLEAR) }
     }
 
-    /// Ctrl+L / Revert to Saved (`full`: the map's skin is loaded again too): unsaved changes ask first (Yes / No / Cancel).
+    /// Ctrl+L / Revert to Saved (`full`: the map's skin is loaded again too): changes ask first (Yes / No / Cancel).
     pub(super) fn ask_revert(&mut self, full: bool, out: &mut Out) {
-        if self.dirty { out.ask = Some(Ask { text: self.l("Editor_FileOperations_RevertFileToLastSavedState"), ok_cancel: false, cancel: true, id: if full { REVERT_FULL } else { REVERT } }) }
+        // (what counts is whether a save would change the file)
+        let same = std::fs::read(&self.path).is_ok_and(|b| osm_beatmap::decode(&b) == self.save_text());
+        if !same { let t = self.l("Editor_FileOperations_RevertFileToLastSavedState"); self.ask("osu!", &t, YES_NO_CANCEL, if full { REVERT_FULL } else { REVERT }) }
         else { out.revert = Some(full) }
     }
 
@@ -256,25 +245,38 @@ impl Editor {
 
     /// Time signature: the active timing point and the inherited ones after it up to the one in effect.
     fn set_meter(&mut self, m: i32) {
-        let (Some(a), Some(b)) = (self.active_index(), self.active_any_index()) else { return };
+        if self.tps().is_empty() { return }
         self.checkpoint();
-        for p in &mut self.bm.timing_points[a..=b.max(a)] { p.meter = m }
+        self.fix_meters(Some(m));
         self.rebuild();
+    }
+
+    /// The active timing point and the inherited ones after it, up to the one in effect, get its time signature (or `m`).
+    pub(super) fn fix_meters(&mut self, m: Option<i32>) {
+        let (Some(a), Some(b)) = (self.active_index(), self.active_any_index()) else { return };
+        let m = m.unwrap_or(self.tps()[a].meter);
+        for p in &mut self.bm.timing_points[a..=b.max(a)] { p.meter = m }
     }
 
     /// Resnap (stable's BeatSnapSong at the beat snap divisor): object starts (and spinner ends) to the nearest grid line of their timing
     /// section; `current`: one section only, which stable takes as the timing point that is the first control point (so with an
     /// inherited point first, nothing happens).
     fn resnap(&mut self, current: bool) {
+        self.checkpoint();
+        self.snap_objects(current, self.divisor);
+        self.rebuild();
+    }
+
+    /// `resnap` at 1/`div`.
+    pub(super) fn snap_objects(&mut self, current: bool, div: i32) {
         let reds: Vec<osm_beatmap::TimingPoint> = self.tps().iter().filter(|p| p.uninherited).cloned().collect();
         if reds.is_empty() { return }
         let first = if current { match reds.iter().position(|p| *p == self.tps()[0]) { Some(i) => i, None => return } } else { 0 };
         let last = if current { first + 1 } else { reds.len() };
         let (from, to) = (reds[first].time, if last == reds.len() { self.audio_len } else { reds[last].time });
-        let div = self.divisor as f64;
+        let div = div as f64;
         let snap = |t: f64, cp: &osm_beatmap::TimingPoint| { let step = cp.beat_length / div; cp.time + ((t - cp.time) / step).round_ties_even() * step };
         let point = |t: f64| if current { &reds[first] } else { reds.iter().rfind(|p| p.time <= t).unwrap_or(&reds[0]) };
-        self.checkpoint();
         for k in 0..self.objs.len() {
             let t = self.objs[k].h.time as f64;
             if t < from || t > to { continue }
@@ -282,6 +284,5 @@ impl Editor {
             self.objs[k].h.time = snap(t, &cp) as i32;
             if let Kind::Spinner { end_time } | Kind::Hold { end_time } = &mut self.objs[k].h.kind { *end_time = snap(*end_time as f64, &cp) as i32 }
         }
-        self.rebuild();
     }
 }

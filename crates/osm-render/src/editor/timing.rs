@@ -66,7 +66,8 @@ pub(crate) fn tap_fit(taps: &mut Vec<i32>) -> Option<(f64, f64, f64)> {
 pub(crate) struct TimingPanel { pub move_notes: Checkbox, boxes: (Option<Sp>, Option<Sp>), window_bg: Option<Sp>, selector: Option<Sp>, left: Option<Sp>, right: Option<Sp>, manual: Option<Sp>,
     metro_bg: Option<Sp>, beat_light: Option<Sp>, timing_info: Option<Sp>, pub(super) caps: Option<(Sp, Sp, Sp)>,
     /// a BPM / offset change waiting for the mouse button's release: (timing point index, beat length and offset before it)
-    pending: Option<(usize, f64, f64, bool, bool)>, slider_pending: bool,
+    pending: Option<(usize, f64, f64, bool, bool)>, /// a slider velocity (true) or tick rate change waiting for it
+    slider_pending: Option<bool>,
     taps: Vec<i32>, /// the Timing menu's "Metronome Clicks"
     pub metronome: bool, last_beat: i64, last2x: i64, last3x: i64, disable_count: i32,
     /// the timeline was zoomed out for this mode (×0.4 on entering, undone on leaving)
@@ -78,7 +79,7 @@ impl TimingPanel {
         Self { move_notes: Checkbox::new((145.0, 216.0), loc("EditorModeTiming_MoveAlreadyPlacedNotes"), true), boxes: Checkbox::boxes(skin), window_bg: b("editor-timing-window-bg"),
             selector: b("editor-beat-selector-back"), left: b("editor-beat-selector-buttonleft"), right: b("editor-beat-selector-buttonright"), manual: b("editor-timing-manual"),
             metro_bg: b("editor-metronome-bg"), beat_light: b("editor-metronome-beat-lighting"), timing_info: sp(skin, "editor-timeline-timinginfo", false), caps: crate::dialog::button_caps(skin),
-            pending: None, slider_pending: false, taps: vec![], metronome: true, last_beat: 0, last2x: 0, last3x: 0, disable_count: 0, zoomed: false }
+            pending: None, slider_pending: None, taps: vec![], metronome: true, last_beat: 0, last2x: 0, last3x: 0, disable_count: 0, zoomed: false }
     }
 }
 
@@ -110,10 +111,9 @@ impl Editor {
     }
 
     /// stable's mode change: refused without timing points; leaving / entering timing adjusts the timeline zoom.
-    pub(super) fn change_mode(&mut self, m: Mode, out: &mut Out) {
+    pub(super) fn change_mode(&mut self, m: Mode) {
         if self.tps().is_empty() && m != Mode::Timing {
-            out.message = Some(String::from("Please time the song first!  This is imperative to creating a good beatmap.  Read the guide on the site if you don't understand timing, or ask in the Beatmap Help forum."));
-            return;
+            return self.say("Please time the song first!  This is imperative to creating a good beatmap.  Read the guide on the site if you don't understand timing, or ask in the Beatmap Help forum.");
         }
         if m == self.mode { return }
         if self.mode == Mode::Timing { self.leave_timing() }
@@ -127,23 +127,48 @@ impl Editor {
     /// slider velocity / tick rate change rebuilds the sliders.
     pub(super) fn apply_timing_changes(&mut self, force: bool) {
         if !force && self.mouse_held { return }
-        if let Some((k, bl0, off0, bpm, off)) = self.timing.pending.take() {
-            if self.timing.move_notes.on && k < self.tps().len() {
-                let p = self.tps()[k].clone();
-                let next = self.tps().iter().skip(k + 1).find(|q| q.uninherited).map_or(self.audio_len, |q| q.time);
-                let (diff, ratio) = ((p.time - off0) as i32, p.beat_length / bl0);
-                let in_section: Vec<usize> = (0..self.objs.len()).filter(|&i| (self.objs[i].h.time as f64) < next && self.objs[i].h.time as f64 >= off0).collect();
-                for i in in_section {
-                    let t = self.objs[i].h.time;
-                    let nt = if bpm { ((t as f64 - p.time) * ratio + p.time) as i32 } else { t };
-                    let nt = if off { nt + diff } else { nt };
-                    self.shift_time(i, nt - t);
-                }
-            }
-            let _ = (bpm, off);
+        if let Some((_, bl0, off0, bpm, off)) = self.timing.pending.take() {
+            if self.timing.move_notes.on { if off { self.move_section(off0) } if bpm { self.stretch_section(bl0, off0) } }
             self.rebuild();
         }
-        if std::mem::take(&mut self.timing.slider_pending) { self.rebuild() }
+        if let Some(velocity) = self.timing.slider_pending.take() { if velocity { self.relength_sliders() } self.rebuild() }
+    }
+
+    /// The notes of the active timing section, taken from its old offset on, up to the next timing point.
+    fn section_notes(&self, from: f64) -> Vec<usize> {
+        let Some(k) = self.active_index() else { return vec![] };
+        let next = self.tps().iter().skip(k + 1).find(|q| q.uninherited).map_or(self.audio_len, |q| q.time);
+        (0..self.objs.len()).filter(|&i| (self.objs[i].h.time as f64) < next && self.objs[i].h.time as f64 >= from).collect()
+    }
+
+    /// The active section's offset was `off0`: its notes move along.
+    fn move_section(&mut self, off0: f64) {
+        let Some(p) = self.active_point() else { return };
+        let diff = (p.time - off0) as i32;
+        for i in self.section_notes(off0) { self.shift_time(i, diff) }
+    }
+
+    /// The active section's beat length was `bl0`: its notes stay on their beats.
+    fn stretch_section(&mut self, bl0: f64, off0: f64) {
+        let Some(p) = self.active_point().cloned().filter(|_| bl0 != 0.0) else { return };
+        for i in self.section_notes(off0) { let t = self.objs[i].h.time; self.shift_time(i, ((t as f64 - p.time) * (p.beat_length / bl0) + p.time) as i32 - t) }
+    }
+
+    /// Timing Setup's "Scale objects to new timing": the notes follow the active section's offset and (when the panel moves notes at
+    /// all) its BPM.
+    pub(super) fn scale_section(&mut self, bl0: f64, off0: f64) {
+        self.move_section(off0);
+        if self.timing.move_notes.on { self.stretch_section(bl0, off0) }
+    }
+
+    /// The sliders from the active timing point to the control point after it get a new length, snapped to the beat snap divisor.
+    pub(super) fn relength_sliders(&mut self) {
+        let Some(a) = self.active_index() else { return };
+        let (from, to) = (self.tps()[a].time as i32, self.tps().get(a + 1).map_or(self.audio_len, |p| p.time) as i32);
+        for k in 0..self.objs.len() {
+            if self.objs[k].h.time < from || self.end_time(k) > to { continue }
+            if let Kind::Slider { length, .. } = &mut self.objs[k].h.kind { *length = 0.0; self.update_slider(k, None) }
+        }
     }
 
     fn timing_change_start(&mut self) {
@@ -179,7 +204,7 @@ impl Editor {
     fn sort_timing(&mut self) {
         // (the pending change follows its point)
         let key = self.timing.pending.map(|p| self.bm.timing_points[p.0].clone());
-        self.bm.timing_points.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+        self.bm.timing_points.sort_by(|a, b| a.time.total_cmp(&b.time).then(b.uninherited.cmp(&a.uninherited)));
         if let (Some(p), Some(k)) = (self.timing.pending.as_mut(), key) { if let Some(n) = self.bm.timing_points.iter().position(|q| *q == k) { p.0 = n } }
     }
 
@@ -196,7 +221,7 @@ impl Editor {
             self.checkpoint();
             self.bm.difficulty.insert("SliderTickRate".into(), tr.trunc() + if up { 1.0 } else { -1.0 });
         }
-        self.timing.slider_pending = true;
+        self.timing.slider_pending = Some(velocity);
     }
 
     /// A tap (T, or the button): the music starts from the top if it isn't playing; from 8 taps on the active timing point takes the
@@ -253,18 +278,30 @@ impl Editor {
 
     /// Ctrl+P: a timing point (uninherited) at now with the active beat length; Ctrl+Shift+P an inherited one with the active point's
     /// (not before the first point). Both copy the volume, meter and kiai in effect.
-    pub(super) fn timing_add(&mut self, uninherited: bool, out: &mut Out) {
-        if !self.syncing() { return }
-        if !uninherited && self.time < self.tps()[0].time { return }
-        let (ai, ak) = (self.active_index().unwrap(), self.active_any_index().unwrap());
-        let (a, any) = (self.tps()[ai].clone(), self.tps()[ak].clone());
+    pub(super) fn timing_add(&mut self, uninherited: bool) {
+        if self.syncing() {
+            if !uninherited && self.time < self.tps()[0].time { return }
+            let (ai, ak) = (self.active_index().unwrap(), self.active_any_index().unwrap());
+            let (a, any) = (self.tps()[ai].clone(), self.tps()[ak].clone());
+            self.checkpoint();
+            self.bm.timing_points.push(osm_beatmap::TimingPoint { time: self.time as i32 as f64, beat_length: if uninherited { a.beat_length } else { any.beat_length }, uninherited, effects: any.effects & 1, ..any });
+            self.sort_timing();
+            self.rebuild();
+        }
+        // (outside the timing mode, and for an inherited one, the Timing Setup window opens on the new point)
+        if !uninherited || self.mode != Mode::Timing { self.open_timing_setup(Focus::Samples, true) }
+    }
+
+    /// Ctrl+V with timing points copied: they go in at the current time.
+    pub(super) fn paste_points(&mut self) {
+        if self.copied_points.is_empty() || !self.syncing() { return }
         self.checkpoint();
-        self.bm.timing_points.push(osm_beatmap::TimingPoint { time: self.time as i32 as f64, beat_length: if uninherited { a.beat_length } else { any.beat_length }, meter: any.meter, sample_set: any.sample_set, sample_index: any.sample_index,
-            volume: any.volume, uninherited, effects: any.effects & 1 });
-        self.sort_timing();
+        let by = self.time as i32 as f64 - self.copied_points[0].time;
+        for mut p in self.copied_points.clone() {
+            p.time += by;
+            if p.uninherited || self.time >= self.tps()[0].time { self.bm.timing_points.push(p); self.sort_timing() }
+        }
         self.rebuild();
-        // (outside the timing mode stable opens its Timing Setup window on the new point)
-        if !uninherited || self.mode != Mode::Timing { out.not_ported = Some("Timing Setup") }
     }
 
     /// Ctrl+I: the control point in effect goes (not the only timing point, nor without timing).
@@ -312,8 +349,9 @@ impl Editor {
                 }
             }
         }
-        // the BPM / offset values and the manual button open stable's Timing Setup window
-        if hit_c(&self.timing.manual, 455.0, 146.0) || ((m.0 - 324.0).abs() < 30.0 && ((m.1 - 130.0).abs() < 8.0 || (m.1 - 196.0).abs() < 8.0)) { out.not_ported = Some("Timing Setup"); return true }
+        // the BPM / offset values and the manual button open the Timing Setup window
+        if hit_c(&self.timing.manual, 455.0, 146.0) { self.open_timing_setup(Focus::List, true); return true }
+        for (y, focus) in [(130.0, Focus::Bpm), (196.0, Focus::Offset)] { if (m.0 - 324.0).abs() < 30.0 && (m.1 - y).abs() < 8.0 { self.open_timing_setup(focus, false); return true } }
         let lw = self.texts.width(&self.timing.move_notes.label, 15.0, 0, 480.0);
         if self.timing.move_notes.hit(m, lw) { let now = self.clock; self.timing.move_notes.click(now, &mut out.sounds); return true }
         // the tap window (top-right anchored): Tap (136 x 25 at 140, 34 from the right) and Reset (58 x 58 at 197, 4)

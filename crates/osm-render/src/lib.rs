@@ -17,6 +17,7 @@ pub mod countdown;
 pub mod crash;
 pub mod dialog;
 pub mod editor;
+pub mod form;
 pub mod menubar;
 pub mod extras;
 pub mod direct;

@@ -19,8 +19,8 @@ RuntimeHelpers.RunModuleConstructor(asm.ManifestModule.ModuleHandle);
 File.WriteAllText(args[1], new ResourceManager("osu.Properties.Resources", asm).GetString("en"));
 File.WriteAllText(args[2], FindVersion(asm));
 if (args.Length > 3) WriteImages(asm, args[3], "updater_logo", "updater_grid1");
-// the crash window's picture, next to the table
-WriteImages(asm, Path.GetDirectoryName(Path.GetFullPath(args[1]))!, "osu_crash");
+// the crash window's picture and the editor dialogs' ones, next to the table
+WriteImages(asm, Path.GetDirectoryName(Path.GetFullPath(args[1]))!, "osu_crash", "glassbutton", "redbullet", "greenbullet", "add", "sub");
 
 // Image resources as their files. They are serialized Bitmaps, which this runtime can't build on every OS: the image file inside the
 // resource's raw data is found by its signature instead. The data comes from whichever loaded assembly holds the game's resources once

@@ -119,7 +119,7 @@ pub fn run(a: &[String]) {
         return;
     }
     if a.first().map(String::as_str) == Some("--edit") {
-        // osmium --edit <map.osu> <time_ms> <out.ppm> [w h]   (an editor frame; OSM_EDIT_KEYS="ctrl+A,D3,...": keys pressed first, OSM_EDIT_CLICK=x,y: a click, OSM_EDIT_MOUSE=x,y: the mouse)
+        // osmium --edit <map.osu> <time_ms> <out.ppm> [w h]   (an editor frame; OSM_EDIT_KEYS="ctrl+A,ctrl+shift+D,D3,@100:200,...": keys pressed first, @x:y a click in the editor's own windows, #id a menu item, OSM_EDIT_CLICK=x,y: a click, OSM_EDIT_MOUSE=x,y: the mouse)
         use osm_assets::{Resources, SkinLookup};
         let res: Vec<Resources> = osm_assets::builtin();
         let builtin: Vec<&Resources> = res.iter().collect();
@@ -133,11 +133,22 @@ pub fn run(a: &[String]) {
         ed.set_time(a[2].parse().expect("time_ms"));
         let mouse = std::env::var("OSM_EDIT_MOUSE").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).unwrap_or((0.0, 0.0));
         let binds: Vec<(&'static str, &'static str)> = osm_render::bindings::LIST.iter().map(|l| (l.0, l.2)).collect();
+        ed.set_env(osm_render::editor::Env { user: "Player".into(), skins: vec!["Default".into()], combo: sprites.combo.clone(), volumes: (80, 80) });
+        let mut clock = 0.0;
+        let mut form = |ed: &mut osm_render::editor::Editor, i: osm_render::form::In| { clock += 100.0; ed.update_forms(&osm_render::form::In { now: clock, frame: (w as f32, h as f32), scale: 1.0, ..i }, &mut Default::default()) };
         for k in std::env::var("OSM_EDIT_KEYS").unwrap_or_default().split(',').filter(|k| !k.is_empty()) {
+            if let Some(m) = k.strip_prefix('@').and_then(|m| { let (x, y) = m.split_once(':')?; Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)) }) {
+                for down in [false, true, false] { form(&mut ed, osm_render::form::In { mouse: m, down, ..Default::default() }); }
+                continue;
+            }
+            if let Some(id) = k.strip_prefix('#').and_then(|i| i.parse().ok()) { ed.menu_pick(id, &mut Default::default()); continue }
             let (ctrl, k) = match k.strip_prefix("ctrl+") { Some(k) => (true, k), None => (false, k) };
+            let (shift, k) = match k.strip_prefix("shift+") { Some(k) => (true, k), None => (false, k) };
             let k: &'static str = Box::leak(k.to_string().into_boxed_str());
-            ed.update(0.0, &osm_render::editor::In { mouse, ctrl, keys: vec![(k, true)], binds: binds.clone(), ..Default::default() }, (w, h));
+            if form(&mut ed, osm_render::form::In { ctrl, shift, keys: vec![(k, true)], ..Default::default() }).1 { continue }
+            ed.update(0.0, &osm_render::editor::In { mouse, ctrl, shift, keys: vec![(k, true)], binds: binds.clone(), ..Default::default() }, (w, h));
         }
+        form(&mut ed, osm_render::form::In { mouse, ..Default::default() });
         if let Some((x, y)) = std::env::var("OSM_EDIT_CLICK").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)) }) {
             ed.update(0.0, &osm_render::editor::In { mouse: (x, y), binds: binds.clone(), ..Default::default() }, (w, h));
             ed.update(0.0, &osm_render::editor::In { mouse: (x, y), left: true, left_down: true, binds: binds.clone(), ..Default::default() }, (w, h));
@@ -148,7 +159,8 @@ pub fn run(a: &[String]) {
         let px = if menu.is_some() { osm_render::menubar::MenuBar::height(1.0) } else { 0 };
         let gh = h - px;
         ed.update(20000.0, &osm_render::editor::In { mouse: (mouse.0, mouse.1 - px as f32), binds, ..Default::default() }, (w, gh));
-        let cv = ed.draw(20000.0, (w, gh), &sprites, mouse);
+        let mut cv = ed.draw(20000.0, (w, gh), &sprites, mouse);
+        if px == 0 { ed.draw_forms(&mut cv) }
         let mut inset = osm_render::menubar::Inset { px, chrome: None };
         if let Some(c) = menu {
             let items = ed.menu();
@@ -156,7 +168,9 @@ pub fn run(a: &[String]) {
             b.update(&items, 0.0, &osm_render::menubar::In { mouse: c, press: true, ..Default::default() }, 1.0);
             b.update(&items, 1000.0, &osm_render::menubar::In { mouse, ..Default::default() }, 1.0);
             b.update(&items, 2000.0, &osm_render::menubar::In { mouse, ..Default::default() }, 1.0);
-            inset.chrome = Some(b.draw(&items, (w, h)));
+            let mut c = b.draw(&items, (w, h));
+            ed.draw_forms(&mut c);
+            inset.chrome = Some(c);
         }
         let cv = inset.compose(cv);
         std::fs::write(&a[3], to_ppm(&cv.raster(), w, h)).expect("write");

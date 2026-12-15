@@ -157,6 +157,13 @@ impl Editor {
         self.sync_breaks();
     }
 
+    /// The breaks made anew: one in every large gap.
+    pub(super) fn refill_breaks(&mut self) {
+        self.breaks.clear();
+        self.fill_large_gaps();
+        self.sync_breaks();
+    }
+
     /// Sorted, and as the map has them.
     fn sync_breaks(&mut self) {
         self.breaks.sort_by_key(|b| b.start);

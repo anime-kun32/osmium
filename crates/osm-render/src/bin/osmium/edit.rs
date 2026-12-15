@@ -10,19 +10,44 @@ const EDIT_KEYS: &[&str] = &["Left", "Right", "Up", "Down", "Delete", "Escape", 
 pub(crate) fn run_editor(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     // entering the editor resets the selected mods (stable's ModManager.Reset)
     ctx.mods.set(0);
-    let mut at = 0.0;
-    // the test play (F5) leaves the editor and comes back to it at the time it started from
-    while let Some(t) = editor_session(win, ctx, map_path, at) {
+    let (mut at, mut map) = (0.0, map_path.to_path_buf());
+    // the test play (F5) leaves the editor and comes back to it at the time it started from (saving can have renamed the file)
+    while let Some((path, t)) = editor_session(win, ctx, &map, at) {
+        map = path;
         ctx.test_time.set(Some(t));
-        while game(win, ctx, map_path, None) && win.is_open() {}
+        while game(win, ctx, &map, None) && win.is_open() {}
         ctx.test_time.set(None);
         if !win.is_open() { break }
         at = t as f64;
     }
 }
 
-/// One editor (stable makes a new one each time it is entered): Some(time) when it left for a test play from there.
-fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Option<i32> {
+/// Only osu! maps open: anything else says so.
+/// shortcut: stable's taiko / catch compose modes and its mania one are not ported yet
+fn editable(ctx: &Ctx, bm: &osm_beatmap::Beatmap, h: f32) -> bool {
+    let mode = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0);
+    if mode != 0 { ctx.notice.borrow_mut().show(&format!("Editing {} maps is not implemented yet", ["osu!", "osu!taiko", "osu!catch", "osu!mania"][mode.clamp(0, 3) as usize]), 2000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, h) }
+    mode == 0
+}
+
+/// The last background event's image.
+fn background(bm: &osm_beatmap::Beatmap, folder: &Path) -> Option<Arc<osm_assets::Image>> {
+    bm.event_images.iter().rev().filter(|e| !e.video).find_map(|e| osm_render::storyboard::find_ci(folder, &e.file))
+        .and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new)
+}
+
+/// An editor on the map `src` at `path`.
+fn open_editor(ctx: &Ctx, path: &Path, src: String, len: f64, bg: Option<Arc<osm_assets::Image>>, tip: String, now: f64) -> osm_render::editor::Editor {
+    let o = ctx.opts.borrow();
+    let mut ed = osm_render::editor::Editor::new(path.to_path_buf(), src, len, &ctx.skin(), ctx.builtin, &o.cfg, bg, tip, now, o.strings().clone());
+    ed.set_env(osm_render::editor::Env { user: o.cfg.str("Username").unwrap_or("").trim().to_string(), skins: o.skins(), combo: ctx.sprites().combo.clone(), volumes: volumes(&o.cfg) });
+    ed
+}
+
+fn volumes(cfg: &options::Cfg) -> (i32, i32) { (cfg.num("VolumeMusic", 80.0) as i32, cfg.num("VolumeEffect", 80.0) as i32) }
+
+/// One editor (stable makes a new one each time it is entered): Some(its file, time) when it left for a test play from there.
+fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Option<(PathBuf, i32)> {
     close_options(ctx);
     *ctx.outro.borrow_mut() = None;
     // song select's preview stops: the editor plays the track itself
@@ -31,16 +56,10 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
     let src = osm_beatmap::decode(&bytes);
     let folder = map_path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let bm = osm_beatmap::parse(&src);
-    // shortcut: only osu! maps open (stable's taiko / catch compose modes and its mania one are not ported yet)
-    let mode = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0);
-    if mode != 0 { ctx.notice.borrow_mut().show(&format!("Editing {} maps is not implemented yet", ["osu!", "osu!taiko", "osu!catch", "osu!mania"][mode.clamp(0, 3) as usize]), 2000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32); return None }
-    let Some(music) = bm.general.get("AudioFilename").and_then(|a| osm_audio::Music::open(&folder.join(a.trim()))) else {
-        ctx.notes.borrow_mut().show(&ctx.opts.borrow().l("Player_CantLoadAudio"), osm_render::notification::RED, 2000.0, None, ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
-        return None;
-    };
-    // the background: the last background event's image (the editor's dim is 30 %)
-    let bg = bm.event_images.iter().rev().filter(|e| !e.video).find_map(|e| osm_render::storyboard::find_ci(&folder, &e.file))
-        .and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
+    if !editable(ctx, &bm, win.get_size().1 as f32) { return None }
+    let open_music = |bm: &osm_beatmap::Beatmap| bm.general.get("AudioFilename").and_then(|a| osm_audio::Music::open(&folder.join(a.trim())));
+    let no_audio = |h: f32| ctx.notes.borrow_mut().show(&ctx.opts.borrow().l("Player_CantLoadAudio"), osm_render::notification::RED, 2000.0, None, ctx.t0.elapsed().as_secs_f64() * 1000.0, h);
+    let Some(mut music) = open_music(&bm) else { no_audio(win.get_size().1 as f32); return None };
     // the hit objects in the beatmap's skin (stable's editor honours beatmap skins)
     let load_sprites = || { let skin_dir = ctx.skin_dir.borrow().clone(); osm_render::skinned::Sprites::load_with(&SkinLookup { beatmap_dir: Some(folder.clone()), skin_dir, builtin: ctx.builtin, hires: ctx.hires_applied.get() }, ctx.opts.borrow().cfg.bool("UseSkinCursor", false)).map(Arc::new).unwrap_or_else(|| ctx.sprites()) };
     let mut sprites = load_sprites();
@@ -53,10 +72,10 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
         o.l(&format!("EditorTip_{}", n + 1)).replace("\\n", "\n")
     };
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-    let mut ed = osm_render::editor::Editor::new(map_path.to_path_buf(), src, music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg.clone(), tip, now, ctx.opts.borrow().strings().clone());
+    let mut ed = open_editor(ctx, map_path, src, music.len_ms(), background(&bm, &folder), tip, now);
     ed.set_time(at);
     // leaving for a test play (once faded out)
-    let mut test: Option<i32> = None;
+    let mut test: Option<(PathBuf, i32)> = None;
     let binds: Vec<(&'static str, &'static str)> = { let o = ctx.opts.borrow(); osm_render::bindings::LIST.iter().enumerate().filter(|(_, l)| !l.0.starts_with('_')).map(|(k, l)| (l.0, o.binds.key(k))).collect() };
     let sfx = osm_audio::Engine::start(None, 0.0);
     let mut engine: Option<osm_audio::Engine> = None;
@@ -64,17 +83,17 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
     let mut mix: Option<(u64, Vec<osm_audio::Hit>)> = None;
     let mut sounded = 0.0f64;
     let (mut prev_buttons, mut last_click) = (0, (f64::MIN, (0.0f32, 0.0f32)));
-    let (mut leaving, mut asked) = (false, false);
+    let mut leaving = false;
     // stable's window in the editor: the .osu file's name in the title, no maximize button, the WinForms menu strip on top (the
     // platform's own menu bar where it has one, else drawn in the window's top 24 px)
     let title = |ed: &osm_render::editor::Editor| format!("osu!  - {}", ed.path.file_name().unwrap_or_default().to_string_lossy());
+    let mut titled = ed.path.clone();
     win.set_title(&title(&ed));
     win.set_maximizable(false);
     let native = win.native_menu();
     let mut bar = (!native).then(|| osm_render::menubar::MenuBar::new(ctx.builtin));
     let mut bar_buttons = 0;
-    // a question of the editor's (stable's MessageBox) waiting for its answer, and one answered yes
-    let (mut asking, mut answer): (Option<u32>, Option<u32>) = (None, None);
+    let mut form_right = 0;
     ctx.fade_in(win);
     while win.is_open() {
         win.update();
@@ -85,29 +104,37 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
         let taken = ctx.volume(win, volume::Mode::Edit, &sfx, &ctx.bank);
         ctx.alt_enter(win);
         ed.audio_len = music.len_ms();
-        // a dialog's answer: the save prompt on the way out
-        match ctx.dialog_pick.take() {
-            Some("edit-save") => { save(ctx, &mut ed, h as f32); leaving = true; ctx.fade_out(false) }
-            Some("edit-discard") => { leaving = true; ctx.fade_out(false) }
-            Some("edit-bm-reset") => ed.reset_bookmarks(),
-            Some("edit-test") => { save(ctx, &mut ed, h as f32); if !ed.dirty { test = Some(test_time(&ed)); leaving = true; ctx.fade_out(false) } }
-            Some("edit-ask") => answer = asking.take(),
-            _ => if asked && !ctx.dialogs.borrow().active() { asked = false }
-        }
+        ed.env.volumes = volumes(&ctx.opts.borrow().cfg);
         let close = win.take_close_request();
         let dialog = ctx.dialogs.borrow().active();
+        // the editor's own windows first (over the menu bar too): an open dialog takes all input
+        let scale = win.scale_factor();
+        let bar_px = if native { 0 } else { osm_render::menubar::MenuBar::height(scale) };
+        let hits = |win: &Window, names: &[&'static str]| { let mut v = vec![]; for &k in names { let (p, n) = win.xna_hits(k); if p { v.push((k, true)) } for _ in 0..n { v.push((k, false)) } } v };
+        let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+        let shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
+        let free = !(dialog || leaving || taken.mouse || taken.keys || ctx.opts_took.get());
+        let mut form_out = osm_render::editor::Out::default();
+        let (form_mouse, form_keys) = {
+            let (m, f) = (win.get_mouse_pos(), win.frame_size());
+            let buttons = if free { win.mouse_buttons() } else { 0 };
+            let keys = if free { hits(win, osm_render::form::KEYS) } else { vec![] };
+            let clip = (ed.modal() && (buttons & 2 != 0 && form_right == 0 || ctrl && keys.iter().any(|k| k.0 == "V"))).then(|| win.clipboard_text()).flatten();
+            form_right = buttons & 2;
+            ed.update_forms(&osm_render::form::In { mouse: (m.0, m.1 + bar_px as f32), down: buttons & 1 != 0, right: buttons & 2 != 0, wheel: if free && !taken.wheel { win.wheel() } else { 0.0 }, keys,
+                edits: if free { win.edits().to_vec() } else { vec![] }, shift, ctrl, now, frame: (f.0 as f32, f.1 as f32), scale, clip }, &mut form_out)
+        };
         // the menu bar first (a menu open takes the input, like WinForms' menu loop; a message box blocks it)
         let items = ed.menu();
         let mut picks = vec![];
         let mut bar_takes = false;
         if let Some(b) = bar.as_mut() {
-            let scale = win.scale_factor();
-            win.set_bar(osm_render::menubar::MenuBar::height(scale));
-            let px = osm_render::menubar::MenuBar::height(scale) as f32;
-            let buttons = if dialog || leaving || taken.mouse { 0 } else { win.mouse_buttons() & 1 };
+            win.set_bar(bar_px);
+            let px = bar_px as f32;
+            let buttons = if dialog || leaving || taken.mouse || form_mouse { 0 } else { win.mouse_buttons() & 1 };
             let m = win.get_mouse_pos();
             let mut keys = vec![];
-            if b.active() && !dialog { for k in ["Escape", "Up", "Down", "Left", "Right", "Enter"] { let (p, n) = win.xna_hits(k); for _ in 0..p as usize + n { keys.push(k) } } }
+            if b.active() && !dialog && !form_keys { for k in ["Escape", "Up", "Down", "Left", "Right", "Enter"] { let (p, n) = win.xna_hits(k); for _ in 0..p as usize + n { keys.push(k) } } }
             let o = b.update(&items, now, &osm_render::menubar::In { mouse: (m.0, m.1 + px), press: buttons & !bar_buttons != 0, release: bar_buttons & !buttons != 0, keys }, scale);
             bar_buttons = buttons;
             bar_takes = o.takes && !dialog;
@@ -117,30 +144,30 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             picks = win.take_menu_clicks();
         }
         let blocked = taken.keys || taken.mouse || dialog || leaving || ctx.opts_took.get() || bar_takes;
-        let buttons = if blocked { 0 } else { win.mouse_buttons() };
+        let modal = ed.modal();
+        let buttons = if blocked || form_mouse || modal { 0 } else { win.mouse_buttons() };
         let pressed = buttons & !prev_buttons;
-        prev_buttons = buttons;
+        // (a button held as a window closes isn't a click on the map)
+        prev_buttons = win.mouse_buttons();
         let mouse = win.get_mouse_pos();
         let double = pressed & 1 != 0 && now - last_click.0 < 500.0 && (mouse.0 - last_click.1 .0).hypot(mouse.1 - last_click.1 .1) < 8.0;
         if pressed & 1 != 0 { last_click = if double { (f64::MIN, mouse) } else { (now, mouse) } }
-        let mut keys = vec![];
-        if !blocked { for &k in EDIT_KEYS { let (p, n) = win.xna_hits(k); if p { keys.push((k, true)) } for _ in 0..n { keys.push((k, false)) } } }
-        let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-        let i = osm_render::editor::In { mouse, left: pressed & 1 != 0, left_down: buttons & 1 != 0, left_up: prev_buttons & 1 == 0 && buttons & 1 == 0 && false, right: pressed & 2 != 0, double,
-            wheel: if blocked || taken.wheel { 0.0 } else { win.wheel() }, ctrl, shift: win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight), alt: alt_held(win), keys,
+        let keys = if blocked || form_keys || modal { vec![] } else { hits(win, EDIT_KEYS) };
+        let i = osm_render::editor::In { mouse, left: pressed & 1 != 0, left_down: buttons & 1 != 0, left_up: buttons & 1 == 0, right: pressed & 2 != 0, double,
+            wheel: if blocked || taken.wheel || form_mouse || modal { 0.0 } else { win.wheel() }, ctrl, shift, alt: alt_held(win), keys,
             song: engine.as_ref().map(|e| e.song_time()), binds: binds.clone() };
-        let i = osm_render::editor::In { left_up: buttons & 1 == 0, ..i };
         let mut out = ed.update(now, &i, (w, h));
-        if let Some(id) = answer.take() { ed.answered(id, &mut out) }
-        for id in picks { if !leaving && !dialog { ed.menu_pick(id, &mut out) } }
+        for id in picks { if !leaving && !dialog && !ed.modal() { ed.menu_pick(id, &mut out) } }
+        if close && !leaving { ed.leave(&mut out) }
+        for mut out in [form_out, out] {
         // the music follows the editor: seeks restart it where asked, pause stops it, the rate is its tempo
-        let restart = |ed: &osm_render::editor::Editor, engine: &mut Option<osm_audio::Engine>| {
+        let restart = |music: &Arc<osm_audio::Music>, ed: &osm_render::editor::Editor, engine: &mut Option<osm_audio::Engine>| {
             if let Some(mut e) = engine.take() { e.stop() }
             if ed.playing { *engine = Some(osm_audio::Engine::start_with_speed(Some(music.clone()), ed.time, ed.rate / 100.0, 1.0)) }
         };
-        if let Some(t) = out.seek { ed.set_time(t); sounded = ed.time; if ed.playing { restart(&ed, &mut engine) } }
-        if let Some(p) = out.play { ed.playing = p; sounded = ed.time; restart(&ed, &mut engine) }
-        if out.rate.is_some() && ed.playing { restart(&ed, &mut engine) }
+        if let Some(t) = out.seek { ed.set_time(t); sounded = ed.time; if ed.playing { restart(&music, &ed, &mut engine) } }
+        if let Some(p) = out.play { ed.playing = p; sounded = ed.time; restart(&music, &ed, &mut engine) }
+        if out.rate.is_some() && ed.playing { restart(&music, &ed, &mut engine) }
         // hit sounds as the playback passes objects (stable's editor plays each object's sound when its time is crossed)
         if ed.playing {
             if mix.as_ref().is_none_or(|m| m.0 != ed.version) {
@@ -151,70 +178,61 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             if let Some(e) = &engine { e.hits(hits) }
             sounded = ed.time;
         }
-        if out.save { save(ctx, &mut ed, h as f32); win.set_title(&title(&ed)) }
-        // Revert to Saved: the map as its file has it, from the start, in the mode it was in (the settings kept as they are now)
-        if let Some(full) = out.revert.take() {
-            if let Ok(bytes) = std::fs::read(map_path) {
-                save_settings(ctx, &ed);
-                if full { sprites = load_sprites() }
-                let mode = ed.mode;
-                ed = osm_render::editor::Editor::new(map_path.to_path_buf(), osm_beatmap::decode(&bytes), music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg.clone(), String::new(), now, ctx.opts.borrow().strings().clone());
-                ed.enter_mode(mode);
-                if let Some(mut e) = engine.take() { e.stop() }
-                (mix, sounded) = (None, 0.0);
-                win.set_title(&title(&ed));
+        if out.saved { ctx.notice.borrow_mut().show(&ctx.opts.borrow().l("Editor_FileOperations_SavedBeatmap"), 1000.0, now, h as f32) }
+        if let Some(e) = &out.failed { ctx.notes.borrow_mut().show_default(e, now, h as f32) }
+        // another file, or the map as its file has it (Revert to Saved): in the same mode at the same time, at normal speed
+        if let Some((path, new_copy)) = out.load.take().or_else(|| out.revert.map(|_| (ed.path.clone(), false))) {
+            let next = std::fs::read(&path).map(|b| osm_beatmap::decode(&b)).ok().map(|src| (osm_beatmap::parse(&src), src));
+            match next {
+                None => ed.load_failed(),
+                Some((bm, _)) if !editable(ctx, &bm, h as f32) => { leaving = true; ctx.fade_out(false) }
+                Some((bm, src)) => {
+                    save_settings(ctx, &ed);
+                    if out.revert == Some(true) { osm_assets::forget_listings(); sprites = load_sprites() }
+                    // (the same track goes on)
+                    let audio = |b: &osm_beatmap::Beatmap| b.general.get("AudioFilename").map(|a| a.trim().to_string());
+                    let same = audio(&bm) == audio(&ed.bm);
+                    if !same { if let Some(m) = open_music(&bm) { music = m } else { no_audio(h as f32); leaving = true; ctx.fade_out(false) } }
+                    let old = std::mem::replace(&mut ed, open_editor(ctx, &path, src, music.len_ms(), background(&bm, &folder), String::new(), now));
+                    if same { ed.set_time(old.time); ed.playing = old.playing }
+                    ed.take_over(old, new_copy);
+                    (mix, sounded) = (None, ed.time);
+                    restart(&music, &ed, &mut engine);
+                }
             }
         }
-        if let Some(a) = out.ask.take() {
-            use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
-            let (yes, no) = if a.ok_cancel { ("OK", "Cancel") } else { ("Yes", "No") };
-            let d = Dialog::new(a.text).overlay().opt(yes, YELLOW_GREEN, Some("edit-ask"));
-            ctx.dialogs.borrow_mut().show(if a.cancel { d.opt(no, osm_render::dialog::ORANGE_RED, None).opt("Cancel", GRAY, None) } else { d.opt(no, GRAY, None) });
-            asking = Some(a.id);
-        }
+        if ed.path != titled { titled = ed.path.clone(); win.set_title(&title(&ed)) }
+        if let Some(t) = out.clip.take() { osm_render::text_edit::copy_text(t) }
+        if let Some((m, e)) = out.volume { let mut o = ctx.opts.borrow_mut(); o.cfg.set("VolumeMusic", m.to_string()); o.cfg.set("VolumeEffect", e.to_string()) }
         // the song folder / a web page in the system's handler; the .osu / .osb in Notepad on Windows (stable's), else the system's text editor
         match out.open.take() {
             Some((p, true)) => open_text(&p),
             Some((p, _)) => open_url(&p),
             None => {}
         }
-        if std::mem::take(&mut ed.ask_reset_bookmarks) {
-            use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
-            ctx.dialogs.borrow_mut().show(Dialog::new("Remove all bookmarks?").overlay().opt("OK", YELLOW_GREEN, Some("edit-bm-reset")).opt("Cancel", GRAY, None));
-        }
         if let Some(n) = &out.notice { ctx.notice.borrow_mut().show(n, 1000.0, now, h as f32) }
         if let Some((n, ms)) = &out.big { ctx.notice.borrow_mut().show(n, *ms, now, h as f32) }
-        // stable's MessageBox (OK)
-        if let Some(m) = out.message { ctx.dialogs.borrow_mut().show(osm_render::dialog::Dialog::new(m).overlay().opt("OK", osm_render::dialog::GRAY, None)) }
         // the metronome's ticks and the UI's clicks
         let ticks: Vec<osm_audio::Hit> = out.ticks.iter().filter_map(|&(n, v)| Some(osm_audio::Hit { t: 0.0, s: ctx.bank.named(n)?, vol: v, pan: 0.0, rate: 1.0 })).chain(out.sounds.iter().filter_map(|n| Some(osm_audio::Hit { t: 0.0, s: ctx.bank.named(n)?, vol: 1.0, pan: 0.0, rate: 1.0 }))).collect();
         sfx.hits(ticks);
-        if let Some(what) = out.not_ported { ctx.notice.borrow_mut().show(&format!("{what}: not implemented yet"), 1000.0, now, h as f32) }
-        // the test play (stable's TestMode): not without objects; the map must be saved first (asked); not without a timing point
-        if out.test && !leaving && !ed.bm.hit_objects.is_empty() {
-            if ed.playing { ed.playing = false; if let Some(mut e) = engine.take() { e.stop() } }
-            ed.finish_placement();
-            let o = ctx.opts.borrow();
-            if !ed.bm.timing_points.iter().any(|p| p.uninherited && p.beat_length > 0.0) {
-                ctx.notice.borrow_mut().show(&o.l("EditorControl_OneSectionRequiredWarning"), 2000.0, now, h as f32);
-            } else if ed.dirty {
-                use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
-                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_TestModeDirtyDialog")).overlay().opt("OK", YELLOW_GREEN, Some("edit-test")).opt("Cancel", GRAY, None));
-            } else { test = Some(test_time(&ed)); leaving = true; ctx.fade_out(false) }
+        // a setup window's sample button: that one sound (the plain hit is played at 80 %, whistle and clap at 85 %)
+        if let Some(p) = out.hit {
+            let (base, k) = match p.sound { 0 => ("hitnormal", 0.8), 2 => ("hitwhistle", 0.85), 4 => ("hitfinish", 1.0), _ => ("hitclap", 0.85) };
+            if let Some(s) = bank.find(p.set, base, p.index) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: (p.volume as f64 * k) as i32 as f32 / 100.0, pan: 0.0, rate: 1.0 }]) }
         }
-        // leaving: unsaved changes ask first (stable's Yes / No / Cancel)
-        if (out.exit || close) && !leaving && !asked {
-            if ed.dirty {
-                use osm_render::dialog::{Dialog, GRAY, ORANGE_RED, YELLOW_GREEN};
-                let o = ctx.opts.borrow();
-                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_SaveChangesDialog")).overlay().opt("Yes", YELLOW_GREEN, Some("edit-save"))
-                    .opt("No", ORANGE_RED, Some("edit-discard")).opt("Cancel", GRAY, None));
-                asked = true;
-            } else { leaving = true; ctx.fade_out(false) }
+        if let Some(what) = out.not_ported { ctx.notice.borrow_mut().show(&format!("{what}: not implemented yet"), 1000.0, now, h as f32) }
+        if (out.left || out.test) && !leaving {
+            if out.test { test = Some((ed.path.clone(), test_time(&ed))) }
+            leaving = true;
+            ctx.fade_out(false);
+        }
         }
         if leaving && ctx.faded() { break }
-        let cv = ed.draw(now, (w, h), &sprites, mouse);
-        if let Some(b) = bar.as_mut() { win.set_chrome(b.draw(&items, win.frame_size())) }
+        let mut cv = ed.draw(now, (w, h), &sprites, mouse);
+        match bar.as_mut() {
+            Some(b) => { let mut c = b.draw(&items, win.frame_size()); ed.draw_forms(&mut c); win.set_chrome(c) }
+            None => ed.draw_forms(&mut cv),
+        }
         ctx.present(win, cv);
         ctx.limit(win);
     }
@@ -245,19 +263,4 @@ fn save_settings(ctx: &Ctx, ed: &osm_render::editor::Editor) {
     // the View menu's switches
     let b = |v: bool| if v { "1" } else { "0" }.to_string();
     for (k, v) in [("EditorVideo", ed.view.video), ("EditorDim", ed.view.dim), ("EditorSnakingSliders", ed.view.snaking), ("EditorHitAnimations", ed.hit_animations), ("EditorFollowPoints", ed.follow_points), ("EditorStacking", ed.view.stacking)] { o.cfg.set(k, b(v)) }
-}
-
-/// Ctrl+S: the map written the way stable writes it (via a temp file, so a failed write leaves the old one), "Saved Beatmap" in the middle.
-fn save(ctx: &Ctx, ed: &mut osm_render::editor::Editor, h: f32) {
-    let text = ed.save_text();
-    let tmp = ed.path.with_extension("osu.tmp");
-    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-    // (the Songs watcher sees the change: song select re-reads the folder, as stable re-processes it when the editor closes)
-    match std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &ed.path)) {
-        Ok(()) => {
-            ed.saved(text);
-            ctx.notice.borrow_mut().show(&ctx.opts.borrow().l("Editor_FileOperations_SavedBeatmap"), 1000.0, now, h);
-        }
-        Err(e) => { let _ = std::fs::remove_file(&tmp); ctx.notes.borrow_mut().show_default(&format!("Unable to write to file {} ({e})", ed.path.file_name().unwrap_or_default().to_string_lossy()), now, h) }
-    }
 }

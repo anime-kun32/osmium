@@ -49,7 +49,7 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// the skin's skin.ini (defaults for the Default skin); `default_skin`: no user skin folder
     pub ini: osm_assets::skin::SkinIni, pub default_skin: bool,
     /// skin Combo1..8 (used when the beatmap has none), SliderBorder, SliderTrackOverride, SliderBall
-    pub(crate) combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, pub(crate) ball_tint: (u8, u8, u8),
+    pub combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, pub(crate) ball_tint: (u8, u8, u8),
     /// the ball may take the combo colour: built-in frames or skin.ini AllowSliderBallTint
     pub(crate) ball_combo: bool,
     /// FontCombo glyphs (`font` is FontScore)
