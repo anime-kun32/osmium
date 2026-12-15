@@ -79,6 +79,7 @@ mod sys {
         pub fn uniform_1_i32(loc: u32, x: i32);
         pub fn uniform_1_f32(loc: u32, x: f32);
         pub fn uniform_2_f32(loc: u32, x: f32, y: f32);
+        pub fn uniform_3_f32(loc: u32, x: f32, y: f32, z: f32);
         pub fn uniform_4_f32(loc: u32, x: f32, y: f32, z: f32, w: f32);
         pub fn uniform_matrix_4_f32(loc: u32, transpose: u32, v: *const f32, len: usize);
         pub fn tex_parameter_i32(target: u32, parameter: u32, value: i32);
@@ -164,6 +165,7 @@ pub trait HasContext {
     unsafe fn uniform_1_i32(&self, l: Option<&UniformLocation>, x: i32) { sys::uniform_1_i32(loc(l), x) }
     unsafe fn uniform_1_f32(&self, l: Option<&UniformLocation>, x: f32) { sys::uniform_1_f32(loc(l), x) }
     unsafe fn uniform_2_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32) { sys::uniform_2_f32(loc(l), x, y) }
+    unsafe fn uniform_3_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32, z: f32) { sys::uniform_3_f32(loc(l), x, y, z) }
     unsafe fn uniform_4_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32, z: f32, w: f32) { sys::uniform_4_f32(loc(l), x, y, z, w) }
     unsafe fn uniform_matrix_4_f32_slice(&self, l: Option<&UniformLocation>, transpose: bool, v: &[f32]) { sys::uniform_matrix_4_f32(loc(l), transpose as u32, v.as_ptr(), v.len()) }
     unsafe fn tex_parameter_i32(&self, target: u32, parameter: u32, value: i32) { sys::tex_parameter_i32(target, parameter, value) }

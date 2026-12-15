@@ -141,8 +141,11 @@ impl Window {
     pub fn first_xna_pressed(&self) -> Option<&'static str> { self.st.pressed.iter().find_map(|&k| xna_name(k)) }
     /// Key presses and OS auto-repeats for the text boxes since the last `update`, in order.
     pub fn edits(&self) -> &[crate::text_edit::Edit] { &self.st.edits }
-    /// The text on the clipboard (a round trip to its owner on X11: only when it is needed).
+    /// The text on the clipboard (a round trip to its owner on X11: only when it is needed; None in the browser build).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn clipboard_text(&self) -> Option<String> { self.sh.lock().unwrap().clipboard()?.get_text().ok() }
+    #[cfg(target_arch = "wasm32")]
+    pub fn clipboard_text(&self) -> Option<String> { None }
 }
 
 #[test]
