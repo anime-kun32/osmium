@@ -884,11 +884,13 @@ impl ModSelect {
     }
 
     /// Text at stable size `size` (pt = size·H/768, Aller Light from 20 pt), shadowed (effect 1), wrapped at `max` px; cached.
-    fn img(&mut self, s: &str, size: f32, h: usize, max: Option<f32>) -> Option<Arc<Image>> {
+    fn img(&mut self, s: &str, size: f32, h: usize, max: Option<f32>) -> Option<Arc<Image>> { self.img_face(s, size, h, max, false) }
+    /// `button`: a button's label, Aller at any size (other text turns to Aller Light from 20 pt).
+    fn img_face(&mut self, s: &str, size: f32, h: usize, max: Option<f32>, button: bool) -> Option<Arc<Image>> {
         let pt = size * h as f32 / 768.0;
-        let key = (s.to_string(), (pt * 16.0) as u32);
+        let key = (s.to_string(), (pt * 16.0) as u32 | (button as u32) << 31);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
-        let f = if pt < 20.0 { &self.regular } else { &self.light };
+        let f = if pt < 20.0 || button { &self.regular } else { &self.light };
         let i = Arc::new(shadowed(&wrapped_text(f.as_ref()?, s, pt * 4.0 / 3.0, max)?));
         self.text.insert(key, i.clone());
         Some(i)
@@ -935,7 +937,7 @@ impl ModSelect {
             if a <= 0.0 { continue }
             let (x, y) = (crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + shift + 50.0 * k as f32);
             if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
-            if let Some(t) = self.img(&format!("{}. {}", k + 1, l(key)), 14.0 * 40.0 / 18.0, cv.h, None) {
+            if let Some(t) = self.img_face(&format!("{}. {}", k + 1, l(key)), 14.0 * 40.0 / 18.0, cv.h, None, true) {
                 quad(cv, &t, (x + 230.0) * r - t.w as f32 / 2.0, (y + 20.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
             }
         }

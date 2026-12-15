@@ -2430,7 +2430,7 @@ impl Chat {
             let tint = crate::dialog::button_tint(SKIN_MAIN, close_hov, f64::MIN, now);
             crate::dialog::draw_button(cv, &caps, bx, 400.0, tint, a, r);
             let t = format!("1. {}", self.l("General_Close"));
-            self.text(cv, &t, 14.0 * 40.0 / 18.0, 0, true, (vw / 2.0, 420.0), (0.5, 0.5), WHITE, a, None);
+            self.text(cv, &t, 14.0 * 40.0 / 18.0, 3, true, (vw / 2.0, 420.0), (0.5, 0.5), WHITE, a, None);
         }
     }
 }
