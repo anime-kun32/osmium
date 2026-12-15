@@ -685,8 +685,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     // osmium's own: osu!(lazer)'s Welcome or Triangles intro (or osmium's take on the latter) instead of stable's (its files are fetched from osu-resources when chosen)
     if crate::extras::enabled() { t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]) }
     // and a beatmap's song for the Triangles ones instead of their own track
-    // (cfg IntroSong: picked in a Jump To window the game opens over the panel)
-    if crate::extras::enabled() {
+    // (cfg IntroSong: picked in a Jump To window the game opens over the panel); only with a Triangles intro, the ones that use it
+    if crate::extras::enabled() && matches!(cfg.str("IntroSequence"), Some("Triangles" | "Triangles Reloaded")) {
         // the button is named after the picked song: its folder without the set's number
         // shortcut: a long name is cut by its letters (34), not by its width; measure it if one still overflows the button
         let song = cfg.str("IntroSong").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().to_string()).filter(|s| !s.is_empty());
@@ -1434,7 +1434,12 @@ impl Options {
                     if let Kind::Drop { key, opts, .. } = &self.items[d].kind {
                         // a header row does nothing
                         if opts[k].1 == DROP_HEADER { return }
-                        if key.is_empty() { self.resolution = Some(opts[k].1.clone()) } else if *key == ACCOUNT { self.account_pick = Some(opts[k].1.clone()) } else { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
+                        if key.is_empty() { self.resolution = Some(opts[k].1.clone()) } else if *key == ACCOUNT { self.account_pick = Some(opts[k].1.clone()) } else {
+                            let (k2, v) = (*key, opts[k].1.clone());
+                            self.cfg.set(k2, v);
+                            // (the intro song button comes and goes with the intro)
+                            if k2 == "IntroSequence" { self.close_drop(now); self.rebuild() }
+                        }
                     }
                     sounds.push(("click-short-confirm", 1.0));
                     self.close_drop(now);
@@ -2268,6 +2273,23 @@ mod tests {
         assert_eq!(*crate::bancho::OFFLINE_NAME.read().unwrap(), "Tester");
         o.update(32.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720));
         assert!(!o.is_open());
+    }
+
+    /// The intro song button is only there with a Triangles intro (osmium's own; none with LEGACY).
+    #[test]
+    fn intro_song_button_comes_with_a_triangles_intro() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let has = |o: &Options| o.items.iter().any(|i| i.terms.iter().any(|t| t == "intro:song"));
+        for (intro, shown) in [("Circles", false), ("Welcome", false), ("Triangles", true), ("Triangles Reloaded", true)] {
+            o.cfg.set("IntroSequence", intro.into());
+            o.rebuild();
+            assert_eq!(has(&o), shown && crate::extras::enabled(), "{intro}");
+        }
     }
 
     /// The sign-in boxes: typing goes to the focused one, Enter hands over the username and the password's MD5 and empties the

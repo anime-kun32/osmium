@@ -2266,7 +2266,8 @@ impl Scene {
             let pos = [absolute, normalised].map(|h| (h.0.clamp(-0.5, 0.5), h.1.clamp(-0.5, 0.5)));
             let avg = [0, 1].map(|s| {
                 let (f, to, at) = avg_move[s];
-                let k = out_quint((e.t - at) as f32 / 800.0);
+                // (no move yet: `at` is i32::MIN, as in the meter's own drawing)
+                let k = if at == i32::MIN { 1.0 } else { out_quint((e.t - at) as f32 / 800.0) };
                 let now = (f.0 + (to.0 - f.0) * k, f.1 + (to.1 - f.1) * k);
                 let a = average[s].map_or(pos[s], |a| (0.1 * pos[s].0 + 0.9 * a.0, 0.1 * pos[s].1 + 0.9 * a.1));
                 (average[s], avg_move[s]) = (Some(a), (now, a, e.t));
