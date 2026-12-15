@@ -844,10 +844,10 @@ pub fn wave(t: f64) -> Option<(f32, f32)> {
 /// The menu's cookie's scale `t` ms after Triangles Reloaded's logo hit the background: from too small up to its size (ease out), never past it.
 pub fn bounce(t: f64) -> f32 { 1.0 - SQUASH * (1.0 - (t / BOUNCE_MS).min(1.0) as f32).powi(3) }
 
-/// How far Triangles Reloaded's logo is drawn at `t` ms: evenly from nothing at the first close-up to all of it halfway from the cut
-/// to the whole logo to its drop, straight through the scene changes.
+/// How far Triangles Reloaded's logo is drawn at `t` ms: evenly from nothing at the first close-up to all of it as the whole logo's
+/// scene ends (its drop), straight through the scene changes.
 fn reloaded_progress(t: f64) -> f32 {
-    ((t - CLOSE_UPS[0].0) / ((LOGO_START + LAND_MS - DROP_MS) / 2.0 - CLOSE_UPS[0].0)).clamp(0.0, 1.0) as f32
+    ((t - CLOSE_UPS[0].0) / (LAND_MS - DROP_MS - CLOSE_UPS[0].0)).clamp(0.0, 1.0) as f32
 }
 
 type Glyphs = (HashMap<char, Glyph>, HashMap<(char, char), f32>);
@@ -1117,10 +1117,10 @@ pub(crate) mod tests {
         let (k, ang, a) = arrival(LAND_MS);
         assert!((k - bounce(0.0)).abs() < 1e-4 && ang == 0.0 && a == 1.0);
         assert!(bounce(0.0) < 0.9 && (0..400).all(|t| bounce(t as f64) <= bounce(t as f64 + 1.0)) && bounce(BOUNCE_MS) == 1.0 && bounce(FLASH_MS) == 1.0);
-        // the lines fill evenly from the first close-up on, through the cuts, all drawn halfway from the whole logo's cut to the drop (2510)
-        assert!(shots[0].2 == 0.0 && (1451..2510).all(|t| at(t as f64).2 > at(t as f64 - 1.0).2));
-        assert!((at(1980.0).2 - 0.5).abs() < 0.001 && (at(LOGO_START).2 - at(LOGO_START - 1.0).2).abs() < 0.002);
-        assert!([2510.0, LAND_MS - 1.0].iter().all(|&t| (at(t).2 - 1.0).abs() < 0.0001));
+        // the lines fill evenly from the first close-up on, through the cuts, all drawn only as the whole logo's scene ends (its drop, 2940)
+        assert!(shots[0].2 == 0.0 && (1451..2940).all(|t| at(t as f64).2 > at(t as f64 - 1.0).2));
+        assert!((at(2195.0).2 - 0.5).abs() < 0.001 && (at(LOGO_START).2 - at(LOGO_START - 1.0).2).abs() < 0.002);
+        assert!(at(2939.0).2 < 1.0 && [2940.0, LAND_MS - 1.0].iter().all(|&t| (at(t).2 - 1.0).abs() < 0.0001));
     }
 
     /// An add-on's font: each glyph of the text placed within the 100 px line, its ink where it says.
