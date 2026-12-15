@@ -2310,12 +2310,7 @@ impl Scene {
 
     /// osu!'s hit errors up to `t`: (time, hit time − object time) of hit circles and slider heads, from 128 before the first
     /// one still drawn (10 s): the arrow's running average gives an older hit a weight under 0.8^128, nothing in f32.
-    fn hit_errors(&self, t: i32) -> &[(i32, f32)] {
-        let h = &self.ev.hits;
-        let end = h.partition_point(|h| h.0 <= t);
-        let shown = h.partition_point(|h| h.0 <= t - 10000).min(end.saturating_sub(1));
-        &h[shown.saturating_sub(128)..end]
-    }
+    fn hit_errors(&self, t: i32) -> &[(i32, f32)] { shown_errors(&self.ev.hits, t) }
 
     /// The HUD over a mania frame: progress, mod icons, score and accuracy, the hit-error bar, the break rank (no section pass / fail:
     /// stable shows those only where the ruleset has warning arrows, which mania hasn't).
@@ -2361,10 +2356,14 @@ pub(crate) fn meter_colour(code: i32) -> Option<[u8; 3]> {
     })
 }
 
-/// `combo_display` over judged events.
-pub(crate) fn combo_display_pub(ev: &[judge::Event], t: i32) -> (i32, f32, i32) {
-    let run = |last: usize| (0..=last).rev().take_while(|&i| (ev[i].combo > 0) == (ev[last].combo > 0)).last().unwrap_or(last);
-    combo_display(ev, |e| (e.t, e.combo), t, run)
+/// `combo_display` over judged events, `runs` = `EventCache::runs`.
+pub(crate) fn combo_display_runs(ev: &[judge::Event], t: i32, runs: &[usize]) -> (i32, f32, i32) { combo_display(ev, |e| (e.t, e.combo), t, |i| runs[i]) }
+
+/// Hit errors (time-ordered) the error bar needs at `t` (see `Scene::hit_errors`).
+pub(crate) fn shown_errors<T>(h: &[(i32, T)], t: i32) -> &[(i32, T)] {
+    let end = h.partition_point(|h| h.0 <= t);
+    let shown = h.partition_point(|h| h.0 <= t - 10000).min(end.saturating_sub(1));
+    &h[shown.saturating_sub(128)..end]
 }
 
 /// Combo counter state (called every update outside breaks) at `t` from the judged (time, combo)

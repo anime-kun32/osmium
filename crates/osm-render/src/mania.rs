@@ -375,6 +375,11 @@ pub struct ManiaScene {
     key_cache: std::sync::Mutex<Option<Arc<KeyCache>>>,
     /// the barlines' keyframes for one scroll speed
     bar_cache: std::sync::Mutex<Option<(u64, Arc<Vec<Keys>>)>>,
+    /// the Hidden / Fade In mask's state at a 60 Hz step at least 1 s behind the last drawn frame, to go on from
+    hidden_cache: std::sync::Mutex<Option<HiddenResume>>,
+    /// (note states, keyframes, song ms, first note): every note before it was finished or past its last keyframe then, so stays so
+    /// later on with the same note states and keyframes
+    live_from: std::sync::Mutex<(usize, usize, i32, usize)>,
     /// beat lengths of the uninherited points (the stage light's fade length)
     reds: Vec<TimingPoint>,
     /// the columns' key names (labels shown over the keys for 3.5 s from `labels_from` game-clock ms)
@@ -431,12 +436,12 @@ impl ManiaScene {
         while speed.first().is_some_and(|s| t as f64 > s.0) && arrows.len() < 3 { arrows.push(t as f64); t -= 1000 }
         let mut cum = vec![0.0];
         for w in speed.windows(2).take(speed.len().saturating_sub(2)) { cum.push(cum.last().unwrap() + mania::distance(1.0, w[0].1, w[1].0 - w[0].0)) }
-        Self { cfg, sprites, split, relative_speed, speed, cum, note_dist: Default::default(), key_cache: Default::default(), bar_cache: Default::default(), barlines, arrows, reds: bm.timing_points.iter().filter(|p| p.uninherited).cloned().collect(),
+        Self { cfg, sprites, split, relative_speed, speed, cum, note_dist: Default::default(), key_cache: Default::default(), bar_cache: Default::default(), hidden_cache: Default::default(), live_from: Default::default(), barlines, arrows, reds: bm.timing_points.iter().filter(|p| p.uninherited).cloned().collect(),
             key_names: vec![], labels_from: None, no_barlines: false, combo_burst: false, burst_random: false }
     }
 
     /// The same scene for a reloaded map (its notes may have changed).
-    pub fn reset_cache(mut self) -> Self { self.note_dist = Default::default(); self.key_cache = Default::default(); self.bar_cache = Default::default(); self }
+    pub fn reset_cache(mut self) -> Self { self.note_dist = Default::default(); self.key_cache = Default::default(); self.bar_cache = Default::default(); self.hidden_cache = Default::default(); self.live_from = Default::default(); self }
 
     /// The barlines' scroll keyframes, cached.
     fn bar_keys(&self) -> Arc<Vec<Keys>> {
@@ -531,6 +536,10 @@ impl ManiaScene {
         a + mania::time_for(1.0, bl, d - self.cum[i])
     }
 }
+
+/// Where `hidden_state` stopped: (lead-in start, step bits), the step's time, the events up to it (inclusive), mask alpha and size before it.
+#[derive(Clone, Copy)]
+struct HiddenResume { key: (i32, u64), f: f64, k: usize, a: f32, size: f32 }
 
 /// Vertical movement keyframes (start ms, end ms, from y, to y), sorted.
 type Keys = Vec<(i32, i32, f32, f32)>;
@@ -738,7 +747,7 @@ impl crate::Scene {
         }
         if !self.ruleset_hud_off { self.mania_combo(&mut cv, m, &play, &lay, sp, t, ratio) }
         cv.hud = Some(cv.cmds.len());
-        self.draw_hud(&mut cv, sp, t, w, h, &play.errors.iter().map(|&(a, b)| (a, b as f32)).collect::<Vec<_>>(), (play.windows.w300, play.windows.w100, play.windows.w50));
+        self.draw_hud(&mut cv, sp, t, w, h, &crate::skinned::shown_errors(&play.errors, t).iter().map(|&(a, b)| (a, b as f32)).collect::<Vec<_>>(), (play.windows.w300, play.windows.w100, play.windows.w50));
         cv
     }
 
@@ -801,11 +810,29 @@ impl crate::Scene {
         let heights: Vec<(f32, f32, f32)> = (0..cfg.keys).map(|c| (height(&m.sprites.note[c]), height(&m.sprites.head[c]), height(&m.sprites.tail[c]))).collect();
         let kc = m.key_cache(&play.notes, &heights);
         if m.speed.first().is_none_or(|s| tf < s.0) { return }
-        for (i, n) in play.notes.iter().enumerate() {
-            if !(st.first..st.first + st.count).contains(&n.column) { continue }
-            // more than a screen above the top: not yet
+        let last_key = |k: &Keys| k.iter().map(|k| k.1).max().unwrap_or(i32::MIN);
+        let gone = |i: usize| {
+            let (n, vis, nk) = (&play.notes[i], &play.vis[i], &kc.notes[i]);
+            if vis.finished.is_some_and(|f| t >= f) { return true }
+            // (a held head's keyframes, as drawn below)
+            let head = if n.kind != NoteKind::Normal && vis.freeze.is_some() {
+                last_key(&nk.head_back).max(vis.unfreeze.map_or(n.end + w50, |u| last_key(&m.keys_forward(u as f64, m.offset_index(u as f64), heights[n.column].1 as f64, 0.0, 0.0))))
+            } else { last_key(&nk.head) };
+            t > head.max(last_key(&nk.body)).max(last_key(&nk.tail))
+        };
+        let skip = {
+            let mut c = m.live_from.lock().unwrap();
+            let id = (Arc::as_ptr(&play.vis) as usize, Arc::as_ptr(&kc) as usize);
+            let mut l = if (c.0, c.1) == id && c.2 <= t { c.3 } else { 0 };
+            while l < play.notes.len() && gone(l) { l += 1 }
+            *c = (id.0, id.1, t, l);
+            l
+        };
+        for (i, n) in play.notes.iter().enumerate().skip(skip) {
+            // more than a screen above the top: not yet (nor any note after it: they're in start order)
             let (ds, de) = nd[i];
-            if hp - (ds - d_now) * rs < -500.0 { continue }
+            if hp - (ds - d_now) * rs < -500.0 { break }
+            if !(st.first..st.first + st.count).contains(&n.column) { continue }
             let vis = &play.vis[i];
             if vis.finished.is_some_and(|f| t >= f) { continue }
             let (cl, cw) = lay.columns[n.column];
@@ -924,7 +951,9 @@ impl crate::Scene {
                 }
             }
         }
-        for e in self.judged.events.iter().filter(|e| e.code > 0 && e.code != mj::TICK && matches!(e.part, Part::Circle | Part::Head) && (0..200).contains(&(t - e.t))) {
+        let ev = &self.judged.events;
+        let recent = &ev[ev.partition_point(|e| e.t <= t - 200)..ev.partition_point(|e| e.t <= t)];
+        for e in recent.iter().filter(|e| e.code > 0 && e.code != mj::TICK && matches!(e.part, Part::Circle | Part::Head)) {
             let Some(n) = play.notes.get(e.obj).filter(|n| (st.first..st.first + st.count).contains(&n.column)) else { continue };
             let (cl, cw) = lay.columns[n.column];
             let a = if t - e.t < 80 { (t - e.t) as f32 / 80.0 } else { 1.0 - (t - e.t - 80) as f32 / 120.0 };
@@ -996,14 +1025,18 @@ impl crate::Scene {
         let first = play.notes.iter().map(|n| n.start).min().unwrap_or(0) - play.preempt;
         let last = play.notes.iter().map(|n| n.end).max().unwrap_or(0) + play.windows.w50;
         let ev = &self.judged.events;
-        let (mut a, mut size) = (0.0f32, 160.0f32);
         let start = -(self.lead_in.max(0));
-        let mut k = 0;
-        let mut f = start as f64;
         let step = 1000.0 / 60.0 * osm_beatmap::score::to_rate(1.0, self.mods);
+        // go on from the cached step when it is for this run and the events up to it are the ones it saw (it stays 1 s behind: results
+        // for the last moments may still come in)
+        let cache = self.mania.as_ref().map(|m| &m.hidden_cache);
+        let saved = cache.and_then(|c| *c.lock().unwrap()).filter(|r| r.key == (start, step.to_bits()) && r.f <= t as f64 && ev.partition_point(|e| e.t <= r.f as i32) == r.k);
+        let HiddenResume { mut f, mut k, mut a, mut size, .. } = saved.unwrap_or(HiddenResume { key: (start, step.to_bits()), f: start as f64, k: 0, a: 0.0, size: 160.0 });
+        let mut resume = None;
         while f <= t as f64 {
             let ti = f as i32;
             while k < ev.len() && ev[k].t <= ti { k += 1 }
+            if ti <= t - 1000 { resume = Some(HiddenResume { key: (start, step.to_bits()), f, k, a, size }) }
             let combo = k.checked_sub(1).map_or(0, |i| ev[i].combo);
             let in_break = self.breaks.iter().any(|b| (b.0..=b.1).contains(&ti)) || ti <= first || ti > last;
             if in_break { a = (a - 0.016667).max(0.0) } else {
@@ -1014,6 +1047,7 @@ impl crate::Scene {
             }
             f += step;
         }
+        if let (Some(c), Some(r)) = (cache, resume) { *c.lock().unwrap() = Some(r) }
         (a, size)
     }
 
@@ -1112,7 +1146,7 @@ impl crate::Scene {
     /// while a hold is held (300 ms fades), and bursts into a fading, growing break-coloured copy when it breaks.
     #[allow(clippy::too_many_arguments)]
     fn mania_combo(&self, cv: &mut Canvas, m: &ManiaScene, play: &ManiaPlay, lay: &Layout, sp: &Sprites, t: i32, ratio: f32) {
-        let (combo, mut a, since) = crate::skinned::combo_display_pub(&self.judged.events, t);
+        let (combo, mut a, since) = crate::skinned::combo_display_runs(&self.judged.events, t, &self.ev.runs);
         let hb = self.hud_break(t);
         // breaks: 500 ms fades out and back in
         if let Some((h, s)) = hb { a *= if t < s { 1.0 - ((t - h) as f32 / 500.0).clamp(0.0, 1.0) } else { ((t - s) as f32 / 500.0).clamp(0.0, 1.0) } }
@@ -1144,7 +1178,10 @@ impl crate::Scene {
                 if combo > 0 || since == i32::MIN { draw(cv, &combo.to_string(), k, k * pop, tint, a) }
             }
             // the break: the old number grows 1 -> 4 and fades 0.8 -> 0 over 200 ms in the Break colour
-            if let Some(b) = self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)].windows(2).rev().find(|w| w[0].combo > 0 && w[1].combo == 0) {
+            // (the last zero-combo run's start, through the cached runs: they alternate between zero and non-zero combos)
+            let ev = &self.judged.events;
+            let zero_run = ev.partition_point(|e| e.t <= t).checked_sub(1).and_then(|l| if ev[l].combo == 0 { Some(self.ev.runs[l]) } else { self.ev.runs[l].checked_sub(1).map(|p| self.ev.runs[p]) });
+            if let Some(b) = zero_run.filter(|&z| z > 0).map(|z| [&ev[z - 1], &ev[z]]) {
                 let dt = (t - b[1].t) as f32;
                 if dt < 200.0 {
                     let s2 = k * (1.0 + 3.0 * dt / 200.0);
