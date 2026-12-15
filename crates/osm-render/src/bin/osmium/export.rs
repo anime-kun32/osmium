@@ -428,15 +428,20 @@ pub fn run(a: &[String], inst: &Path) {
     osm_render::skinned::set_cursor_trail(cfg.bool("CursorTrail", true));
     osm_render::addons::set_logo_animation(cfg.bool("LogoAnimation", true));
     let player = Some(r.score.player.clone()).filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "Guest".into());
+    // the profile the HUD's player images came from, so the intro card shows that same player
+    let mut source = None;
     if let Some(l) = sprites.layout.as_ref() {
         let stars_pp = if l.wants_difficulty() { std::fs::read(&map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode, mods)) } else { None };
         // the player's avatar and flag, when the layout shows them (from the bancho server, else osu.ppy.sh)
         let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
-        let (avatar, flag) = if shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag) {
-            player_images(inst, &player, player_id.map(|id| (id, player_country.clone())), ppy_first)
-        } else { (None, None) };
+        let want_team = shows(osm_render::hud_layout::Kind::TeamFlag);
+        let [avatar, flag, team] = if shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag) || want_team {
+            let (found, images) = player_images(inst, &player, player_id.map(|id| (id, player_country.clone())), ppy_first, want_team);
+            source = found;
+            images
+        } else { [None, None, None] };
         scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), avatar.clone(), flag.clone());
-        if shows(osm_render::hud_layout::Kind::TeamFlag) { scene.set_hud_images(avatar, flag, team_flag(&player)) }
+        if want_team { scene.set_hud_images(avatar, flag, team) }
         if l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
             scene.set_live_pp(std::fs::read(&map_path).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, mode, mods)));
         }
@@ -503,8 +508,8 @@ pub fn run(a: &[String], inst: &Path) {
         let track = osm_render::menu::Track { path: map_path.clone(), bm: bm.clone(), music: music.clone(), preview_ms: 0.0, offset: clock_offset };
         // (the card fades out from 500 ms before the skip point: that far in, in real ms)
         let fade_by = (at as f64 - 500.0 - start_at) / (tempo * freq);
-        // the player's card (avatar and stats from the bancho server, else osu.ppy.sh)
-        let (avatar, stats) = player_profile(inst, &player, player_id, mode.clamp(0, 3) as u8, ppy_first);
+        // the player's card (avatar and stats from the bancho server, else osu.ppy.sh; the HUD's profile when it found one)
+        let (avatar, stats) = player_profile(inst, &player, player_id, mode.clamp(0, 3) as u8, ppy_first, source);
         let card_player = osm_render::intro_card::Player { name: player.clone(), avatar, stats };
         Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, Some(card_player), fade_by, h, 0.0)?))
     });

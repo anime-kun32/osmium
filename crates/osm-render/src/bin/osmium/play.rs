@@ -399,8 +399,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         if (replay.is_some() || id.is_some()) && mods & osm_render::modselect::AUTO == 0 && (want_images || want_team) {
             let (tx, name, inst, (a0, f0)) = (images_tx.clone(), player.clone(), ctx.inst.to_path_buf(), (avatar.clone(), flag.clone()));
             std::thread::spawn(move || {
-                let (a, f) = if want_images { player_images(&inst, &name, id, ppy_first) } else { (None, None) };
-                let _ = tx.send((a0.or(a), f0.or(f), want_team.then(|| team_flag(&name)).flatten()));
+                // (the known images are that same profile's: the lookup starts from the known id)
+                let (_, [a, f, team]) = player_images(&inst, &name, id, ppy_first, want_team);
+                let _ = tx.send((a0.or(a), f0.or(f), team));
             });
         }
         scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar, flag);
