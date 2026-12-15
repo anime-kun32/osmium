@@ -142,9 +142,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             intro_from = menu::intro_drop_ms(&t.bm.timing_points, t.preview_ms) - (m.lift_ms() - 30.0);
             idx = maps.iter().position(|e| e.path == t.path).unwrap_or(idx);
             // (beats are heard the track's clock offset after their time)
-            // (the objects of the set's hardest difficulty; under 200 BPM at the drop its easiest, whose few objects mark the main beats)
-            let slow = osm_beatmap::slider::beat_length_at(&t.bm.timing_points, menu::intro_drop_ms(&t.bm.timing_points, t.preview_ms), false) > 300.0;
-            if let Some(tr) = m.triangles.as_mut() { tr.sync_to_beats(&t.bm.timing_points, intro_from - t.offset, &lazer_intro::set_objects(ctx, &t.path, slow)) }
+            // (the objects of the set's easiest difficulty, whose few objects mark the main beats)
+            if let Some(tr) = m.triangles.as_mut() { tr.sync_to_beats(&t.bm.timing_points, intro_from - t.offset, &lazer_intro::set_objects(ctx, &t.path)) }
             intro_song_from = Some(intro_from);
             *ctx.intro_song.borrow_mut() = Some(t.path.clone());
         }

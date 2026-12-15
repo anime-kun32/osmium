@@ -66,9 +66,9 @@ pub(crate) fn song_in(dir: &Path) -> Option<PathBuf> {
     maps.into_iter().nth(pick.unwrap_or(0))
 }
 
-/// The hit object times (song ms) of the hardest (or with `easiest`, the easiest) difficulty beside `song` that plays the same
+/// The hit object times (song ms) of the easiest difficulty beside `song` that plays the same
 /// audio: by the stars in the database, or with none known there by the number of objects. The intro's scene changes go by them.
-pub(crate) fn set_objects(ctx: &Ctx, song: &Path, easiest: bool) -> Vec<f64> {
+pub(crate) fn set_objects(ctx: &Ctx, song: &Path) -> Vec<f64> {
     let Some(dir) = song.parent() else { return vec![] };
     let read = |p: &Path| std::fs::read(p).ok().map(|b| osm_beatmap::parse(&osm_beatmap::decode(&b)));
     let audio = read(song).and_then(|bm| bm.general.get("AudioFilename").map(|a| a.trim().to_lowercase()));
@@ -79,8 +79,7 @@ pub(crate) fn set_objects(ctx: &Ctx, song: &Path, easiest: bool) -> Vec<f64> {
         .map(|(s, bm)| (s, bm.hit_objects.iter().map(|h| h.time as f64).collect())).collect();
     let rated = all.iter().any(|m| m.0.is_some());
     all.sort_by(|a, b| if rated { a.0.unwrap_or(-1.0).total_cmp(&b.0.unwrap_or(-1.0)) } else { a.1.len().cmp(&b.1.len()) });
-    if easiest { all.reverse() }
-    all.pop().map_or(vec![], |m| m.1)
+    all.into_iter().next().map_or(vec![], |m| m.1)
 }
 
 /// Every file is in (the track unpacked).
