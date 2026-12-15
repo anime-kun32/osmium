@@ -938,10 +938,10 @@ impl crate::Scene {
         for c in st.first..st.first + st.count {
             let (cl, cw) = lay.columns[c];
             let cx = cl + cw / 2.0;
-            let spans = &play.long_lights[c];
-            if let Some(&(on, off)) = spans.iter().rev().find(|sp| sp.0 <= t) {
+            let spans = || play.long_lights[c].iter().copied().chain(play.open_lights[c].map(|s| (s, i32::MAX)));
+            if let Some((on, off)) = spans().rev().find(|sp| sp.0 <= t) {
                 // fade in 80 ms (from wherever the last fade-out was), out 120 ms
-                let prev_a = spans.iter().rev().find(|sp| sp.1 <= on).map_or(0.0, |p| 1.0 - ((on - p.1) as f32 / 120.0).clamp(0.0, 1.0));
+                let prev_a = spans().rev().find(|sp| sp.1 <= on).map_or(0.0, |p| 1.0 - ((on - p.1) as f32 / 120.0).clamp(0.0, 1.0));
                 let a = if t < off { prev_a + (1.0 - prev_a) * ((t - on) as f32 / 80.0).clamp(0.0, 1.0) } else { (prev_a + (1.0 - prev_a) * ((off - on) as f32 / 80.0).clamp(0.0, 1.0)) * (1.0 - ((t - off) as f32 / 120.0).clamp(0.0, 1.0)) };
                 if let Some(f) = frame(&s.lighting_l, tf - on as f64, (170.0 / s.lighting_l.len().max(1) as f64).max(1000.0 / 60.0), false) {
                     let k = cfg.lighting_scale(c, &cfg.lighting_l_width) * ws;
@@ -1156,7 +1156,7 @@ impl crate::Scene {
         // hold colour: white -> Hold over 300 ms from a hold's start, back over 300 ms from its end
         let hold = col(m.cfg.colour("Hold"));
         let mix = |a: [f32; 3], b: [f32; 3], f: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * f);
-        let f = play.sliding.iter().rev().find(|s| s.0 <= t).map_or(0.0, |&(s, e)| if t < e { ((t - s) as f32 / 300.0).clamp(0.0, 1.0) } else { ((e - s) as f32 / 300.0).min(1.0) * (1.0 - ((t - e) as f32 / 300.0).clamp(0.0, 1.0)) });
+        let f = play.sliding.iter().copied().chain(play.open_sliding.map(|s| (s, i32::MAX))).rev().find(|s| s.0 <= t).map_or(0.0, |(s, e)| if t < e { ((t - s) as f32 / 300.0).clamp(0.0, 1.0) } else { ((e - s) as f32 / 300.0).min(1.0) * (1.0 - ((t - e) as f32 / 300.0).clamp(0.0, 1.0)) });
         let tint = mix([1.0; 3], hold, f);
         let ov = sp.ini.overlap("ComboOverlap") as f32;
         let gh = sp.combo_font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);

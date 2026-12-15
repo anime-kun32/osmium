@@ -42,19 +42,19 @@ pub struct NoteVis {
 /// The mania side of a judged play (the stage's drawing state and the sounds to play).
 #[derive(Clone, Debug, Default)]
 pub struct ManiaPlay {
-    /// (shared: a live play takes a copy of this state for every drawn frame)
+    /// (shared: a live play takes a copy of this state for every drawn frame; the growing lists are shared until the judge adds to them)
     pub notes: Arc<Vec<Note>>, pub columns: usize, pub windows: Windows, pub v2: bool, pub preempt: i32,
     pub vis: Arc<Vec<NoteVis>>,
     /// (note, from) of the body animations still running (`NoteVis::anim` has the ended spans)
     pub open_anims: Vec<(usize, i32)>,
-    /// per column: spans its long-note lighting is on
-    pub long_lights: Vec<Vec<(i32, i32)>>,
-    /// spans a long note is being held (the combo counter takes the hold colour)
-    pub sliding: Vec<(i32, i32)>,
+    /// per column: ended spans its long-note lighting was on, and since when it is on now
+    pub long_lights: Arc<Vec<Vec<(i32, i32)>>>, pub open_lights: Vec<Option<i32>>,
+    /// ended spans a long note was held (the combo counter takes the hold colour), and since when one is held now
+    pub sliding: Arc<Vec<(i32, i32)>>, pub open_sliding: Option<i32>,
     /// (time, hit error ms) for the hit-error meter
-    pub errors: Vec<(i32, i32)>,
+    pub errors: Arc<Vec<(i32, i32)>>,
     /// (time, note, which end) hit sounds in play order; `slides`: (note, from) slider loops started (stopped by `slide_stops`)
-    pub sounds: Vec<(i32, usize, Sound)>, pub slides: Vec<(usize, i32)>, pub slide_stops: Vec<i32>,
+    pub sounds: Arc<Vec<(i32, usize, Sound)>>, pub slides: Arc<Vec<(usize, i32)>>, pub slide_stops: Arc<Vec<i32>>,
     /// the final score once the play completed (stable rounds the double total; 999,999 shows as 1,000,000)
     pub final_score: Option<i32>,
 }
@@ -96,7 +96,7 @@ pub struct Judge {
     pub events: Vec<Event>, pub play: ManiaPlay, update: u32,
     /// each note's HP after the calibration's last pass reached it (stable's `MaxHp`)
     pub max_hp: Vec<f64>,
-    long_light: Vec<Option<i32>>, sliding_since: Option<i32>, perfect: bool,
+    perfect: bool,
 }
 
 impl Judge {
@@ -117,8 +117,8 @@ impl Judge {
             keys: vec![false; columns], keys_last: vec![false; columns], next_sound: vec![None; columns],
             score: 0, score_d: 0.0, combo: 0, combo_add: 100.0, counts: [0; 6], hp: 200.0, fail: None,
             recoveries: if mods & 0x20 == 0 && mods & 2 != 0 { 2 } else { 0 }, recovered: vec![], replay: false, replay_to_end: false,
-            events: vec![], play: ManiaPlay { columns, windows: w, v2, preempt, vis: Arc::new(vec![NoteVis::default(); notes.len()]), long_lights: vec![vec![]; columns], ..Default::default() },
-            update: 0, max_hp: vec![], long_light: vec![None; columns], sliding_since: None, perfect: mods & 0x4000 != 0, notes };
+            events: vec![], play: ManiaPlay { columns, windows: w, v2, preempt, vis: Arc::new(vec![NoteVis::default(); notes.len()]), long_lights: Arc::new(vec![vec![]; columns]), open_lights: vec![None; columns], ..Default::default() },
+            update: 0, max_hp: vec![], perfect: mods & 0x4000 != 0, notes };
         (j.mul, j.max_hp) = j.calibrate(bm);
         if v2 {
             // the maxima come from the calibration's perfect play: a 320 per note, and one more per long note head
@@ -218,7 +218,7 @@ impl Judge {
                     (self.st[i].pressed, self.st[i].time_press) = (true, t);
                     taken[c] = true;
                     self.next_sound[c] = None;
-                    self.play.errors.push((t, t - self.notes[i].start));
+                    Arc::make_mut(&mut self.play.errors).push((t, t - self.notes[i].start));
                     self.judge(i, t);
                 } else if !self.st[i].pressed {
                     sliding = true;
@@ -227,7 +227,7 @@ impl Judge {
                     self.next_sound[c] = None;
                     self.st[i].pressed = true;
                     self.st[i].times_pressed += 1;
-                    if self.st[i].times_pressed <= 1 { self.play.errors.push((t, t - self.notes[i].start)) }
+                    if self.st[i].times_pressed <= 1 { Arc::make_mut(&mut self.play.errors).push((t, t - self.notes[i].start)) }
                     self.hit_start(i, t);
                     self.set_long_light(c, true, t);
                 }
@@ -245,16 +245,16 @@ impl Judge {
                         self.st[i].pressed = false;
                         self.st[i].time_release = t;
                         self.st[i].times_released += 1;
-                        if self.st[i].times_released <= 1 { self.play.errors.push((t, t - self.notes[i].end)) }
+                        if self.st[i].times_released <= 1 { Arc::make_mut(&mut self.play.errors).push((t, t - self.notes[i].end)) }
                         self.judge(i, t);
                     } else if !self.st[i].missing { self.judge(i, t) }
                 }
                 self.set_long_light(c, false, t);
             }
         }
-        match (sliding, self.sliding_since) {
-            (true, None) => self.sliding_since = Some(t),
-            (false, Some(s)) => { self.play.sliding.push((s, t)); self.sliding_since = None }
+        match (sliding, self.play.open_sliding) {
+            (true, None) => self.play.open_sliding = Some(t),
+            (false, Some(s)) => { Arc::make_mut(&mut self.play.sliding).push((s, t)); self.play.open_sliding = None }
             _ => {}
         }
         // a press on a column with nothing to hit plays the column's next note's sound
@@ -315,7 +315,7 @@ impl Judge {
             self.set_missing(i, missing, t);
             self.stop_anim(i, t);
             self.st[i].last_score = -1;
-            if self.notes[i].kind == NoteKind::Long { self.play.slide_stops.push(t) }
+            if self.notes[i].kind == NoteKind::Long { Arc::make_mut(&mut self.play.slide_stops).push(t) }
             self.unfreeze(i, t);
             self.st[i].hold_break = true;
             self.set_long_light(self.notes[i].column, false, t);
@@ -325,13 +325,13 @@ impl Judge {
 
     /// stable's note sound: a long note plays its tail sound (unless a mania-map hold note already played its head).
     fn note_sound(&mut self, i: usize, t: i32) {
-        if !self.notes[i].is_long() { self.play.sounds.push((t, i, Sound::Head)) } else if !self.st[i].no_tail_sound { self.play.sounds.push((t, i, Sound::Tail)) }
+        if !self.notes[i].is_long() { Arc::make_mut(&mut self.play.sounds).push((t, i, Sound::Head)) } else if !self.st[i].no_tail_sound { Arc::make_mut(&mut self.play.sounds).push((t, i, Sound::Tail)) }
     }
 
     fn set_long_light(&mut self, c: usize, on: bool, t: i32) {
-        match (on, self.long_light[c]) {
-            (true, None) => self.long_light[c] = Some(t),
-            (false, Some(s)) => { self.play.long_lights[c].push((s, t)); self.long_light[c] = None }
+        match (on, self.play.open_lights[c]) {
+            (true, None) => self.play.open_lights[c] = Some(t),
+            (false, Some(s)) => { Arc::make_mut(&mut self.play.long_lights)[c].push((s, t)); self.play.open_lights[c] = None }
             _ => {}
         }
     }
@@ -368,17 +368,19 @@ impl Judge {
         self.vis(i).unfreeze = Some(at);
     }
 
-    fn stop_anim(&mut self, i: usize, t: i32) { if let Some(s) = self.st[i].anim_from.take() { self.vis(i).anim.push((s, t)) } }
+    fn stop_anim(&mut self, i: usize, t: i32) {
+        if let Some(s) = self.st[i].anim_from.take() { self.vis(i).anim.push((s, t)); self.play.open_anims.retain(|o| o.0 != i) }
+    }
 
     /// A long note's head press (`HitStart`): freezes the head, starts the sounds; ScoreV2 judges the head here.
     fn hit_start(&mut self, i: usize, t: i32) {
         let v2 = self.v2.is_some();
         if self.st[i].pressed {
-            self.st[i].anim_from.get_or_insert(t);
+            if self.st[i].anim_from.is_none() { self.st[i].anim_from = Some(t); self.play.open_anims.push((i, t)) }
             self.st[i].last_score = t;
             // a converted long note starts its slider loop and plays its head; a mania-map hold note only its head
-            if self.notes[i].kind == NoteKind::Long { self.play.slides.push((i, t)) }
-            self.play.sounds.push((t, i, Sound::Head));
+            if self.notes[i].kind == NoteKind::Long { Arc::make_mut(&mut self.play.slides).push((i, t)) }
+            Arc::make_mut(&mut self.play.sounds).push((t, i, Sound::Head));
             if self.notes[i].kind == NoteKind::Hold { self.st[i].no_tail_sound = true }
             if !self.st[i].hold_break { self.freeze(i, t) }
         }
@@ -435,13 +437,13 @@ impl Judge {
         let long = self.notes[i].kind == NoteKind::Long;
         if t < end - w50 {
             if self.st[i].pressed { return 0 }
-            if long { self.play.slide_stops.push(t) }
+            if long { Arc::make_mut(&mut self.play.slide_stops).push(t) }
             self.unfreeze(i, t);
             self.st[i].hold_break = true;
             return HOLD_BREAK;
         }
         if t < end + w50 && self.st[i].pressed { return 0 }
-        if long { self.play.slide_stops.push(t) }
+        if long { Arc::make_mut(&mut self.play.slide_stops).push(t) }
         self.st[i].is_hit = true;
         let s = &self.st[i];
         let v = if self.v2.is_some() {
@@ -533,12 +535,8 @@ impl Judge {
 
     /// Spans still open (lights, holds, animations) closed at `t`, for a snapshot.
     pub fn snapshot_play(&self, t: i32) -> ManiaPlay {
-        let mut p = self.play.clone();
-        for (c, on) in self.long_light.iter().enumerate() { if let Some(s) = on { p.long_lights[c].push((*s, i32::MAX)) } }
-        if let Some(s) = self.sliding_since { p.sliding.push((s, i32::MAX)) }
-        p.open_anims = self.st.iter().enumerate().filter_map(|(i, s)| Some((i, s.anim_from?))).collect();
         let _ = t;
-        p
+        self.play.clone()
     }
 }
 
