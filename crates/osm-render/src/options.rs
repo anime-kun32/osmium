@@ -603,10 +603,12 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     // osmium's own: the header names the bancho server this sign-in is for (stable only has the one)
     if let (Some(server), true) = (crate::bancho::server(), crate::extras::enabled()) { t.items.last_mut().unwrap().label += &format!(" ({server})") }
     // osmium's own: the Accounts list picks the server (and its saved sign-in)
+    let listed = accounts.is_some();
     if let Some((opts, cur)) = accounts { t.push(Kind::Drop { key: ACCOUNT, def: cur, opts, reset: false }, "Account".into(), vec!["account".into(), "server".into()]); }
     match login {
         // offline: the name offline plays are saved under; Sign In (or Enter) takes it
-        _ if offline && !adding => { t.field("Options_Username", 0); t.button("General_Login", BLUE); }
+        // (with the Accounts list its button reads "Done": "None" signs in nowhere)
+        _ if offline && !adding => { t.field("Options_Username", 0); if listed { t.push(Kind::Button { colour: BLUE }, "Done".into(), vec!["General_Login".into()]); } else { t.button("General_Login", BLUE) } }
         Login::SignedIn(name) => { let l = t.l("Options_LoggedIn").replace("{0}", name); t.push(Kind::Link, l, vec![]); }
         Login::Connecting(colour) => { t.push(Kind::Spinner { colour: *colour }, String::new(), vec![]); }
         Login::Form => {
