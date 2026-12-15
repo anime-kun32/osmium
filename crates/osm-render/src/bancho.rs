@@ -3,14 +3,24 @@
 //!
 //! Server: stable's `-devserver <domain>` start-up argument points every online address at `<sub>.<domain>` (bancho at
 //! `c.` / `c4.`, the website at `osu.`, avatars at `a.`, thumbnails at `b.`, ...). osmium takes the same argument, or the
-//! `OSMIUM_SERVER` environment variable. Without one, nothing signs in: osmium never connects to the official server (ppy.sh).
+//! `OSMIUM_SERVER` environment variable, or an account picked in the options (`set_server` again). Without one, nothing signs in:
+//! osmium never connects to the official server (ppy.sh).
 use osm_assets::Image;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 /// The official server's domain: refused as a server.
 const OFFICIAL: &str = "ppy.sh";
 
-static SERVER: OnceLock<String> = OnceLock::new();
+/// (leaked: a few short strings per run, so `server()` can hand out `&'static str`)
+static SERVER: RwLock<Option<&'static str>> = RwLock::new(None);
+
+/// `raw` names the official server or one of its subdomains (the port, if any, aside).
+pub fn is_official(raw: &str) -> bool {
+    let s = raw.trim().to_ascii_lowercase();
+    let s = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(&s);
+    let host = s.split(['/', ':']).next().unwrap_or("").trim_end_matches('.');
+    host == OFFICIAL || host.ends_with(&format!(".{OFFICIAL}"))
+}
 
 /// A server domain as given by the user ("akatsuki.gg", "https://osu.example.com/", ...) cleaned up to a bare domain, or why it
 /// can't be used. The official server and its subdomains are refused.
@@ -22,17 +32,15 @@ pub fn parse_server(raw: &str) -> Result<String, String> {
     if !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) || s.starts_with(['.', '-']) || s.contains("..") {
         return Err(format!("\"{raw}\" is not a server domain"));
     }
-    // the host part (a port may follow), compared label by label so "notppy.sh" is still fine
-    let host = s.split(':').next().unwrap_or("");
-    if host == OFFICIAL || host.ends_with(&format!(".{OFFICIAL}")) { return Err("osmium doesn't connect to the official osu! server; pick another bancho server".into()) }
+    if is_official(s) { return Err("osmium doesn't connect to the official osu! server; pick another bancho server".into()) }
     Ok(s.to_string())
 }
 
-/// Set the server for this run (once, at start-up).
-pub fn set_server(domain: String) { let _ = SERVER.set(domain); }
+/// Set the server (at start-up, or an account picked in the options); None: no server.
+pub fn set_server(domain: Option<String>) { *SERVER.write().unwrap() = domain.map(|d| &*Box::leak(d.into_boxed_str())) }
 
 /// The custom server's domain, if one was set.
-pub fn server() -> Option<&'static str> { SERVER.get().map(String::as_str) }
+pub fn server() -> Option<&'static str> { *SERVER.read().unwrap() }
 
 /// No bancho server: everything online (sign-in, chat, online rankings, multiplayer) is hidden and its shortcuts do nothing; the
 /// "Sign In" panel only names the player offline plays are saved under. Unit tests see the online UI.
@@ -678,6 +686,7 @@ mod tests {
         assert_eq!(parse_server("notppy.sh").unwrap(), "notppy.sh");
         assert_eq!(parse_server("localhost:8080").unwrap(), "localhost:8080");
         assert!(parse_server("a b.com").is_err());
+        assert!(is_official("https://osu.ppy.sh/home") && is_official("ppy.sh:443") && !is_official("notppy.sh") && !is_official("akatsuki.gg"));
     }
 
     #[test]

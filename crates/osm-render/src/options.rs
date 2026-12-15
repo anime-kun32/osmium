@@ -120,7 +120,8 @@ enum Kind {
     Drop { key: &'static str, def: String, opts: Vec<(String, String)>, reset: bool },
     Button { colour: [u8; 3] },
     Label { colour: [u8; 3] },
-    /// a text box under its label: the sign-in username (0) or password (1, typed as '*'), the chat ignore list (2) or highlight words (3)
+    /// a text box under its label: the sign-in username (0) or password (1, typed as '*'), the chat ignore list (2) or highlight words (3),
+    /// the server of an account being added (4)
     Field { which: usize },
     /// "Logged in as …": a click opens the user's profile
     Link,
@@ -404,7 +405,10 @@ pub struct Options {
     /// no search; cleared by opening the panel normally (Options button, Ctrl+O)
     login_only: bool,
     /// the sign-in section's state, the two boxes' texts (username, password), the focused box (since when) and its caret
-    login: Login, fields: [String; 4], focus: Option<usize>, focus_at: f64, field_edit: TextEdit,
+    login: Login, fields: [String; 5], focus: Option<usize>, focus_at: f64, field_edit: TextEdit,
+    /// osmium's Accounts list: "Add account..." picked (the form has a Server box) until a sign-in succeeds; an entry picked in the list
+    /// (applied on the next update); the server changed (`take_server_change`)
+    adding: bool, account_pick: Option<String>, server_changed: bool,
     /// a sign-in asked for (username, password MD5), for `take_login`; when a successful one closes the login-only panel
     login_request: Option<(String, String)>, close_at: Option<f64>,
     /// the saved password's MD5 (stable keeps it encrypted; here it is the hash), None: none
@@ -456,7 +460,16 @@ pub struct Options {
 pub enum Login { Form, Connecting([u8; 3]), SignedIn(String) }
 
 /// The setting each text box edits (the password box: none, it is kept as `Options::password`).
-const FIELD_KEYS: [Option<&str>; 4] = [Some("Username"), None, Some("IgnoreList"), Some("HighlightWords")];
+const FIELD_KEYS: [Option<&str>; 5] = [Some("Username"), None, Some("IgnoreList"), Some("HighlightWords"), None];
+
+/// A saved password as its MD5 (32 hex digits); anything else (stable's encrypted one) counts as none.
+fn saved_md5(p: &str) -> Option<String> { (p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit())).then(|| p.to_lowercase()) }
+
+/// The Accounts dropdown (osmium's own; not a cfg key: its value is the server, "" for none) and its "Add account..." value.
+const ACCOUNT: &str = "\u{1}account";
+const ADD_ACCOUNT: &str = "\u{2}";
+/// Search term of the notice under the Server box.
+const SERVER_NOTICE: &str = "account:notice";
 
 /// A dropdown row with this value is a group header: not picked, no hover (stable's options with a null value).
 pub const DROP_HEADER: &str = "\u{1}";
@@ -573,7 +586,8 @@ fn addon_option(t: &mut Tree, o: crate::addons::OptionDecl) {
 const LIMITER_WARNING: &str = "Using unlimited frame limiter can lead to stutters. \"Optimal\" is recommended.";
 
 /// `offline`: no bancho server, so no Online section and the sign-in is just the player name (see `Options::offline`).
-fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, offline: bool) -> Vec<Item> {
+/// `accounts`: the Accounts dropdown's options and its value (none with it off); `adding`: an account is being added (the Server box).
+fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, offline: bool, accounts: Option<(Vec<(String, String)>, String)>, adding: bool) -> Vec<Item> {
     let map: HashMap<String, String> = loc.iter().map(|(k, v)| (k.clone(), v.replace("\\n", "\n"))).collect();
     let next: HashMap<String, String> = loc.windows(2).map(|w| (w[0].0.clone(), w[1].1.replace("\\n", "\n"))).collect();
     let mut t = Tree { loc: &map, next: &next, items: vec![], sec: None, sub: None, adv: false };
@@ -583,12 +597,19 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("General_Login", &[], false);
     // osmium's own: the header names the bancho server this sign-in is for (stable only has the one)
     if let (Some(server), true) = (crate::bancho::server(), crate::extras::enabled()) { t.items.last_mut().unwrap().label += &format!(" ({server})") }
+    // osmium's own: the Accounts list picks the server (and its saved sign-in)
+    if let Some((opts, cur)) = accounts { t.push(Kind::Drop { key: ACCOUNT, def: cur, opts, reset: false }, "Account".into(), vec!["account".into(), "server".into()]); }
     match login {
         // offline: the name offline plays are saved under; Sign In (or Enter) takes it
-        _ if offline => { t.field("Options_Username", 0); t.button("General_Login", BLUE); }
+        _ if offline && !adding => { t.field("Options_Username", 0); t.button("General_Login", BLUE); }
         Login::SignedIn(name) => { let l = t.l("Options_LoggedIn").replace("{0}", name); t.push(Kind::Link, l, vec![]); }
         Login::Connecting(colour) => { t.push(Kind::Spinner { colour: *colour }, String::new(), vec![]); }
         Login::Form => {
+            if adding {
+                t.field("Server", 4);
+                let i = t.push(Kind::Label { colour: YELLOW }, "Connecting to ppy.sh is not supported. Please use another server.".into(), vec![SERVER_NOTICE.into()]);
+                t.items[i].hidden = true;
+            }
             t.field("Options_Username", 0);
             t.field("Options_Password", 1);
             let (ru, rp) = (t.l("Options_RememberUsername"), t.l("Options_RememberPassword"));
@@ -798,6 +819,10 @@ impl Options {
     /// `inst` = the install (cfg files, Localisation/, Skins/; the English labels are built in), `skin` = texture lookup, `res` = built-in resources (fonts).
     pub fn new(inst: &Path, skin: &SkinLookup, res: &[&Resources]) -> Self {
         let cfg = Cfg::load(inst);
+        // osmium's own: without a server given at start-up, the account picked last time (the server its sign-in was saved for)
+        if crate::extras::enabled() && crate::bancho::server().is_none() && !cfg!(any(test, target_os = "wasi")) {
+            if let Some(Ok(s)) = cfg.str("CredentialEndpoint").filter(|s| !s.is_empty()).map(crate::bancho::parse_server) { crate::bancho::set_server(Some(s)) }
+        }
         let english = osm_assets::loc::english();
         let tex = Self::tex_of(skin);
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
@@ -806,7 +831,7 @@ impl Options {
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: DragPan::default(), back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
-            login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None, offline: crate::bancho::offline() };
+            login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None, offline: crate::bancho::offline(), adding: false, account_pick: None, server_changed: false };
         o.load_credentials();
         o.apply_language("en");
         o.poll_language();
@@ -853,7 +878,8 @@ impl Options {
         let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).filter_map(|e| e.file_name().into_string().ok()).collect();
         skins.sort_by_key(|s| s.to_lowercase());
         skins.insert(0, "Default".into());
-        self.items = tree(&table, &self.cfg, skins, &self.login, self.offline);
+        let accounts = self.accounts();
+        self.items = tree(&table, &self.cfg, skins, &self.login, self.offline, accounts, self.adding);
         self.focus = None;
         self.active_t = vec![f64::MIN; self.items.len()];
         (self.hover, self.drop, self.drop_hov, self.drop_close, self.drag, self.pressed) = (None, None, None, None, None, None);
@@ -872,18 +898,68 @@ impl Options {
     /// none). When they were saved for another server (cfg CredentialEndpoint), the ones last used on this server are taken from
     /// osmium's per-server list (cfg ServerLogins), else none.
     fn load_credentials(&mut self) {
-        let md5 = |p: &str| (p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit())).then(|| p.to_lowercase());
-        self.password = self.cfg.str("Password").and_then(md5);
+        self.password = self.cfg.str("Password").and_then(saved_md5);
         if self.cfg.str("SavePassword").is_none() { self.cfg.set("SavePassword", if self.password.is_some() { "1" } else { "0" }.into()) }
         let server = crate::bancho::server().unwrap_or("");
         if self.cfg.str("CredentialEndpoint").unwrap_or("") != server {
             let saved = self.server_logins().into_iter().find(|l| l.0 == server && crate::extras::enabled());
-            self.password = saved.as_ref().and_then(|l| md5(&l.2));
+            self.password = saved.as_ref().and_then(|l| saved_md5(&l.2));
             self.cfg.set("Username", saved.map(|l| l.1).unwrap_or_default());
         }
         self.load_fields();
         self.sync_offline_name();
     }
+
+    /// The Accounts dropdown (osmium's own, none with it off or in the browser build): None, each server signed in on
+    /// ("server [username]"), Add account...; its value: the server ("" none), `ADD_ACCOUNT` while adding.
+    fn accounts(&self) -> Option<(Vec<(String, String)>, String)> {
+        if !crate::extras::enabled() || cfg!(target_os = "wasi") { return None }
+        let server = crate::bancho::server().unwrap_or("");
+        let mut list: Vec<(String, String)> = self.server_logins().into_iter().filter(|l| !l.0.is_empty()).map(|l| (l.0, l.1)).collect();
+        // the server in use, before its sign-in is saved
+        if !server.is_empty() && !list.iter().any(|l| l.0 == server) { list.push((server.into(), self.cfg.str("Username").unwrap_or("").into())) }
+        let rows = list.into_iter().map(|(s, u)| (if u.is_empty() { s.clone() } else { format!("{s} [{u}]") }, s));
+        let opts = std::iter::once(("None".to_string(), String::new())).chain(rows).chain([("Add account...".to_string(), ADD_ACCOUNT.to_string())]).collect();
+        Some((opts, if self.adding { ADD_ACCOUNT.into() } else { server.into() }))
+    }
+
+    /// An Accounts entry picked: None (no server), an account (its server, signing in with its saved password) or "Add account..."
+    /// (no server until the form's Server box is signed in on).
+    fn pick_account(&mut self, v: &str, now: f64) {
+        if v == ADD_ACCOUNT {
+            if self.adding { return }
+            self.switch_server(None);
+            self.adding = true;
+            self.fields[4].clear();
+            self.rebuild();
+            return self.focus_field(Some(4), now, &mut vec![]);
+        }
+        if !std::mem::take(&mut self.adding) && crate::bancho::server().unwrap_or("") == v { return }
+        self.switch_server((!v.is_empty()).then(|| v.to_string()));
+        self.rebuild();
+    }
+
+    /// Change the bancho server: this server's sign-in is kept in the per-server list, the new one's is taken from it, the game
+    /// reconnects (`take_server_change`).
+    fn switch_server(&mut self, new: Option<String>) {
+        let old = crate::bancho::server().unwrap_or("");
+        if new.as_deref().unwrap_or("") == old { return }
+        let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
+        self.remember_login(old, &pw);
+        crate::bancho::set_server(new);
+        let server = crate::bancho::server().unwrap_or("");
+        let saved = self.server_logins().into_iter().find(|l| l.0 == server);
+        self.password = saved.as_ref().and_then(|l| saved_md5(&l.2));
+        self.cfg.set("Username", saved.map(|l| l.1).unwrap_or_default());
+        self.cfg.set("CredentialEndpoint", server.into());
+        (self.offline, self.login, self.server_changed) = (crate::bancho::offline(), Login::Form, true);
+        self.fields[1].clear();
+        self.load_fields();
+        self.sync_offline_name();
+    }
+
+    /// The server changed since the last call (an account picked or added): the game reconnects to it.
+    pub fn take_server_change(&mut self) -> bool { std::mem::take(&mut self.server_changed) }
 
     /// Offline, the user panel shows the cfg Username.
     fn sync_offline_name(&self) {
@@ -902,6 +978,11 @@ impl Options {
     /// Show the sign-in section as `l` (the list is rebuilt, from the top, when it changes; stable's `ReloadElements`).
     pub fn set_login(&mut self, l: Login) {
         if self.login == l { return }
+        // an added account joins the Accounts list once signed in
+        if matches!(l, Login::SignedIn(_)) && std::mem::take(&mut self.adding) {
+            let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
+            self.remember_login(crate::bancho::server().unwrap_or(""), &pw);
+        }
         self.login = l;
         self.load_fields();
         let lang = self.lang.clone();
@@ -927,8 +1008,16 @@ impl Options {
 
     /// The sign-in boxes' login.
     fn perform_login(&mut self) {
+        // adding an account: its server first (never the official one: the form is greyed out then)
+        if self.adding {
+            if crate::bancho::is_official(&self.fields[4]) { return }
+            match crate::bancho::parse_server(&self.fields[4]) {
+                Ok(s) => { let user = std::mem::take(&mut self.fields[0]); self.switch_server(Some(s)); self.fields[0] = user }
+                Err(_) => return,
+            }
+        }
         // offline: the typed name is the player's (empty: Guest again), and the sign-in panel closes
-        if self.offline {
+        else if self.offline {
             let name = self.fields[0].trim().to_string();
             (self.fields[0], self.focus) = (name.clone(), None);
             self.cfg.set("Username", name);
@@ -1030,7 +1119,7 @@ impl Options {
         if self.open { return }
         self.set_login_only(true);
         self.set_open(true, now);
-        if self.login == Login::Form { let f = if self.offline || self.fields[0].is_empty() { 0 } else { 1 }; self.focus_field(Some(f), now, &mut vec![]) }
+        if self.login == Login::Form { let f = if self.adding { 4 } else if self.offline || self.fields[0].is_empty() { 0 } else { 1 }; self.focus_field(Some(f), now, &mut vec![]) }
     }
 
     /// Switching the mode rebuilds the list from the top.
@@ -1091,11 +1180,15 @@ impl Options {
         self.cfg.save(["ConfigManager_OsuConfigurationFor0", "ConfigManager_LastUpdatedOn0", "ConfigManager_DoNotShare", "ConfigManager_DoNotShare2"].map(|k| self.l(k)))
     }
 
-    /// This server's sign-in replaces its entry in the per-server list (signed out: dropped), so switching back restores it.
+    /// This server's sign-in replaces its entry in the per-server list (signed out: dropped, a server's kept by name for the Accounts
+    /// list), so switching back restores it.
     fn remember_login(&mut self, server: &str, pw: &str) {
         if !crate::extras::enabled() { return }
-        let user = self.cfg.str("Username").unwrap_or("").to_string();
-        let mut logins: Vec<_> = self.server_logins().into_iter().filter(|l| l.0 != server).collect();
+        let mut user = self.cfg.str("Username").unwrap_or("").to_string();
+        let mut logins = self.server_logins();
+        // signed out on a server: it stays in the Accounts list (by name, no password)
+        if user.is_empty() && !server.is_empty() { user = logins.iter().find(|l| l.0 == server).map(|l| l.1.clone()).unwrap_or_default() }
+        logins.retain(|l| l.0 != server);
         if !user.is_empty() { logins.push((server.to_string(), user, pw.to_string())) }
         self.cfg.set("ServerLogins", logins.iter().map(|(s, u, p)| format!("{s}|{u}|{p}")).collect::<Vec<_>>().join(";"));
     }
@@ -1281,7 +1374,7 @@ impl Options {
                     if let Kind::Drop { key, opts, .. } = &self.items[d].kind {
                         // a header row does nothing
                         if opts[k].1 == DROP_HEADER { return }
-                        if key.is_empty() { self.resolution = Some(opts[k].1.clone()) } else { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
+                        if key.is_empty() { self.resolution = Some(opts[k].1.clone()) } else if *key == ACCOUNT { self.account_pick = Some(opts[k].1.clone()) } else { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
                     }
                     sounds.push(("click-short-confirm", 1.0));
                     self.close_drop(now);
@@ -1322,6 +1415,20 @@ impl Options {
         }
     }
 
+    /// Adding an account: a ppy.sh server greys out the rest of the form and shows the notice under the Server box.
+    fn account_form(&mut self) {
+        let Some(a) = self.items.iter().position(|it| matches!(it.kind, Kind::Drop { key: ACCOUNT, .. })) else { return };
+        let ppy = self.adding && crate::bancho::is_official(&self.fields[4]);
+        let parent = self.items[a].parent;
+        for it in self.items[a + 1..].iter_mut().take_while(|it| it.parent == parent) {
+            match it.kind {
+                Kind::Label { .. } if it.terms.first().is_some_and(|t| t == SERVER_NOTICE) => it.hidden = !ppy,
+                Kind::Field { which: 4 } => {}
+                _ => it.off = ppy,
+            }
+        }
+    }
+
     fn close_drop(&mut self, now: f64) {
         if let Some((d, t)) = self.drop.take() { self.drop_close = Some((d, now, now - t)) }
         self.drop_hov = None;
@@ -1357,6 +1464,7 @@ impl Options {
     /// Advance to `now` (ms). Returns sounds (name, pitch) and whether the panel took the input.
     pub fn update(&mut self, now: f64, i: &In, (sw, sh): (usize, usize)) -> (Vec<(&'static str, f32)>, bool) {
         self.poll_language();
+        if let Some(v) = self.account_pick.take() { self.pick_account(&v, now) }
         let dt = (now - self.last_t).clamp(0.0, 100.0) as f32;
         self.last_t = now;
         let fr = dt / (1000.0 / 60.0);
@@ -1406,7 +1514,7 @@ impl Options {
                 // a sign-in box has the typing; Enter signs in, Esc leaves the box. The password box can't be copied from.
                 let edits: Vec<Edit> = i.edits.iter().filter(|e| f == 0 || !(e.ctrl && matches!(e.key, Key::C | Key::X | Key::Insert))).cloned().collect();
                 sounds.extend(self.field_edit.apply(&mut self.fields[f], &edits, true, 0).into_iter().map(|s| (s, 1.0)));
-                if edits.iter().any(|e| e.key == Key::Enter) { if f < 2 { self.perform_login() } else { self.focus_field(None, now, &mut sounds) } }
+                if edits.iter().any(|e| e.key == Key::Enter) { if f < 2 || f == 4 { self.perform_login() } else { self.focus_field(None, now, &mut sounds) } }
                 if i.escape { self.focus_field(None, now, &mut sounds) }
             } else if self.view.is_some() {
                 if i.escape { self.close_view(now) }
@@ -1431,6 +1539,7 @@ impl Options {
             if it.label == windowed { it.hidden = fs } else if it.label == compat { it.hidden = !self.gles }
             else if matches!(it.kind, Kind::Slider { key: "LetterboxPositionX" | "LetterboxPositionY", .. }) { it.hidden = !lb }
         }
+        self.account_form();
         self.layout(h);
         // the Skin subsection is the item before the skin preview, Song Select's the one before the minimum stars; same target as a sidebar jump
         if let Some(skin) = self.jump.take() { if let Some(k) = self.items.iter().position(|it| if skin { matches!(it.kind, Kind::SkinPreview) } else { matches!(it.kind, Kind::Slider { key: "DisplayStarsMinimum", .. }) }) {
@@ -1684,7 +1793,7 @@ impl Options {
                 if let Some(t) = &self.tex { Self::tex(cv, &t.empty, nx, cy, 1.0, None, PINK, a, r) }
             }
             Kind::Drop { key, def, opts, .. } => {
-                let v = if key.is_empty() { def.clone() } else { self.cfg.str(key).unwrap_or(def).to_string() };
+                let v = if key.is_empty() || *key == ACCOUNT { def.clone() } else { self.cfg.str(key).unwrap_or(def).to_string() };
                 let cur = opts.iter().find(|o| o.1 == v).map_or(v, |o| o.0.clone());
                 if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
                 let (x0, _, lw) = self.drop_geom(j, h);
@@ -1725,7 +1834,7 @@ impl Options {
                 let (bg_a, border) = if focused { (200.0, [255; 3]) } else { (80.0, [180; 3]) };
                 crate::collections::boxed(cv, [x, y + lh + 5.0, 239.0, lh], [50; 3], bg_a / 255.0, border, 2.0, a, r);
                 crate::text_edit::text_box([x, y + lh + 5.0, x + 239.0, y + ih], r, &self.fields[which], which == 1);
-                let shown = if which == 1 { "*".repeat(self.fields[1].chars().count()) } else { self.fields[0].clone() };
+                let shown = if which == 1 { "*".repeat(self.fields[1].chars().count()) } else { self.fields[which].clone() };
                 if let Some(img) = self.text(Face::Bold, &shown, 12.0, h, None) { self.put(cv, img, x, y + lh + 5.0, 0.0, WHITE, a, r) }
                 if focused && !shown.is_empty() {
                     let before = self.field_edit.before_caret(&self.fields[which]).chars().count();
@@ -1810,7 +1919,7 @@ impl Options {
         let r = h / 480.0;
         let (x0, y0, lw) = self.drop_geom(d, h);
         let Kind::Drop { key, def, opts, .. } = &self.items[d].kind else { return };
-        let (opts, cur) = (opts.clone(), if key.is_empty() { def.clone() } else { self.cfg.str(key).unwrap_or(def).to_string() });
+        let (opts, cur) = (opts.clone(), if key.is_empty() || *key == ACCOUNT { def.clone() } else { self.cfg.str(key).unwrap_or(def).to_string() });
         let n = opts.len();
         let hov = if self.drop.is_some_and(|(o, _)| o == d) { self.drop_hov } else { None };
         let pad = (12.0 * 480.0 / 768.0, 3.0 * 480.0 / 768.0);
@@ -2151,10 +2260,37 @@ mod tests {
         o.load_credentials();
         assert_eq!((o.cfg.str("Username"), o.password.as_deref()), (Some("here"), Some(pw)));
         assert!(o.server_logins().iter().any(|l| l.0 == "other.gg" && l.1 == "there"));
-        // signing out drops the entry
+        // signing out drops the entry (a server's keeps its name for the Accounts list)
         o.logout();
         o.remember_login("", "");
         assert!(!o.server_logins().iter().any(|l| l.0.is_empty()));
+    }
+
+    /// The Accounts list: None, each server's account as "server [username]", Add account...; adding one with a ppy.sh server greys
+    /// out the rest of the form and shows the notice.
+    #[test]
+    fn accounts_list_and_ppy_server_greys_the_form() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        o.cfg.set("ServerLogins", "nmac.me|tester|;|offline|".into());
+        let (opts, cur) = o.accounts().unwrap();
+        assert_eq!(opts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["None", "nmac.me [tester]", "Add account..."]);
+        assert_eq!((opts[1].1.as_str(), cur.as_str()), ("nmac.me", ""));
+        o.adding = true;
+        o.rebuild();
+        let off = |o: &Options| o.items.iter().find(|it| matches!(it.kind, Kind::Field { which: 0 })).unwrap().off;
+        let notice = |o: &Options| !o.items.iter().find(|it| it.terms.first().is_some_and(|t| t == super::SERVER_NOTICE)).unwrap().hidden;
+        assert!(o.items.iter().any(|it| matches!(it.kind, Kind::Field { which: 4 })));
+        o.fields[4] = "https://osu.ppy.sh/".into();
+        o.account_form();
+        assert!(off(&o) && notice(&o));
+        o.fields[4] = "akatsuki.gg".into();
+        o.account_form();
+        assert!(!off(&o) && !notice(&o));
     }
 
     /// Search terms follow stable's: section icon names match, late-filled dropdown options (skins) and the version text don't.

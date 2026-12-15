@@ -9,6 +9,8 @@
 //! - snaking out sliders and its option (cfg SnakingOutSliders, off by default): the whole body stays until the slider fades (`Scene::snaking_out`, `body_path`)
 //! - the "Threading mode" option (multi-threaded game / draw): hidden, always single-threaded (`options.rs`, `multi_threaded`)
 //! - per-server sign-ins (cfg `ServerLogins`): stable's one sign-in, dropped when the server changes (`options.rs`)
+//! - the Accounts dropdown in the Sign In section (None / "server [username]" / Add account..., the Server box with its ppy.sh notice) and
+//!   starting on the server last picked there: one server for the run, from `--devserver` / OSMIUM_SERVER only (`options.rs`)
 //! - the bancho server in the options panel's Sign In header ("Sign In (<domain>)"): just "Sign In" (`options.rs`, `tree`)
 //! - the crash sound and the test crash key (Ctrl + ` held 7 s) (`show_crash`, `Ctx` update in the game binary)
 //! - the crash window's "osmium!" texts and its link to osmium's issue tracker: stable's "osu!" texts and bug forum (`crash.rs`)

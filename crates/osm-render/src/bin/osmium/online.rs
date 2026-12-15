@@ -99,6 +99,11 @@ impl Online {
         { let _ = id_dir; Self::default() }
     }
     pub fn enabled(&self) -> bool { self.tx.is_some() }
+    /// Another server picked: the old connection signs out on its own (not waited for) and one starts for the new server, if any.
+    pub fn restart(&mut self, id_dir: &Path) {
+        if let Some(tx) = self.tx.take() { let _ = tx.send(Cmd::Exit); }
+        *self = Self::start(id_dir);
+    }
     pub fn send(&self, c: Cmd) { if let Some(tx) = &self.tx { let _ = tx.send(c); } }
     pub fn poll(&self) -> Vec<Event> { self.rx.as_ref().map_or(vec![], |r| r.try_iter().collect()) }
     /// Mouse or keyboard input this frame (stable's `BanchoClient.Activity`: idle time stretches the poll interval, 150 s = AFK).
@@ -775,7 +780,7 @@ mod net {
         #[test]
         fn sign_in_retries_twice() {
             // the failure report goes to the web server: keep it off the network
-            bancho::set_server("osmium.invalid".into());
+            bancho::set_server(Some("osmium.invalid".into()));
             for (drops, ok) in [(2, true), (3, false)] {
                 let n = std::sync::atomic::AtomicU32::new(0);
                 let url = serve_or_drop(move |_| (n.fetch_add(1, Relaxed) >= drops)

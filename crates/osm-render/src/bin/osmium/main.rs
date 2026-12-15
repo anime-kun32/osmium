@@ -727,7 +727,7 @@ fn game_main() {
         Some(i) => { let v = a.get(i + 1).cloned(); a.drain(i..(i + 2).min(a.len())); Some(v.unwrap_or_default()) }
         None => osm_assets::env_var("OSMIUM_SERVER"),
     };
-    if let Some(raw) = server { match osm_render::bancho::parse_server(&raw) { Ok(d) => osm_render::bancho::set_server(d), Err(e) => fatal(&e) } }
+    if let Some(raw) = server { match osm_render::bancho::parse_server(&raw) { Ok(d) => osm_render::bancho::set_server(Some(d)), Err(e) => fatal(&e) } }
     // the beatmap mirror osu!direct uses instead of the bancho server: `--mirror <url>`, else OSMIUM_MIRROR
     let mirror = match a.iter().position(|x| x == "--mirror" || x == "-mirror") {
         Some(i) => { let v = a.get(i + 1).cloned(); a.drain(i..(i + 2).min(a.len())); Some(v.unwrap_or_default()) }

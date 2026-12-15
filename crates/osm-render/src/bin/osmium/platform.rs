@@ -46,7 +46,7 @@ pub(crate) fn crash_window_on_panic() {
         let file = std::env::temp_dir().join(format!("osmium-crash-{}.txt", std::process::id()));
         let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
         // a restart from the window keeps this run's server
-        if let Some(s) = osm_render::bancho::server() { c.env("OSMIUM_SERVER", s); }
+        match osm_render::bancho::server() { Some(s) => { c.env("OSMIUM_SERVER", s); } None => { c.env_remove("OSMIUM_SERVER"); } }
         // the game ends as soon as the window's process is started, so its own window closes (it would sit frozen behind the crash window)
         let started = std::fs::write(&file, format!("{report}\n{error}")).is_ok() && c.arg("--crash").arg(&file).spawn().is_ok();
         if !started { fatal(&error) }

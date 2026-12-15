@@ -211,8 +211,18 @@ impl Ctx<'_> {
     pub(crate) fn poll_online(&self, win: &Window, mode: volume::Mode) {
         use osm_render::bancho;
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        // an account picked in the options: reconnect to its server, signing in with its saved login (or the one just typed)
+        let changed = self.opts.borrow_mut().take_server_change();
+        if changed {
+            let mut ui = self.online.borrow_mut();
+            ui.net.restart(&online::id_dir(self.inst));
+            ui.connected = false;
+            ui.overlay.set_visible(false, now);
+            bancho::update_me(|m| *m = None);
+            self.chat.borrow_mut().disconnected(&mut self.opts.borrow_mut().cfg, now);
+        }
         let typed = self.opts.borrow_mut().take_login();
-        if typed.is_some() { self.sign_in(typed, h) }
+        if typed.is_some() || changed { self.sign_in(typed, h) }
         let mut ui = self.online.borrow_mut();
         if !ui.net.enabled() { return }
         let mouse = win.get_mouse_pos();
