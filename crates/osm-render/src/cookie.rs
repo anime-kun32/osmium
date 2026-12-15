@@ -152,8 +152,7 @@ pub type FaceCell = std::sync::OnceLock<Option<Face>>;
 
 /// The logo's animation as a screen runs it.
 #[derive(Default)]
-pub struct Floating { cmds: Option<Vec<Cmd>>, /// the same flattened for the logo's fading copy (`flatten`), when it can be
-    flat: Option<(Vec<Cmd>, bool)>, /// when it last ran, and the beat it was at
+pub struct Floating { cmds: Option<Vec<Cmd>>, /// when it last ran, and the beat it was at
     last: Option<f64>, beat: i64, /// where the mouse is (`SIZE` units) while it is over the logo
     mouse: Option<P>, /// where the cursor was on screen, and whether it has moved since the animation last heard
     cursor: Option<P>, moved: bool }
@@ -186,7 +185,7 @@ impl Floating {
         let frame = LogoFrame { size: SIZE, dt, beat: new, beat_level: if new { level(60.0) } else { 0.0 }, level: level(0.0), playing: music.is_some(),
             kiai: music.zip(clock).and_then(|((t, _), c)| crate::menu::active_points(&t.bm, c.time).map(|(_, k)| t.bm.timing_points[k].effects & 1 != 0)).unwrap_or(false), alpha, mouse: self.mouse, mouse_moved: std::mem::take(&mut self.moved), osmium: face.osmium, colours: face.colours };
         self.cmds = addons::logo_frame(&frame).map(|d| match d {
-            LogoDraw::New(c) => { let c = face.cut(c); self.flat = flatten(&c, &face.hull); c }
+            LogoDraw::New(c) => face.cut(c),
             LogoDraw::Same => before.unwrap_or_default(),
         });
     }
@@ -195,39 +194,37 @@ impl Floating {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, cv: &mut Canvas, face: &FaceCell, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32) {
         let (Some(cmds), Some(Some(face)), true) = (&self.cmds, face.get(), alpha > 0.0) else { return };
-        place(cv, cmds, face, cx, cy, unit, mult, ang, alpha, false);
+        place(cv, cmds, face, cx, cy, unit, mult, ang, alpha);
         for part in [&face.shade, &face.front] { sprite(cv, part, cx, cy, unit, mult, ang, (255, 255, 255), alpha, false) }
     }
 
     /// A copy of the logo fading over it, with the animation in it. False: nothing is animated, the copy is the logo's.
-    /// Faded as one piece, as stable fades its copy of the image, where the animation is opaque shapes (`flatten`); else its layers fade one
-    /// over the other.
-    /// shortcut: a see-through animation (osmium's facets) still fades layer by layer, its face showing through a little; draw the copy off screen first if that shows
+    /// Faded as one piece, as stable fades its copy of the image (`Cmd::Hold`): its layers faded one by one would show through each other.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_copy(&self, cv: &mut Canvas, face: &FaceCell, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32, additive: bool) -> bool {
         let (Some(cmds), Some(Some(face))) = (&self.cmds, face.get()) else { return false };
         if alpha <= 0.0 { return true }
-        let (layer, covers) = self.flat.as_ref().map_or((cmds, false), |(c, covers)| (c, *covers));
-        if !covers { sprite(cv, &face.plain, cx, cy, unit, mult, ang, (255, 255, 255), alpha, additive) }
-        place(cv, layer, face, cx, cy, unit, mult, ang, alpha, additive);
-        // (no shadow under an additive one)
-        if !additive { sprite(cv, &face.shade, cx, cy, unit, mult, ang, (255, 255, 255), alpha, false) }
-        sprite(cv, &face.shell, cx, cy, unit, mult, ang, (255, 255, 255), alpha, additive);
+        let group = additive || alpha < 1.0;
+        if group { cv.cmds.push(Cmd::Hold { additive }) }
+        sprite(cv, &face.plain, cx, cy, unit, mult, ang, (255, 255, 255), 1.0, false);
+        place(cv, cmds, face, cx, cy, unit, mult, ang, 1.0);
+        for part in [&face.shade, &face.shell] { sprite(cv, part, cx, cy, unit, mult, ang, (255, 255, 255), 1.0, false) }
+        if group { cv.cmds.push(Cmd::Merge { alpha, additive }) }
         true
     }
 }
 
-/// What the animation drew (`Face::cut`), where the logo is drawn with these values (`sprite`'s); `additive`: all of it as light.
+/// What the animation drew (`Face::cut`), where the logo is drawn with these values (`sprite`'s).
 #[allow(clippy::too_many_arguments)]
-fn place(cv: &mut Canvas, cmds: &[Cmd], face: &Face, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32, additive: bool) {
+fn place(cv: &mut Canvas, cmds: &[Cmd], face: &Face, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32) {
     let k = unit * mult / face.front.scale as f32 * face.front.img.w as f32;
     let (s, c) = ang.sin_cos();
     let to = |(x, y): P| (cx + (x * c - y * s) * k, cy + (x * s + y * c) * k);
     cv.cmds.extend(cmds.iter().filter_map(|cmd| Some(match cmd {
-        Cmd::Tris { pts, rgb, alpha: a, additive: add } => Cmd::Tris { pts: pts.iter().map(|&p| to(p)).collect(), rgb: *rgb, alpha: a * alpha, additive: *add || additive },
+        Cmd::Tris { pts, rgb, alpha: a, additive: add } => Cmd::Tris { pts: pts.iter().map(|&p| to(p)).collect(), rgb: *rgb, alpha: a * alpha, additive: *add },
         Cmd::Sprite { img, cx, cy, w, h, ang: turn, uv, tint, alpha: a, additive: add } => {
             let (cx, cy) = to((*cx, *cy));
-            Cmd::Sprite { img: img.clone(), cx, cy, w: w * k, h: h * k, ang: turn + ang, uv: *uv, tint: *tint, alpha: a * alpha, additive: *add || additive }
+            Cmd::Sprite { img: img.clone(), cx, cy, w: w * k, h: h * k, ang: turn + ang, uv: *uv, tint: *tint, alpha: a * alpha, additive: *add }
         }
         _ => return None,
     })));
@@ -248,41 +245,6 @@ fn clip(poly: &[P], a: P, b: P, inner: bool) -> Vec<P> {
         if (dp >= 0.0) != (dq >= 0.0) { let f = dp / (dp - dq); out.push((p.0 + (q.0 - p.0) * f, p.1 + (q.1 - p.1) * f)) }
     }
     out
-}
-
-fn area(poly: &[P]) -> f32 { edges(poly).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f32>().abs() / 2.0 }
-
-/// What an animation drew as opaque shapes, each cut down to what stays in sight (no two overlap), so its fading copy fades as one
-/// piece rather than layer over layer (which showed the shapes below through those above), and whether that covers the face (the
-/// still face under it is then hidden). None: something see-through in it.
-fn flatten(cmds: &[Cmd], hull: &[P]) -> Option<(Vec<Cmd>, bool)> {
-    let mut pieces: Vec<(Vec<P>, [f32; 3])> = vec![];
-    for c in cmds {
-        let Cmd::Tris { pts, rgb, alpha, additive: false } = c else { return None };
-        if *alpha < 1.0 { return None }
-        for t in pts.as_chunks::<3>().0 {
-            // (turned so that inside is on the inner side of each edge, as the hull runs)
-            let t = if cross(t[0], t[1], t[2]) < 0.0 { [t[0], t[2], t[1]] } else { *t };
-            let (lo, hi) = t.iter().fold(((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)), |(lo, hi), p| ((lo.0.min(p.0), lo.1.min(p.1)), (hi.0.max(p.0), hi.1.max(p.1))));
-            let apart = |p: &[P]| p.iter().all(|q| q.0 <= lo.0) || p.iter().all(|q| q.0 >= hi.0) || p.iter().all(|q| q.1 <= lo.1) || p.iter().all(|q| q.1 >= hi.1);
-            pieces = pieces.into_iter().flat_map(|(mut rest, colour)| {
-                if apart(&rest) { return vec![(rest, colour)] }
-                // what lies outside each edge in turn; what's inside all three is hidden
-                let mut out = vec![];
-                for (a, b) in edges(&t) {
-                    let outside = clip(&rest, a, b, false);
-                    if area(&outside) > 1e-9 { out.push((outside, colour)) }
-                    rest = clip(&rest, a, b, true);
-                    if rest.len() < 3 { break }
-                }
-                out
-            }).collect();
-            pieces.push((t.to_vec(), *rgb));
-        }
-    }
-    let covers = pieces.iter().map(|(p, _)| area(p)).sum::<f32>() >= 0.999 * area(hull);
-    let cmds = pieces.into_iter().map(|(p, rgb)| Cmd::Tris { pts: (1..p.len() - 1).flat_map(|i| [p[0], p[i], p[i + 1]]).collect(), rgb, alpha: 1.0, additive: false }).collect();
-    Some((cmds, covers))
 }
 
 fn convex_hull(mut pts: Vec<P>) -> Vec<P> {
@@ -412,9 +374,9 @@ mod tests {
         addons::set_logo_animation(true);
         f.update(&logo, &cell, 300.0, None, 1.0);
         assert!(f.draw_copy(&mut cv, &cell, 32.0, 32.0, 1.0, 0.1, 0.0, 0.5, false));
-        let kinds: String = cv.cmds.iter().map(|c| match c { Cmd::Sprite { .. } => 's', Cmd::Tris { alpha, .. } => { assert!(*alpha <= 0.5); 't' } _ => '?' }).collect();
-        // (lazer's triangles cover the face: no still face under them)
-        assert!(kinds.starts_with('t') && kinds.ends_with("tss"), "{kinds}");
+        let kinds: String = cv.cmds.iter().map(|c| match c { Cmd::Sprite { .. } => 's', Cmd::Tris { .. } => 't', Cmd::Hold { .. } => 'h', Cmd::Merge { .. } => 'm', _ => '?' }).collect();
+        // (as one group: the still face, the animation, the text's shadow and the ring with the text)
+        assert!(kinds.starts_with("hst") && kinds.ends_with("tssm"), "{kinds}");
         // drawing in the logo leaves a play ranked
         addons::reset_altered();
         addons::play_start(addons::PlayInfo::default(), true);
@@ -425,36 +387,35 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// The osu! cookie's fading copy with lazer's triangles in it fades as one piece, as stable's copy of the image does: over white
-    /// at half strength, each pixel is halfway between the copy drawn on its own and white (layer over layer, the triangles and the
-    /// colour behind them stacked up and showed over the logo's text under the copy).
+    /// The logo's fading copy with an animation in it fades as one piece, as stable's copy of the image does: over white at half
+    /// strength each pixel is halfway between the copy at full strength and white, its text included (layer over layer, lazer's
+    /// triangles and the colour behind them stacked up, and osmium's see-through lights let the face through); as light (kiai),
+    /// half the copy's light is added.
     #[test]
     fn fading_copy_fades_as_one() {
         let _turn = addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         addons::load(&std::env::temp_dir().join("osm_addons_copy"), &|_| None);
         let logo = Sp { img: Arc::new(osm_assets::decode_png(include_bytes!("../assets/osmium-logo/menu-osu.png")).unwrap()), scale: 1 };
-        let cell = FaceCell::new();
-        let _ = cell.set(Face::of(&logo).map(|f| Face { colours: [[233.0, 103.0, 161.0], [255.0, 125.0, 183.0], [222.0, 91.0, 149.0]], osmium: false, ..f }));
-        let mut f = Floating::default();
-        f.update(&logo, &cell, 0.0, None, 1.0);
-        let shot = |alpha: f32, clear: u32| {
-            let mut cv = Canvas::new(200, 200, clear);
-            assert!(f.draw_copy(&mut cv, &cell, 100.0, 100.0, 1.0, 0.37, 0.0, alpha, false));
-            cv.raster()
-        };
-        let (alone, faded) = (shot(1.0, 0), shot(0.5, 0xffffff));
         let channels = |p: u32| [p >> 16 & 255, p >> 8 & 255, p & 255].map(|c| c as f32);
-        // (the copy's own text and its shadow lie over the triangles: left out, see `draw_copy`)
-        let mut cv = Canvas::new(200, 200, 0x808080);
-        let face = cell.get().unwrap().as_ref().unwrap();
-        for part in [&face.shade, &face.front] { sprite(&mut cv, part, 100.0, 100.0, 1.0, 0.37, 0.0, (255, 255, 255), 1.0, false) }
-        let text = cv.raster();
-        let inside = (0..200 * 200usize).filter(|&i| text[i] == 0x808080 && (i % 200).abs_diff(100).pow(2) + (i / 200).abs_diff(100).pow(2) < 70 * 70);
-        let off = inside.clone().filter(|&i| {
-            let (a, b) = (channels(alone[i]), channels(faded[i]));
-            (0..3).any(|c| (b[c] - (a[c] + 255.0) / 2.0).abs() > 3.0)
-        }).count();
-        let all = inside.count();
-        assert!(off * 100 < all, "{off} of {all} pixels not halfway");
+        for osmium in [false, true] {
+            let cell = FaceCell::new();
+            let _ = cell.set(Face::of(&logo).map(|f| Face { colours: [[233.0, 103.0, 161.0], [255.0, 125.0, 183.0], [222.0, 91.0, 149.0]], osmium, ..f }));
+            let mut f = Floating::default();
+            f.update(&logo, &cell, 0.0, None, 1.0);
+            let shot = |alpha: f32, additive: bool, clear: u32| {
+                let mut cv = Canvas::new(200, 200, clear);
+                assert!(f.draw_copy(&mut cv, &cell, 100.0, 100.0, 1.0, 0.37, 0.0, alpha, additive));
+                cv.raster()
+            };
+            let (full, faded, alone, light) = (shot(1.0, false, 0xffffff), shot(0.5, false, 0xffffff), shot(1.0, false, 0), shot(0.5, true, 0x404040));
+            assert!(alone.iter().filter(|&&p| p != 0).count() > 10000);
+            for i in 0..200 * 200 {
+                let (a, b, c, d) = (channels(full[i]), channels(faded[i]), channels(alone[i]), channels(light[i]));
+                for k in 0..3 {
+                    assert!((b[k] - (a[k] + 255.0) / 2.0).abs() <= 1.0, "osmium {osmium}, pixel {i}: {b:?} is not halfway from {a:?} to white");
+                    assert!((d[k] - (64.0 + c[k] / 2.0).min(255.0)).abs() <= 1.0, "osmium {osmium}, pixel {i}: {d:?} is not half of {c:?} over grey");
+                }
+            }
+        }
     }
 }

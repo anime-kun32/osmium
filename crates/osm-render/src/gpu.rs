@@ -59,6 +59,8 @@ pub struct Gpu {
     /// offline renders' RGB -> YUV 4:2:0 pass (`read_yuv420`): its program and uniforms (frame size, plane), the Y / Cb / Cr targets
     /// and the frame size they were made for (None until first used; Err: the program didn't build here)
     to_yuv: Option<Result<ToYuv, ()>>,
+    /// `Cmd::Hold`'s copy of the frame and its size
+    held: Option<(glow::Texture, usize, usize)>,
     /// `Cmd::Blur`'s program and scratch target (Err: the program didn't build here)
     blur: Option<Result<(glow::Program, Option<(glow::Framebuffer, glow::Texture, usize, usize)>), ()>>,
     /// the motion blur accumulator (`blend_yuv420`): half-float target, its texture, the weighted-copy program, its size (Err: no
@@ -470,7 +472,7 @@ impl Gpu {
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
             let page_size = Atlas::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, reveal, to_yuv: None, accum: None, blur: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, reveal, to_yuv: None, accum: None, blur: None, held: None })
         }
     }
 
@@ -799,6 +801,16 @@ impl Gpu {
                     ops.push(Op::Reveal { tex, progress: *progress, soft: soft.max(1e-5), first: (verts.len() / 8) as i32 });
                     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                 }
+                Cmd::Hold { additive } => ops.push(Op::Hold(*additive)),
+                Cmd::Merge { alpha, additive } => {
+                    // the held frame over the group, a whole-frame quad (the copy's row 0 is the bottom of the screen: flip v)
+                    let k = if *additive { *alpha } else { 1.0 - *alpha };
+                    let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, k, u, v];
+                    let (fw, fh) = (w as f32, h as f32);
+                    let (a, b, c, d) = (q(0.0, 0.0, 0.0, 1.0), q(fw, 0.0, 1.0, 1.0), q(fw, fh, 1.0, 0.0), q(0.0, fh, 0.0, 0.0));
+                    ops.push(Op::Merge { additive: *additive, first: (verts.len() / 8) as i32 });
+                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                }
                 Cmd::Blur(s) => if *s >= 0.3 {
                     // a whole-target quad in clip space (the blur program takes positions as they are)
                     let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -856,6 +868,17 @@ impl Gpu {
                         state = (None, None, None);
                     }
                     Op::Clip(r) => { self.clip = *r; self.apply_clip() }
+                    Op::Hold(additive) => { self.hold(w, h, *additive); state = (None, None, None) }
+                    Op::Merge { additive, first } => if let Some((held, ..)) = self.held {
+                        // over the group: the held frame at 1 - alpha; as light: the held frame plus the group x alpha
+                        gl.use_program(Some(self.p2.id));
+                        gl.disable(glow::SCISSOR_TEST);
+                        if *additive { gl.blend_func_separate(glow::ONE, glow::SRC_ALPHA, glow::ZERO, glow::ONE) } else { gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE) }
+                        gl.bind_texture(glow::TEXTURE_2D, Some(held));
+                        gl.draw_arrays(glow::TRIANGLES, *first, 6);
+                        self.apply_clip();
+                        state = (None, None, None);
+                    },
                     Op::Blur { sigma, first } => { self.blur(w, h, *sigma, *first); state = (None, None, None) }
                     Op::Reveal { tex, progress, soft, first } => if let Some((p, u)) = &self.reveal {
                         gl.use_program(Some(p.id));
@@ -1023,6 +1046,26 @@ impl Gpu {
         }
     }
 
+    /// `Cmd::Hold`: the frame so far copied out for `Cmd::Merge` (`additive`: and cleared to black, the group is drawn as light).
+    // shortcut: an 8-bit copy, so light past white (HDR output's boosted objects) under a group clips, as under bloom; a half-float copy if a group is ever drawn over those
+    fn hold(&mut self, w: usize, h: usize, additive: bool) {
+        unsafe {
+            let gl = &self.gl;
+            if !matches!(self.held, Some((_, hw, hh)) if (hw, hh) == (w, h)) {
+                if let Some((t, ..)) = self.held.take() { gl.delete_texture(t) }
+                let t = texture(gl, 1, 1, None);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB as i32, w as i32, h as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
+                self.held = Some((t, w, h));
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
+            gl.bind_texture(glow::TEXTURE_2D, self.held.map(|h| h.0));
+            gl.disable(glow::SCISSOR_TEST);
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32);
+            if additive { gl.clear_color(0.0, 0.0, 0.0, 1.0); gl.clear(glow::COLOR_BUFFER_BIT) }
+        }
+        self.apply_clip();
+    }
+
     /// `Cmd::Blur`: the frame so far copied out (bloom's copy texture), blurred across into a scratch target, then down back into the
     /// frame (25 taps a pass, σ/4 px apart: ±3σ; linear filtering between them).
     fn blur(&mut self, w: usize, h: usize, sigma: f32, first: i32) {
@@ -1159,6 +1202,10 @@ enum Op<'a> {
     Clip(Option<[i32; 4]>),
     /// the highlight boost for the draws that follow (1: none)
     Boost(f32),
+    /// `Cmd::Hold` (additive)
+    Hold(bool),
+    /// `Cmd::Merge`: the held frame's whole-frame quad at vertex `first`
+    Merge { additive: bool, first: i32 },
     /// blur what's drawn so far (`Cmd::Blur`), its clip-space quad at vertex `first`
     Blur { sigma: f32, first: i32 },
     /// `Cmd::Reveal`: its quad at vertex `first`

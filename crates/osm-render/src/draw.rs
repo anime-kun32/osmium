@@ -21,6 +21,13 @@ pub enum Cmd {
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
     /// Scissor the commands that follow to [x0, y0, x1, y1] screen px (`None`: no clip), like stable's 4:3 storyboard managers.
     Clip(Option<[f32; 4]>),
+    /// Starts a group that fades as one piece: what follows, up to its `Merge`, is drawn at full strength and then faded as a whole
+    /// (an animated logo's fading copy: its layers one by one would show through each other). `additive`: the group is light added
+    /// to the frame, drawn over black meanwhile. Groups don't nest.
+    Hold { additive: bool },
+    /// Ends `Hold`'s group: the frame is what it was before the group, with the group over it at `alpha` (`additive`: plus the
+    /// group's light x `alpha`).
+    Merge { alpha: f32, additive: bool },
     /// Everything drawn so far blurred in place: a Gaussian of standard deviation σ px (osmium's video export intro card; 0: none).
     Blur(f32),
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
@@ -33,9 +40,17 @@ pub enum Cmd {
         ang: f32, progress: f32, soft: f32, tint: [f32; 3], alpha: f32 },
 }
 
+/// A fade's step over a group (`Cmd::Hold` .. `Cmd::Merge`): the group fades as a whole, through its `Merge`. True: `c` is in a
+/// group, its own alpha stays.
+fn group_fade(c: &mut Cmd, held: &mut bool, a: f32) -> bool {
+    match c { Cmd::Hold { .. } => *held = true, Cmd::Merge { alpha, .. } => { *held = false; *alpha *= a } _ => {} }
+    *held
+}
+
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
 pub fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
-    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } }
+    let mut held = false;
+    for c in &mut cv.cmds[from..] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } } }
 }
 
 /// Move everything drawn since command `from` by (dx, dy) screen px (a sprite layer's position).
@@ -45,7 +60,7 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } | Cmd::Reveal { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -59,14 +74,15 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
 
 /// Multiply the alpha of the commands `from .. to`.
 pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
-    for c in &mut cv.cmds[from..to] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } }
+    let mut held = false;
+    for c in &mut cv.cmds[from..to] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } } }
 }
 
 /// `sh_Bloom_fs`'s tap offsets (the centre tap comes first).
@@ -151,12 +167,19 @@ impl Canvas {
         let mut clip = [0.0, 0.0, w as f32, h as f32];
         // back-to-back bloom passes read the same frame
         let (mut prev_bloom, mut bloom_src) = (false, vec![]);
+        // the frame as a group (`Cmd::Hold`) found it
+        let mut held = vec![];
         for c in &self.cmds {
             let capture = !std::mem::replace(&mut prev_bloom, matches!(c, Cmd::Bloom { .. }));
             match c {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Boost(_) => {}
                 Cmd::Blur(s) => blur(&mut buf, (w, h), *s),
+                Cmd::Hold { additive } => { held = buf.clone(); if *additive { buf.fill(0) } }
+                Cmd::Merge { alpha, additive } => for (d, s) in buf.iter_mut().zip(&held) {
+                    let ch = |sh: u32| { let (g, s) = ((*d >> sh & 255) as f32, (*s >> sh & 255) as f32); ((if *additive { s + g * alpha } else { s + (g - s) * alpha }).round().clamp(0.0, 255.0) as u32) << sh };
+                    *d = ch(16) | ch(8) | ch(0);
+                },
                 Cmd::Reveal { img, cx, cy, w: qw, h: qh, ang, progress, soft, tint, alpha } => {
                     let (sin, cos) = ang.sin_cos();
                     let (bw, bh) = (qw * cos.abs() + qh * sin.abs(), qw * sin.abs() + qh * cos.abs());
