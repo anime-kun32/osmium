@@ -113,8 +113,8 @@ struct Fx {
     /// (a banana's 0.6, the glow wherever its 1.2 -> 1.3 pulse was)
     held: Vec<(f32, f32)>,
     explosions: Vec<Explosion>, ghosts: Vec<Ghost>, last_trail: Option<f64>, last_trail_x: f32,
-    /// the catcher's tint fade (from, to, game time), the background's brightness fade likewise
-    tint: (Rgb, Rgb, f64), bg: (f32, f32, f64), hyper: bool,
+    /// the catcher's tint fade (from, to, game time)
+    tint: (Rgb, Rgb, f64), hyper: bool,
     /// the catcher's animation: its frame set and when it started (game time; None: restarts at the next frame)
     anim: (u8, Option<f64>),
     combo: ComboFx,
@@ -154,7 +154,7 @@ impl CatchScene {
         }
         let n = objs.len();
         Self { sprites, objs: Arc::new(objs.to_vec()), tints, rot, spin, cs_scale, hidden: mods & 8 != 0, cinema: mods & crate::modselect::CINEMA != 0, mods, width, colours: colours.to_vec(),
-            fx: Mutex::new(Fx { offsets: vec![None; n], missed: vec![None; n], caught: vec![false; n], held: vec![(0.5, 0.5); n], tint: ((255, 255, 255), (255, 255, 255), 0.0), bg: (1.0, 1.0, 0.0),
+            fx: Mutex::new(Fx { offsets: vec![None; n], missed: vec![None; n], caught: vec![false; n], held: vec![(0.5, 0.5); n], tint: ((255, 255, 255), (255, 255, 255), 0.0),
                 combo: ComboFx { scale_v: 1.0, ..Default::default() }, ..Default::default() }) }
     }
 
@@ -249,9 +249,8 @@ impl CatchScene {
             fx.hyper = play.catcher.hyper;
             let cur = self.tint_at(&fx, now);
             fx.tint = (cur, if fx.hyper { self.sprites.hyper } else { (255, 255, 255) }, now - elapsed);
-            // the background darkens to (100, 100, 100) with it
-            let b = Self::fade(fx.bg, now);
-            fx.bg = (b, if fx.hyper { 100.0 / 255.0 } else { 1.0 }, now - elapsed);
+            // (stable also fades the map's background event sprite to (100, 100, 100), but that sprite is hidden after load: the shown
+            // background is the background manager's, so nothing darkens)
         }
         // a restarted animation counts from its sprite's first transform (a running colour fade), else from now
         if fx.anim.1.is_none() { fx.anim.1 = Some(if now < fx.tint.2 + 100.0 { fx.tint.2 } else { now }) }
@@ -275,8 +274,6 @@ impl CatchScene {
         if !failed { self.combo_step(&mut fx.combo, combo, now) }
     }
 
-    fn fade((a, b, t0): (f32, f32, f64), now: f64) -> f32 { a + (b - a) * ((now - t0) / 100.0).clamp(0.0, 1.0) as f32 }
-
     /// The fail animation's ticks up to `n` (fractional, song time `t` now; the fail at song time `fail`): each whole tick takes the hit-object
     /// manager's range at that tick's song time (stable recomputes it every update and the music runs on, slowing) — from the first object
     /// starting at or after T − preempt through the first one starting after T + preempt — and every object new to it stops its fall where
@@ -297,9 +294,6 @@ impl CatchScene {
         }
         fx.fail_last = Some((n, t));
     }
-
-    /// The background image's brightness at game time `now` (dimmed while the catcher moves at a hyperdash's speed).
-    pub fn bg_tint(&self, now: f64) -> f32 { Self::fade(self.fx.lock().unwrap().bg, now) }
 
     fn tint_at(&self, fx: &Fx, now: f64) -> Rgb {
         let (a, b, t0) = fx.tint;

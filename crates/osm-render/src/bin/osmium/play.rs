@@ -103,7 +103,6 @@ pub(crate) fn scene_options(scene: &mut Scene, cfg: &options::Cfg) {
 pub(crate) fn play_frame(scene: &Scene, bg: &mut osm_render::playbg::PlayBg, sprites: &osm_render::skinned::Sprites, t: i32, wall: f64, (w, h): (usize, usize), fail: f32, bloom: bool,
     fade: Option<(f32, bool)>, mods: i32, dim: f64, music_hz: f32, fail_alpha_from: &mut Option<f32>) -> osm_render::draw::Canvas {
     let mut cv = scene.draw_skinned_failing(t, w, h, sprites, fail);
-    bg.tint = scene.catch().map_or(1.0, |c| c.bg_tint(scene.clock.as_ref().map_or(0.0, |c| c.1)));
     let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
     bg.draw(&mut cv, t, wall, &bursts, scene.spinner_cover(t, sprites, fail));
     // Player flash (below the low-HP and spinner cases): 1 at a combo burst (dim level < 100) or a kiai start (the fountain, any
