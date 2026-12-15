@@ -946,7 +946,7 @@ impl Ranking {
         let size = 14.0 * 30.0 / 18.0;
         let img = self.face_img(&text, size, h, false);
         let tw = img.as_ref().map_or(0.0, |i| i.w as f32 * 480.0 / h) + 1.7 * size * 4.0 / 3.0 * 480.0 / 768.0;
-        let img = img.map(|i| Arc::new(crate::dialog::shadowed(&i)));
+        let img = img.map(|i| Arc::new(crate::dialog::shadowed(&i, size * h / 768.0)));
         let Some(d) = self.dialog.as_ref() else { return };
         let a = d.button_alpha(now);
         if a <= 0.0 { return }

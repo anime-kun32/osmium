@@ -600,7 +600,7 @@ impl Ranking {
                     dl.push((0.98, Cmd::Sprite { img: img.img.clone(), cx: (qx + qw / 2.0) * r, cy: (by + bh / 2.0) * r, w: qw * r, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: a, additive: false }));
                 }
                 if let Some(img) = self.face_img(&text, 14.0 * bh / 18.0, h, false) {
-                    let img = Arc::new(crate::dialog::shadowed(&img));
+                    let img = Arc::new(crate::dialog::shadowed(&img, 14.0 * bh / 18.0 * h / 768.0));
                     let (iw, ih) = (img.w as f32, img.h as f32);
                     dl.push((0.981, Cmd::Sprite { img, cx: ((bx + bw / 2.0) * r - iw / 2.0).round() + iw / 2.0, cy: ((by + bh / 2.0) * r - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }));
                 }

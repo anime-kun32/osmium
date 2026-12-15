@@ -3554,10 +3554,17 @@ pub(crate) fn gdi_text_aligned(font: &fontdue::Font, s: &str, px: f32, shadow: b
                 if v == 0 { continue }
                 let (tx, ty) = (gx + xx as i32, gy + yy as i32);
                 put(&mut text, tx, ty, v);
-                if shadow { put(&mut sh, tx - 1, ty + 1, v); put(&mut sh, tx + 1, ty + 1, v) }
             } }
             x += adv(c);
         }
+    }
+    if shadow {
+        // the copies at (−d, +d) and (+d, +d), d from the size in points
+        let d = crate::dialog::shadow_offset(px * 0.75);
+        for y in 0..ih { for x in 0..iw {
+            let v = [-d, d].map(|ox| crate::dialog::shifted(&text, iw, ih, x, y, ox, d)).into_iter().fold(0.0, f32::max);
+            sh[y * iw + x] = (v * 255.0).round() as u8;
+        } }
     }
     let mut rgba = vec![0u8; iw * ih * 4];
     for (i, p) in rgba.chunks_mut(4).enumerate() {

@@ -67,18 +67,31 @@ pub(crate) fn out_bounce(x: f32) -> f32 {
 }
 pub(crate) fn prog(now: f64, t0: f64, ms: f64) -> f32 { ((now - t0) / ms).clamp(0.0, 1.0) as f32 }
 
-/// Text effect 1: the string at (−d, +d) and (+d, +d) in (0,0,0,100), then the text; d = 1 (clamp(pt/14, 0.5, 1)).
-/// Drawn into the text's own bitmap as stable does (same size, the text at its origin, shadow pixels past the edges clipped).
-/// shortcut: d is always 1 px, stable's is under 1 below 14 pt (small text on windows under ~1075 px tall); add sub-pixel shadows if that shows.
-pub(crate) fn shadowed(t: &Image) -> Image {
+/// Text effect 1: the string at (−d, +d) and (+d, +d) in (0,0,0,100), then the text; d = `shadow_offset(pt)`. Drawn into the text's own
+/// bitmap as stable does (same size, the text at its origin, shadow pixels past the edges clipped).
+pub(crate) fn shadowed(t: &Image, pt: f32) -> Image {
     let (w, h) = (t.w as usize, t.h as usize);
+    let d = shadow_offset(pt);
+    let cov: Vec<u8> = t.rgba.chunks(4).map(|p| p[3]).collect();
     let mut acc = vec![[0f32; 4]; w * h];
-    let cov = |x: usize, y: usize| t.rgba[(y * w + x) * 4 + 3] as f32 / 255.0;
-    let mut over = |x: usize, y: usize, rgb: f32, a: f32| { let p = &mut acc[y * w + x]; for c in 0..3 { p[c] = rgb * a + p[c] * (1.0 - a) } p[3] = a + p[3] * (1.0 - a) };
-    for ox in [-1isize, 1] { for y in 0..h.saturating_sub(1) { for x in 0..w { let sx = x as isize + ox; if sx >= 0 && (sx as usize) < w { over(sx as usize, y + 1, 0.0, cov(x, y) * 100.0 / 255.0) } } } }
-    for y in 0..h { for x in 0..w { over(x, y, 1.0, cov(x, y)) } }
+    let mut over = |i: usize, rgb: f32, a: f32| { let p = &mut acc[i]; for c in 0..3 { p[c] = rgb * a + p[c] * (1.0 - a) } p[3] = a + p[3] * (1.0 - a) };
+    for ox in [-d, d] { for y in 0..h { for x in 0..w { let v = shifted(&cov, w, h, x, y, ox, d); if v > 0.0 { over(y * w + x, 0.0, v * 100.0 / 255.0) } } } }
+    for (i, &c) in cov.iter().enumerate() { if c > 0 { over(i, 1.0, c as f32 / 255.0) } }
     let rgba = acc.iter().flat_map(|p| { let a = p[3]; let c = |v: f32| if a > 0.0 { (v / a * 255.0).round() as u8 } else { 0 }; [c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8] }).collect();
     Image { w: w as u32, h: h as u32, rgba }
+}
+
+/// The shadow copies' offset for text of `pt` points: clamp(pt / 14, 0.5, 1) px (stable's text renderer).
+pub(crate) fn shadow_offset(pt: f32) -> f32 { (pt / 14.0).clamp(0.5, 1.0) }
+
+/// Coverage (0..1) at pixel (x, y) of `cov` (w × h, 0..255) drawn moved by (dx, dy) px: sampled bilinearly, as an antialiased draw at a
+/// fractional position spreads it; nothing outside the image.
+pub(crate) fn shifted(cov: &[u8], w: usize, h: usize, x: usize, y: usize, dx: f32, dy: f32) -> f32 {
+    let (sx, sy) = (x as f32 - dx, y as f32 - dy);
+    let (x0, y0) = (sx.floor(), sy.floor());
+    let (fx, fy) = (sx - x0, sy - y0);
+    let at = |xx: f32, yy: f32| if xx < 0.0 || yy < 0.0 || xx as usize >= w || yy as usize >= h { 0.0 } else { cov[yy as usize * w + xx as usize] as f32 / 255.0 };
+    (at(x0, y0) * (1.0 - fx) + at(x0 + 1.0, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1.0) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0) * fx) * fy
 }
 
 /// A button's tint: colour − 20, to the colour over 50 ms while hovered (`hover` = (on, since)), flashing white from `flash` over 400 ms.
@@ -199,7 +212,7 @@ impl Dialogs {
         let img = |s: &str, size: f32, max: Option<f32>, button: bool| {
             let pt = size * h as f32 / 768.0;
             let f = if pt < 20.0 || button { regular } else { light };
-            f.as_ref().and_then(|f| wrapped_text(f, s, pt * 4.0 / 3.0, max)).map(|i| Arc::new(shadowed(&i)))
+            f.as_ref().and_then(|f| wrapped_text(f, s, pt * 4.0 / 3.0, max)).map(|i| Arc::new(shadowed(&i, pt)))
         };
         for s in self.cur.iter_mut().chain(self.fading.iter_mut()) {
             if s.text.as_ref().is_some_and(|t| t.0 == (w, h)) { continue }
@@ -256,6 +269,17 @@ impl Dialogs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_offset_shrinks_below_14_pt() {
+        assert_eq!((shadow_offset(20.0), shadow_offset(14.0), shadow_offset(10.5), shadow_offset(5.0)), (1.0, 1.0, 0.75, 0.5));
+        // one lit pixel at (1, 1) of a 4 × 4 image: a whole-pixel shift moves it, a half-pixel one splits it over four
+        let mut cov = vec![0u8; 16];
+        cov[5] = 255;
+        assert_eq!(shifted(&cov, 4, 4, 2, 2, 1.0, 1.0), 1.0);
+        assert_eq!(shifted(&cov, 4, 4, 0, 2, -1.0, 1.0), 1.0);
+        for (x, y) in [(1, 1), (2, 1), (1, 2), (2, 2)] { assert_eq!(shifted(&cov, 4, 4, x, y, 0.5, 0.5), 0.25) }
+    }
 
     fn bare() -> Dialogs { Dialogs { queue: VecDeque::new(), cur: None, fading: vec![], caps: None, light: None, regular: None } }
 

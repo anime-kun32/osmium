@@ -144,7 +144,7 @@ impl KeyBindings {
             if let Some(t) = img { put(cv, &t, if centre { (x + bw / 2.0) * r - t.w as f32 / 2.0 } else { (x + 2.0) * r }, y * r, fg, a) }
         };
         cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * a, false);
-        if let Some(t) = self.img(&opts.l("Options_Input_KeyBindings"), 24.0, h).map(|t| Arc::new(shadowed(&t))) { put(cv, &t, 2.0 * r, 2.0 * r, [255; 3], a) }
+        if let Some(t) = self.img(&opts.l("Options_Input_KeyBindings"), 24.0, h).map(|t| Arc::new(shadowed(&t, 24.0 * h / 768.0))) { put(cv, &t, 2.0 * r, 2.0 * r, [255; 3], a) }
         let x0 = Self::x0(cv.w, cv.h);
         let from = cv.cmds.len();
         for row in 1..=RESET {

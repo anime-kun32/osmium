@@ -217,7 +217,7 @@ impl Visual {
         let key = (s.to_string(), (pt * 16.0) as u32, bold);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
         let font = self.fonts[if bold { 2 } else if pt >= 20.0 { 1 } else { 0 }].as_ref()?;
-        let img = Arc::new(shadowed(&wrapped_text(font, s, pt * 4.0 / 3.0, None)?));
+        let img = Arc::new(shadowed(&wrapped_text(font, s, pt * 4.0 / 3.0, None)?, pt));
         self.text.insert(key, img.clone());
         Some(img)
     }

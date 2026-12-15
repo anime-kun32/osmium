@@ -31,7 +31,7 @@ impl Texts {
         let key = (format!("{s}\u{0}{}", max.unwrap_or(0.0)), (pt * 16.0) as u32, style | (shadow as u8) << 4);
         if let Some(i) = self.cache.get(&key) { return i.clone() }
         let f = self.font(style, pt);
-        let img = f.and_then(|f| crate::select::wrapped_text(f, s, pt * 4.0 / 3.0, max.map(|m| m * h / 480.0))).map(|i| Arc::new(if shadow { crate::dialog::shadowed(&i) } else { i }));
+        let img = f.and_then(|f| crate::select::wrapped_text(f, s, pt * 4.0 / 3.0, max.map(|m| m * h / 480.0))).map(|i| Arc::new(if shadow { crate::dialog::shadowed(&i, pt) } else { i }));
         self.cache.insert(key, img.clone());
         img
     }

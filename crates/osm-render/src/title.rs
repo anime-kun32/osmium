@@ -76,7 +76,7 @@ impl SongTitle {
         let img = |s: &Spec, size: f32| {
             let pt = size * h / 768.0;
             let f = if s.bold { &bold } else if pt < 20.0 { &regular } else { &light };
-            f.as_ref().and_then(|f| text_image(f, &s.text, pt * 4.0 / 3.0)).map(|i| Arc::new(shadowed(&i)))
+            f.as_ref().and_then(|f| text_image(f, &s.text, pt * 4.0 / 3.0)).map(|i| Arc::new(shadowed(&i, pt)))
         };
         let lines = parse(text).into_iter().filter_map(|spec| {
             let (img, ghost) = (img(&spec, spec.size)?, img(&spec, spec.size * 2.0)?);

@@ -202,11 +202,11 @@ impl OffsetWizard {
         // "Universal offset:" 30 pt at (50, 20), the value 30 pt bold YellowGreen after it, flashing white (200 ms) on a change
         let label = (self.l)("OptionsOffsetWizard_UniversalOffset");
         let lw = self.text_width(&label, 30.0, h);
-        if let Some(img) = self.text_img(&label, 30.0, false, hf, None, false) { put(&mut cv, &Arc::new(crate::dialog::shadowed(&img)), 50.0, 20.0, 0.0, 0.0, [255.0; 3]) }
+        if let Some(img) = self.text_img(&label, 30.0, false, hf, None, false) { put(&mut cv, &Arc::new(crate::dialog::shadowed(&img, 30.0 * hf / 768.0)), 50.0, 20.0, 0.0, 0.0, [255.0; 3]) }
         let k = ((now - self.offset_flash) / 200.0).clamp(0.0, 1.0) as f32;
         let col = [0, 1, 2].map(|i| 255.0 + (YELLOW_GREEN[i] - 255.0) * k);
         let value = self.offset_text.clone();
-        if let Some(img) = self.text_img(&value, 30.0, true, hf, None, false) { put(&mut cv, &Arc::new(crate::dialog::shadowed(&img)), 50.0 + lw, 20.0, 0.0, 0.0, col) }
+        if let Some(img) = self.text_img(&value, 30.0, true, hf, None, false) { put(&mut cv, &Arc::new(crate::dialog::shadowed(&img, 30.0 * hf / 768.0)), 50.0 + lw, 20.0, 0.0, 0.0, col) }
         // checkboxes
         for c in [&self.half, &self.double, &self.other] {
             if !c.shown { continue }
@@ -216,7 +216,7 @@ impl OffsetWizard {
         }
         let labels: Vec<(String, (f32, f32))> = [&self.half, &self.double, &self.other].iter().filter(|c| c.shown).map(|c| (c.label.clone(), c.pos)).collect();
         for (label, pos) in labels {
-            if let Some(img) = self.text_img(&label, 15.0, false, hf, None, false) { put(&mut cv, &Arc::new(crate::dialog::shadowed(&img)), pos.0 + 20.0, pos.1 + 8.0, 0.0, 0.5, [255.0; 3]) }
+            if let Some(img) = self.text_img(&label, 15.0, false, hf, None, false) { put(&mut cv, &Arc::new(crate::dialog::shadowed(&img, 15.0 * hf / 768.0)), pos.0 + 20.0, pos.1 + 8.0, 0.0, 0.5, [255.0; 3]) }
         }
         self.back.draw(&mut cv, now, 1.0);
         crate::skinned::draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));

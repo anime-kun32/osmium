@@ -229,7 +229,7 @@ impl Scoreboard {
         let face = if bold { 2 } else if size * h / 768.0 >= 20.0 { 1 } else { 0 };
         self.text.borrow_mut().entry((s.to_string(), (px * 16.0) as u32, bold)).or_insert_with(|| {
             let f = self.fonts[face].as_ref().or(self.fonts[0].as_ref())?;
-            Some(Arc::new(crate::dialog::shadowed(&crate::select::text_image(f, s, px)?)))
+            Some(Arc::new(crate::dialog::shadowed(&crate::select::text_image(f, s, px)?, px * 0.75)))
         }).clone()
     }
 

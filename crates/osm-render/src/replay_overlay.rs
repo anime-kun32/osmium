@@ -360,7 +360,7 @@ impl ReplayOverlay {
                 // (Aller Light from 20 pt, plain Aller below)
                 let pt = 13.0 * h / 768.0;
                 let px = pt * 4.0 / 3.0;
-                m.img = m.font[(pt >= 20.0) as usize].as_ref().or(m.font[0].as_ref()).and_then(|f| crate::select::wrapped_text(f, &m.text, px, None)).map(|i| (cv.h, Arc::new(crate::dialog::shadowed(&i))));
+                m.img = m.font[(pt >= 20.0) as usize].as_ref().or(m.font[0].as_ref()).and_then(|f| crate::select::wrapped_text(f, &m.text, px, None)).map(|i| (cv.h, Arc::new(crate::dialog::shadowed(&i, pt))));
             }
             if let Some((_, img)) = &m.img {
                 let (iw, ih) = (img.w as f32, img.h as f32);

@@ -891,7 +891,7 @@ impl ModSelect {
         let key = (s.to_string(), (pt * 16.0) as u32 | (button as u32) << 31);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
         let f = if pt < 20.0 || button { &self.regular } else { &self.light };
-        let i = Arc::new(shadowed(&wrapped_text(f.as_ref()?, s, pt * 4.0 / 3.0, max)?));
+        let i = Arc::new(shadowed(&wrapped_text(f.as_ref()?, s, pt * 4.0 / 3.0, max)?, pt));
         self.text.insert(key, i.clone());
         Some(i)
     }

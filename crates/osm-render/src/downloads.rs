@@ -464,7 +464,7 @@ impl Panel {
         let key = (s.to_string(), (px * 16.0) as u32, style);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
         let f = match style { 1 => 1, 0 if size * h / 768.0 >= 20.0 => 2, _ => 0 };
-        let img = Arc::new(shadowed(&wrapped_text(self.fonts[f].as_ref().or(self.fonts[0].as_ref())?, s, px, None)?));
+        let img = Arc::new(shadowed(&wrapped_text(self.fonts[f].as_ref().or(self.fonts[0].as_ref())?, s, px, None)?, px * 0.75));
         self.text.insert(key, img.clone());
         Some(img)
     }

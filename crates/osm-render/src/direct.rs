@@ -612,7 +612,7 @@ impl Direct {
         let key = (s.to_string(), (px * 16.0) as u32, face, plain);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
         let img = wrapped_text(self.fonts.get(&face)?, s, px, None)?;
-        let img = Arc::new(if plain { img } else { shadowed(&img) });
+        let img = Arc::new(if plain { img } else { shadowed(&img, px * 0.75) });
         self.text.insert(key, img.clone());
         Some(img)
     }
