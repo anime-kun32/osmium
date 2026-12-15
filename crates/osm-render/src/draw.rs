@@ -21,6 +21,9 @@ pub enum Cmd {
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
     /// Scissor the commands that follow to [x0, y0, x1, y1] screen px (`None`: no clip), like stable's 4:3 storyboard managers.
     Clip(Option<[f32; 4]>),
+    /// Everything drawn so far colour-dodged by the flat colour `rgb` (0..255) scaled by `alpha` (as an image editor's layer fill):
+    /// each channel divided by 1 − that, so lights get brighter and more saturated and black stays black (osmium's Triangles Reloaded flash).
+    Dodge { rgb: [f32; 3], alpha: f32 },
     /// Starts a group that fades as one piece: what follows, up to its `Merge`, is drawn at full strength and then faded as a whole
     /// (an animated logo's fading copy: its layers one by one would show through each other). `additive`: the group is light added
     /// to the frame, drawn over black meanwhile. Groups don't nest.
@@ -35,9 +38,26 @@ pub enum Cmd {
     Boost(f32),
     /// `img` as a `w` x `h` px quad centred at (cx, cy), shown where its (filtered) red channel is below `progress`, in colour `tint`
     /// at its green channel's alpha x `alpha` (osu!(lazer)'s logo animation shader; osmium's Triangles intro). `soft`: fading in over
-    /// this much progress (0: at once).
+    /// this much progress (0: at once). `quad`: drawn in perspective onto these screen corners instead (top-left, top-right,
+    /// bottom-right, bottom-left of the image), whatever the centre, size and angle say.
     Reveal { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, /// rad, clockwise on screen
-        ang: f32, progress: f32, soft: f32, tint: [f32; 3], alpha: f32 },
+        ang: f32, progress: f32, soft: f32, tint: [f32; 3], alpha: f32, quad: Option<[(f32, f32); 4]> },
+}
+
+/// The perspective map taking the unit square's (s, t) to `q`'s corners (top-left, top-right, bottom-right, bottom-left):
+/// x = (a s + b t + c) / (g s + h t + 1), y = (d s + e t + f) / (same), as [a, b, c, d, e, f, g, h].
+pub fn quad_map(q: [(f32, f32); 4]) -> [f32; 8] {
+    let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] = q;
+    let (dx1, dy1, dx2, dy2, sx, sy) = (x1 - x2, y1 - y2, x3 - x2, y3 - y2, x0 - x1 + x2 - x3, y0 - y1 + y2 - y3);
+    let den = dx1 * dy2 - dx2 * dy1;
+    let (g, h) = if den == 0.0 { (0.0, 0.0) } else { ((sx * dy2 - dx2 * sy) / den, (dx1 * sy - sx * dy1) / den) };
+    [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h]
+}
+
+/// Where `quad_map`'s map puts (s, t).
+pub fn quad_at(m: &[f32; 8], s: f32, t: f32) -> (f32, f32) {
+    let d = m[6] * s + m[7] * t + 1.0;
+    ((m[0] * s + m[1] * t + m[2]) / d, (m[3] * s + m[4] * t + m[5]) / d)
 }
 
 /// A fade's step over a group (`Cmd::Hold` .. `Cmd::Merge`): the group fades as a whole, through its `Merge`. True: `c` is in a
@@ -50,17 +70,32 @@ fn group_fade(c: &mut Cmd, held: &mut bool, a: f32) -> bool {
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
 pub fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
     let mut held = false;
-    for c in &mut cv.cmds[from..] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } } }
+    for c in &mut cv.cmds[from..] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } | Cmd::Dodge { alpha, .. } = c { *alpha *= a } } }
+}
+
+/// Sample `i` of `n` of a motion blur (each drawn over the earlier ones, from command `from`): the alphas that make the `n` samples
+/// weigh the same and leave as much of what is under them as one would. Opaque: 1/(i + 1); a see-through layer needs less than its
+/// alpha/(i + 1), or the samples add up to more than its alpha.
+pub fn blur_sample_from(cv: &mut Canvas, from: usize, i: usize, n: usize) {
+    let weigh = |a: f32| a / (n as f32 - a.clamp(0.0, 1.0) * (n - 1 - i) as f32);
+    for c in &mut cv.cmds[from..] {
+        match c {
+            Cmd::Sprite { alpha, additive: false, .. } | Cmd::Tris { alpha, additive: false, .. } | Cmd::Reveal { alpha, .. } => *alpha = weigh(*alpha),
+            Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Dodge { alpha, .. } => *alpha /= (i + 1) as f32,
+            _ => {}
+        }
+    }
 }
 
 /// Move everything drawn since command `from` by (dx, dy) screen px (a sprite layer's position).
 pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
     for c in &mut cv.cmds[from..] {
         match c {
-            Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } | Cmd::Reveal { cx, cy, .. } => { *cx += dx; *cy += dy }
+            Cmd::Reveal { cx, cy, quad, .. } => { *cx += dx; *cy += dy; for p in quad.iter_mut().flatten() { p.0 += dx; p.1 += dy } }
+            Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -70,11 +105,12 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
     let p = |x: &mut f32, y: &mut f32| { *x = centre.0 + (*x - centre.0) * k + dx; *y = centre.1 + (*y - centre.1) * k + dy };
     for c in &mut cv.cmds[range] {
         match c {
-            Cmd::Sprite { cx, cy, w, h, .. } | Cmd::Video { cx, cy, w, h, .. } | Cmd::Reveal { cx, cy, w, h, .. } => { p(cx, cy); *w *= k; *h *= k }
+            Cmd::Reveal { cx, cy, w, h, quad, .. } => { p(cx, cy); *w *= k; *h *= k; for q in quad.iter_mut().flatten() { p(&mut q.0, &mut q.1) } }
+            Cmd::Sprite { cx, cy, w, h, .. } | Cmd::Video { cx, cy, w, h, .. } => { p(cx, cy); *w *= k; *h *= k }
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -82,7 +118,7 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
 /// Multiply the alpha of the commands `from .. to`.
 pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
     let mut held = false;
-    for c in &mut cv.cmds[from..to] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } = c { *alpha *= a } } }
+    for c in &mut cv.cmds[from..to] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } | Cmd::Dodge { alpha, .. } = c { *alpha *= a } } }
 }
 
 /// `sh_Bloom_fs`'s tap offsets (the centre tap comes first).
@@ -180,7 +216,26 @@ impl Canvas {
                     let ch = |sh: u32| { let (g, s) = ((*d >> sh & 255) as f32, (*s >> sh & 255) as f32); ((if *additive { s + g * alpha } else { s + (g - s) * alpha }).round().clamp(0.0, 255.0) as u32) << sh };
                     *d = ch(16) | ch(8) | ch(0);
                 },
-                Cmd::Reveal { img, cx, cy, w: qw, h: qh, ang, progress, soft, tint, alpha } => {
+                Cmd::Dodge { rgb, alpha } => for d in &mut buf { *d = dodge(*d, *rgb, *alpha) },
+                Cmd::Reveal { img, progress, soft, tint, alpha, quad: Some(q), .. } => {
+                    // the map back from the screen to the image: the adjugate of `quad_map`'s matrix
+                    let [a, b, c, d, e, f, g, hh] = quad_map(*q);
+                    let inv = [e - f * hh, c * hh - b, b * f - c * e, f * g - d, a - c * g, c * d - a * f, d * hh - e * g, b * g - a * hh, a * e - b * d];
+                    let (x0, x1) = q.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+                    let (y0, y1) = q.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+                    for y in (y0.floor().max(clip[1].max(0.0)) as usize)..(y1.ceil().min(clip[3].min(h as f32)) as usize) {
+                        for x in (x0.floor().max(clip[0].max(0.0)) as usize)..(x1.ceil().min(clip[2].min(w as f32)) as usize) {
+                            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                            let den = inv[6] * px + inv[7] * py + inv[8];
+                            let (s, t) = ((inv[0] * px + inv[1] * py + inv[2]) / den, (inv[3] * px + inv[4] * py + inv[5]) / den);
+                            if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
+                            let p = texel(img, s * img.w as f32, t * img.h as f32);
+                            let k = ((progress - p[0] / 255.0) / soft.max(1e-5)).clamp(0.0, 1.0);
+                            if k > 0.0 && p[1] > 0.0 { buf[y * w + x] = over(buf[y * w + x], tint.map(|c| c * p[1]), p[1] / 255.0, *alpha * k * k * (3.0 - 2.0 * k)) }
+                        }
+                    }
+                }
+                Cmd::Reveal { img, cx, cy, w: qw, h: qh, ang, progress, soft, tint, alpha, quad: None } => {
                     let (sin, cos) = ang.sin_cos();
                     let (bw, bh) = (qw * cos.abs() + qh * sin.abs(), qw * sin.abs() + qh * cos.abs());
                     for y in ((cy - bh / 2.0).floor().max(clip[1].max(0.0)) as usize)..((cy + bh / 2.0).ceil().min(clip[3].min(h as f32)) as usize) {
@@ -190,7 +245,7 @@ impl Canvas {
                             if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
                             let p = texel(img, s * img.w as f32, t * img.h as f32);
                             let k = ((progress - p[0] / 255.0) / soft.max(1e-5)).clamp(0.0, 1.0);
-                            if k > 0.0 && p[1] > 0.0 { buf[y * w + x] = over(buf[y * w + x], tint.map(|c| c * 255.0), p[1] / 255.0, *alpha * k * k * (3.0 - 2.0 * k)) }
+                            if k > 0.0 && p[1] > 0.0 { buf[y * w + x] = over(buf[y * w + x], tint.map(|c| c * p[1]), p[1] / 255.0, *alpha * k * k * (3.0 - 2.0 * k)) }
                         }
                     }
                 }
@@ -306,6 +361,15 @@ fn sprite(buf: &mut [u32], (w, h): (usize, usize), clip: [f32; 4], img: &Image, 
 }
 
 /// dst += rgb * k
+/// `d` colour-dodged by `rgb` (0..255) × `k`: each channel / (1 − that), white at most.
+fn dodge(d: u32, rgb: [f32; 3], k: f32) -> u32 {
+    let m = |sh: u32, c: f32| {
+        let (b, g) = (((d >> sh) & 255) as f32, c / 255.0 * k);
+        if g >= 1.0 { if b > 0.0 { 255 } else { 0 } } else { (b / (1.0 - g)).round().min(255.0) as u32 }
+    };
+    m(16, rgb[0]) << 16 | m(8, rgb[1]) << 8 | m(0, rgb[2])
+}
+
 fn add(d: u32, rgb: [f32; 3], k: f32) -> u32 {
     let m = |sh: u32, v: f32| (((d >> sh) & 255) as f32 + v * k).round().clamp(0.0, 255.0) as u32;
     m(16, rgb[0]) << 16 | m(8, rgb[1]) << 8 | m(0, rgb[2])
@@ -313,6 +377,21 @@ fn add(d: u32, rgb: [f32; 3], k: f32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    /// A see-through layer drawn as 8 blur samples leaves as much of the frame under it as drawn once.
+    #[test]
+    fn blur_samples_keep_a_layers_alpha() {
+        let mut cv = Canvas::new(1, 1, 0);
+        let mut under = 1.0;
+        for i in 0..8 {
+            let from = cv.cmds.len();
+            cv.rect(0.0, 0.0, 1.0, 1.0, [1.0; 3], 0.5, false);
+            blur_sample_from(&mut cv, from, i, 8);
+            let Cmd::Tris { alpha, .. } = &cv.cmds[from] else { panic!() };
+            under *= 1.0 - alpha;
+        }
+        assert!((under - 0.5f32).abs() < 1e-5, "{under}");
+    }
+
     use super::*;
 
     #[test]
@@ -342,6 +421,30 @@ mod tests {
         c.cmds.pop();
         c.cmds.push(Cmd::Blur(0.0));
         assert_eq!(c.raster(), sharp);
+    }
+
+    #[test]
+    fn quad_map_hits_its_corners() {
+        let q = [(10.0, 20.0), (110.0, 5.0), (140.0, 90.0), (0.0, 70.0)];
+        let m = quad_map(q);
+        for (p, (s, t)) in q.iter().zip([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]) {
+            let (x, y) = quad_at(&m, s, t);
+            assert!((x - p.0).abs() < 1e-3 && (y - p.1).abs() < 1e-3, "{x} {y} {p:?}");
+        }
+        // a 2 x 2 white picture on a lopsided quad fills it and nothing outside
+        let img = Arc::new(Image { w: 2, h: 2, rgba: [0, 255, 0, 255].repeat(4) });
+        let mut c = Canvas::new(150, 100, 0);
+        c.cmds.push(Cmd::Reveal { img, cx: 0.0, cy: 0.0, w: 0.0, h: 0.0, ang: 0.0, progress: 1.0, soft: 0.0, tint: [1.0; 3], alpha: 1.0, quad: Some(q) });
+        let px = c.raster();
+        assert!(px[50 * 150 + 60] == 0xFFFFFF && px[5 * 150 + 20] == 0 && px[95 * 150 + 145] == 0);
+    }
+
+    #[test]
+    fn dodge_brightens_by_its_strength() {
+        // white at half strength doubles every channel (up to white); black stays black; none: unchanged
+        assert_eq!(dodge(0x00_40_C0, [255.0; 3], 0.5), 0x00_80_FF);
+        assert_eq!(dodge(0x00_40_C0, [255.0; 3], 1.0), 0x00_FF_FF);
+        assert_eq!(dodge(0x00_40_C0, [255.0; 3], 0.0), 0x00_40_C0);
     }
 
     #[test]

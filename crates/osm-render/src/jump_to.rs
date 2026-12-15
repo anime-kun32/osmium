@@ -18,7 +18,9 @@ use crate::draw::{Canvas, Cmd};
 use crate::options::{Drag, Scroll};
 use crate::text_edit::{Edit, TextEdit};
 use crate::widgets::{put, Dropdown, Texts};
-use osm_assets::Resources;
+use crate::dialog::{button_caps, button_tint, draw_button_sized};
+use crate::skinned::Sp;
+use osm_assets::{Resources, SkinLookup};
 use std::path::PathBuf;
 
 const ROW: f32 = 30.0;
@@ -46,6 +48,8 @@ pub enum Event {
     Select { map: usize, play: bool },
     /// The window closed (`selected`: a map was selected in it, so the music isn't held as user-stopped any more).
     Closed { selected: bool },
+    /// The picker's reset button: no pick any more.
+    Reset,
 }
 
 /// One frame of input: mouse in window px, buttons held, wheel notches (+ = up), typing, keys pressed this frame.
@@ -85,14 +89,25 @@ pub struct JumpTo {
     /// row under a press waiting for its release, and the press point (virtual)
     pressed: Option<(usize, (f32, f32))>, prev_buttons: i32, vw: f32, last: f64,
     events: Vec<Event>,
+    /// osmium's own use of the window as a picker (the intro song): the picked row stays lit when the mouse leaves it, and a row that
+    /// stops being the pick always loses its colour (the Jump To window itself, like stable's, leaves an unlit one blue for its next hover)
+    pub picker: bool,
+    /// the picker's reset button (beside the collection dropdown): its sprites, label, hover (on, since), click flash, press held on it
+    caps: Option<(Sp, Sp, Sp)>, pub reset_label: String, reset: ((bool, f64), f64, bool),
 }
+
+/// The picker's reset button: 90 x 26, 10 right of the collection dropdown, its middle level with the dropdown's header.
+const RESET: [f32; 4] = [162.0, 49.5, 90.0, 26.0];
+const RESET_COLOUR: [u8; 3] = [34, 153, 187];
 
 impl JumpTo {
     pub fn new(res: &[&Resources]) -> Self {
         Self { texts: Texts::new(res), loc: Default::default(), at: 0.0, closed: None, open: false, maps: vec![], collections: vec![], items: vec![], content: 0.0,
             selected: None, confirmed: false, search: String::new(), edit: TextEdit::default(), relist_at: None, dd: Dropdown::new((10.0, 55.0), 140.0),
             scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), thumb: (false, f64::MIN, 0.0), thumb_hov: false,
-            pressed: None, prev_buttons: 0, vw: 640.0, last: f64::NAN, events: vec![] }
+            pressed: None, prev_buttons: 0, vw: 640.0, last: f64::NAN, events: vec![], picker: false, caps: None, reset_label: String::new(), reset: ((false, f64::MIN), f64::MIN, false) }
+    }
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.caps = button_caps(skin)
     }
 
     fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
@@ -166,7 +181,7 @@ impl JumpTo {
                         self.scroll.max = (self.content - VIEW).max(0.0);
                         self.set_scroll((self.content - VIEW).min(k as f32 * ROW));
                     }
-                } else if self.items[k].alpha.at(now) > 0.001 {
+                } else if self.picker || self.items[k].alpha.at(now) > 0.001 {
                     self.items[k].alpha.go(0.001, 20.0, now);
                     self.items[k].colour.go([255.0; 3], 20.0, now);
                 }
@@ -216,6 +231,18 @@ impl JumpTo {
         // the collection dropdown (its own layer, over the rows)
         let (picked, dd_took) = self.dd.update(now, m, press, &mut sounds);
         if picked.is_some() { self.layout(now, current) }
+        // the picker's reset button: clicks on release, like every button
+        let on_reset = self.picker && !self.dd.is_open() && m.0 >= RESET[0] && m.0 < RESET[0] + RESET[2] && m.1 >= RESET[1] && m.1 < RESET[1] + RESET[3];
+        if on_reset != self.reset.0.0 { self.reset.0 = (on_reset, now) }
+        if press && !dd_took && on_reset { self.reset.2 = true; crate::click::landed() }
+        if release && std::mem::take(&mut self.reset.2) && on_reset {
+            self.reset.1 = now;
+            sounds.push("click-short");
+            (self.selected, self.confirmed) = (None, false);
+            self.update_selected(now, false, true, None);
+            self.events.push(Event::Reset);
+            return sounds
+        }
         let area = [10.0, TOP, self.vw - 10.0, TOP + VIEW];
         let in_area = !self.dd.is_open() && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
         self.scroll.max = (self.content - VIEW).max(0.0);
@@ -239,7 +266,8 @@ impl JumpTo {
             let on = under == Some(k);
             if on != self.items[k].hover {
                 self.items[k].hover = on;
-                if on { self.items[k].alpha.go(0.6, 100.0, now) } else { self.items[k].alpha.go(0.001, 20.0, now) }
+                let picked = self.picker && self.folder(self.selected) == Some(&self.maps[self.items[k].map].folder);
+                if on { self.items[k].alpha.go(0.6, 100.0, now) } else if !picked { self.items[k].alpha.go(0.001, 20.0, now) }
             }
         }
         if press && !dd_took { self.pressed = under.map(|k| (k, m)); if under.is_some() { crate::click::landed() } }
@@ -303,6 +331,11 @@ impl JumpTo {
                 let c = if self.thumb_hov { YELLOW_GREEN } else { [255; 3] };
                 cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, c.map(f32::from), ta, false);
             }
+            if let (true, Some(caps)) = (self.picker, self.caps.clone()) {
+                draw_button_sized(cv, &caps, RESET[0], RESET[1], RESET[2], RESET[3], button_tint(RESET_COLOUR, self.reset.0, self.reset.1, now), a, r);
+                let label = self.reset_label.clone();
+                if let Some(t) = self.texts.img(&label, 14.0 * RESET[3] / 18.0, 3, true, h) { put(cv, &t, (RESET[0] + RESET[2] / 2.0, RESET[1] + RESET[3] / 2.0), (0.5, 0.5), [255; 3], a) }
+            }
             self.dd.draw(cv, now, &mut self.texts, 1.0);
         }
         cv.cursor = Some(cv.cmds.len());
@@ -319,6 +352,29 @@ mod tests {
     }
 
     fn input(edits: &[Edit]) -> In<'_> { In { mouse: (-1e4, -1e4), buttons: 0, wheel: 0.0, edits, up: false, down: false, enter: false, escape: false } }
+
+    /// As a picker: the pick stays lit with the mouse away, and the row picked before loses its colour.
+    #[test]
+    fn picker_keeps_only_the_pick_coloured() {
+        let maps = vec![map("A - One", "a", "a.osu", 3), map("B - Two", "b", "b.osu", 2), map("C - Three", "c", "c.osu", 1)];
+        let mut j = JumpTo::new(&[]);
+        j.picker = true;
+        j.show(0.0, maps, vec![], None, 640.0, &Default::default());
+        // a 640 x 480 px window: virtual units are pixels
+        let at = |row: usize, buttons: i32| In { mouse: (100.0, TOP + ROW * (row as f32 + 0.5)), buttons, ..input(&[]) };
+        let (mut t, mut cur) = (0.0, None);
+        let mut click = |j: &mut JumpTo, row: usize| for b in [0, 1, 0] {
+            t += 16.0;
+            j.update(t, &at(row, b), cur, (640, 480));
+            for e in j.take_events() { if let Event::Select { map, .. } = e { cur = Some(map) } }
+        };
+        click(&mut j, 0);
+        click(&mut j, 1);
+        // (the mouse leaves the rows)
+        j.update(100.0, &input(&[]), Some(1), (640, 480));
+        assert_eq!((j.items[0].colour.at(500.0), j.items[1].colour.at(500.0)), ([255.0; 3], CORNFLOWER));
+        assert!(j.items[0].alpha.at(500.0) < 0.01 && j.items[1].alpha.at(500.0) == 0.6);
+    }
 
     #[test]
     fn rows_one_per_set_newest_first_and_search() {

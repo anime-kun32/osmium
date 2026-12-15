@@ -1,5 +1,11 @@
 use super::*;
 
+/// The preview slot's id for the intro song window's preview (beatmap set ids are far below it).
+const INTRO_PREVIEW: u32 = u32::MAX;
+
+/// A song's folder name (what the IntroSong setting holds).
+fn folder(p: &Path) -> String { p.parent().and_then(|d| d.file_name()).map_or(String::new(), |f| f.to_string_lossy().into_owned()) }
+
 impl Ctx<'_> {
     /// Feed this frame's input to the open dialog (`InputTargetPriority.Dialog`: it takes everything while open), the options panel
     /// (`InputTargetPriority.Options`), then the volume overlay; plays their sounds on `sfx` and returns what they took. A clicked dialog
@@ -87,6 +93,39 @@ impl Ctx<'_> {
             let ki = osm_render::keybinds::In { mouse, left: buttons & 3 != 0, wheel, key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
+        // osmium's "Select intro song": the Jump To window over the panel; a row picked there is the option's song
+        let mut ip = self.intro_pick.borrow_mut();
+        let ip_open = ip.0.taking_input();
+        if ip.0.active() {
+            let key = |k: Key| ip_open && win.is_key_pressed(k);
+            let ji = osm_render::jump_to::In { mouse, buttons, wheel, edits: win.edits(), up: key(Key::ArrowUp), down: key(Key::ArrowDown), enter: key(Key::Enter) || key(Key::NumpadEnter), escape: key(Key::Escape) };
+            let cur = ip.2;
+            for n in ip.0.update(now, &ji, cur, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
+            for e in ip.0.take_events() {
+                if e == osm_render::jump_to::Event::Reset {
+                    o.cfg.set("IntroSong", String::new()); ip.2 = None; o.rebuild();
+                    self.notice.borrow_mut().show("Intro song reset.", 1000.0, now, win.get_size().1 as f32);
+                    // the intro's own track plays, as a picked song would
+                    if mode == volume::Mode::Menu { self.stop_preview(); *self.intro_play.borrow_mut() = Some((None, 0.0)) }
+                    else if let Some(t) = super::lazer_intro::triangles_track(self.inst) { self.start_preview(INTRO_PREVIEW, t.music.clone(), 0.0, t.music.len_ms(), false) }
+                }
+                if let osm_render::jump_to::Event::Select { map, play } = e { if let Some(path) = ip.1.get(map).cloned().filter(|_| play) {
+                    o.cfg.set("IntroSong", folder(&path)); ip.2 = Some(map); o.rebuild();
+                    // from where the intro starts the song, on past the slam to the song's end
+                    // (timed from the same difficulty of the set as the intro)
+                    if let Some((song, t)) = path.parent().and_then(super::lazer_intro::song_in).and_then(|p| Some((p.clone(), menu::load_track(&p)?))) {
+                        let lift = if o.cfg.str("IntroSequence") == Some(super::lazer_intro::RELOADED) { osm_render::intro_triangles::LAND_MS } else { osm_render::intro_triangles::LIFT_MS };
+                        let start = menu::intro_drop_ms(&t.bm.timing_points, t.preview_ms) - (lift - 30.0);
+                        // on the main menu it becomes the menu's music, as a Jump To pick; elsewhere a preview over the screen's music
+                        if mode == volume::Mode::Menu { self.stop_preview(); *self.intro_play.borrow_mut() = Some((Some(song), start)) }
+                        else { self.start_preview(INTRO_PREVIEW, t.music.clone(), start, t.music.len_ms(), false) }
+                    }
+                } }
+            }
+        }
+        // it plays on after the window closes, until the song ends or a play / the editor starts
+        if matches!(mode, volume::Mode::Play | volume::Mode::Edit) && self.preview_audio.borrow().as_ref().is_some_and(|p| p.0 == INTRO_PREVIEW) { self.stop_preview() }
+        drop(ip);
         // the osu!mania layout dialog: every key goes to it
         let mut ml = self.mania_layout.borrow_mut();
         let ml_open = ml.active();
@@ -124,7 +163,7 @@ impl Ctx<'_> {
             for (k, on) in ms.take_addon_toggles() { o.cfg.set(&k, if on { "1" } else { "0" }.into()); osm_render::addons::set_mod_on(&k, on) }
             if let Some((dt, ht)) = ms.rates.filter(|_| ms.rates != before) { o.cfg.set("RateDoubleTime", format!("{dt:.2}")); o.cfg.set("RateHalfTime", format!("{ht:.2}")) }
         }
-        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open;
+        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open || ip_open;
         // the chat (its own input layer over the screens and the options panel; the channel list takes everything, like a dialog)
         let (chat_keys, chat_mouse, chat_wheel, chat_in_bounds, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, to_volume, &mut o, &pitched);
         let dialog = dialog || chat_mouse && self.chat.borrow().modal();
@@ -141,6 +180,18 @@ impl Ctx<'_> {
         // the button shows the dialog over the panel (which stays open under it, like stable's)
         let clicked = o.take_clicked();
         if clicked.as_deref() == Some("options_input_keybindings") { kb.show(now) }
+        if clicked.as_deref() == Some("intro:song") {
+            let maps = menu::scan_maps(&self.inst.join("Songs"));
+            let list = maps.iter().map(|e| osm_render::jump_to::Map { sort_title: e.sort_title.clone(), title: e.sort_title.clone(), folder: e.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                file: e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), md5: String::new(), last_played: 0 }).collect();
+            let mut ip = self.intro_pick.borrow_mut();
+            ip.1 = maps.iter().map(|e| e.path.clone()).collect();
+            ip.2 = o.cfg.str("IntroSong").filter(|s| !s.is_empty()).and_then(|s| ip.1.iter().position(|p| folder(p) == s));
+            let mut loc = o.strings().clone();
+            loc.insert("JumpToDialog_Title".into(), "Intro song".into());
+            let ((w, h), cur) = (win.get_size(), ip.2);
+            ip.0.show(now, list, vec![], cur, w as f32 / (h as f32 / 480.0), &loc);
+        }
         // the sign-in section: "Logged in as" opens the profile, the spinner signs out (stable's PerformLogout)
         if clicked.as_deref() == Some("options_logout") {
             self.online.borrow().net.send(online::Cmd::Logout);
@@ -502,6 +553,14 @@ impl Ctx<'_> {
             // the chat (stable draws it after osu!direct and the overlay layer, before the dialogs)
             if !osm_render::bancho::offline() { self.chat.borrow_mut().draw(&mut cv, now, &o.cfg) }
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
+        }
+        {
+            let mut ip = self.intro_pick.borrow_mut();
+            if ip.0.active() {
+                let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
+                ip.0.draw(&mut cv, now);
+                if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
+            }
         }
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
         self.mania_layout.borrow_mut().draw(&mut cv, now);

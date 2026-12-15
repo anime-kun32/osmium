@@ -684,6 +684,15 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     if crate::addons::supported() { t.check_lit("Animated cookie", "Light plays across the cookie while triangles drift around inside it.", "LogoAnimation", true) }
     // osmium's own: osu!(lazer)'s Welcome or Triangles intro (or osmium's take on the latter) instead of stable's (its files are fetched from osu-resources when chosen)
     if crate::extras::enabled() { t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]) }
+    // and a beatmap's song for the Triangles ones instead of their own track
+    // (cfg IntroSong: picked in a Jump To window the game opens over the panel)
+    if crate::extras::enabled() {
+        // the button is named after the picked song: its folder without the set's number
+        // shortcut: a long name is cut by its letters (34), not by its width; measure it if one still overflows the button
+        let song = cfg.str("IntroSong").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().to_string()).filter(|s| !s.is_empty());
+        let label = song.map_or("Select intro song...".to_string(), |s| if s.chars().count() > 34 { format!("{}...", s.chars().take(34).collect::<String>().trim_end()) } else { s });
+        t.push(Kind::Button { colour: BLUE }, label, vec!["intro:song".into()]);
+    }
     let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
     t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
     t.sub("Options_SongSelect", &[], false);

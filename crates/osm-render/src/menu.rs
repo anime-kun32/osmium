@@ -142,6 +142,13 @@ impl Track {
 
 /// "nekodex - circles!", the intro track stable plays first: the `bgm_welcome_circles` resource is an osz2 package
 /// with `circles.ogg` + its .osu (first timing point at 2558.8 ms = the intro length). `path` is not a real file.
+/// Where a song's drop is, for an intro that lands on it: its kiai start nearest the preview point (the preview point itself without one).
+pub fn intro_drop_ms(points: &[osm_beatmap::TimingPoint], preview_ms: f64) -> f64 {
+    let kiai = |p: &osm_beatmap::TimingPoint| p.effects & 1 != 0;
+    let starts = points.iter().enumerate().filter(|&(i, p)| kiai(p) && !(i > 0 && kiai(&points[i - 1]))).map(|(_, p)| p.time);
+    starts.min_by(|a, b| (a - preview_ms).abs().total_cmp(&(b - preview_ms).abs())).unwrap_or(preview_ms)
+}
+
 pub fn intro_track(res: &[&Resources]) -> Option<Track> {
     track_from(osm_assets::osz2::read(res.iter().find_map(|r| r.bytes("bgm_welcome_circles"))?)?)
 }
@@ -826,7 +833,7 @@ impl Menu {
     pub fn welcome_done(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + self.intro_end()) }
 
     /// ms since the intro started, while it runs.
-    fn intro_t(&self, now: f64) -> Option<f64> { if self.intro_held { return Some(0.0) } self.intro.map(|t| now - t).filter(|&t| t < self.intro_end() + 500.0) }
+    pub fn intro_t(&self, now: f64) -> Option<f64> { if self.intro_held { return Some(0.0) } self.intro.map(|t| now - t).filter(|&t| t < self.intro_end() + 500.0) }
 
     /// stable's intro stage counter (`initialFadeLevel`): −1 until the cover lifts (and while held), then +5 on every 60 Hz tick from the
     /// lift's own update on (ticks on a grid from the intro start); 101 without an intro.
@@ -1421,6 +1428,8 @@ impl Menu {
         let bg = &self.sp.bg;
         // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered (before its gate: offset 0, scale 1)
         let (bpar, bs) = match self.bg_parallax(now, self.prev_mouse, (w, h)) { Some(p) => (p, 1.01), None => ((0.0, 0.0), 1.0) };
+        // Triangles Reloaded: pinched (a reverse fisheye) as the logo hits
+        let pinch = self.flash_ms(now).filter(|&t| self.reloaded() && crate::intro_triangles::bg_pinch(t) > 0.0);
         // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
         if self.bg_dark < 0.99 {
             let out = self.bg_out.iter().map(|(img, t, a0)| (img, a0 * (1.0 - ((now - t) / 250.0).clamp(0.0, 1.0) as f32)));
@@ -1428,7 +1437,17 @@ impl Menu {
             // visible crossfade is the old one fading out over it
             for (bg, alpha) in [(bg, self.bg_alpha(now))].into_iter().chain(out.rev()).filter(|b| b.1 > 0.0) {
                 let s = (w as f32 / bg.w as f32).max(h as f32 / bg.h as f32);
-                cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: cx - bpar.0 / 3.0, cy: cy - bpar.1 / 3.0, w: bg.w as f32 * s * bs, h: bg.h as f32 * s * bs, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.bg_dark; 3], alpha, additive: false });
+                let (bx, by, bw, bh) = (cx - bpar.0 / 3.0, cy - bpar.1 / 3.0, bg.w as f32 * s * bs, bg.h as f32 * s * bs);
+                if let Some(t) = pinch {
+                    // with the drop's motion blur: copies over the last shutter (none before the hit), each at 1/(i + 1) to average
+                    use crate::intro_triangles::{bg_pinch, draw_pinched, DROP_BLUR_SAMPLES as N, DROP_SHUTTER_MS};
+                    for i in 0..N {
+                        let ti = (t - DROP_SHUTTER_MS * (N - 1 - i) as f64 / (N - 1) as f64).max(0.0);
+                        draw_pinched(&mut cv, bg, (bx, by, bw, bh), [1.0 - self.bg_dark; 3], alpha / (i + 1) as f32, bg_pinch(ti));
+                    }
+                    continue;
+                }
+                cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: bx, cy: by, w: bw, h: bh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.bg_dark; 3], alpha, additive: false });
             }
         }
         // the logo / button layer's parallax (none during the intro stage); the welcome text and cover are in the intro layer, which has none
@@ -1492,29 +1511,45 @@ impl Menu {
         cv.cookie = logo..cv.cmds.len();
         // Triangles Reloaded: it slammed down too far, and bounces back
         if let Some(t) = self.flash_ms(now).filter(|_| self.reloaded()) { crate::draw::zoom_shift(&mut cv, bars.., crate::intro_triangles::bounce(t), (lcx, lcy), (0.0, 0.0)) }
+        // and sends a shockwave out, over the splash like the cookie
+        if let Some((k, a)) = self.flash_ms(now).filter(|_| self.reloaded()).and_then(crate::intro_triangles::wave) {
+            blit_mode(&mut cv, &self.sp.shock, lcx, lcy, ratio, 0.625 * logo_s * k, (255, 255, 255), a, true);
+            cv.cookie.end = cv.cmds.len();
+        }
         // (darkened, not faded: the bars' roots must not show through it)
         if shown < 1.0 { for c in &mut cv.cmds[logo..] { crate::ranking::darken(c, shown) } }
         // a lazer intro: the alpha of everything drawn over the cover during its sequence
         let appear = self.intro_appear(now);
         // Triangles Reloaded's logo drops: the background already shows around it (the caller's splash over that, under the logo)
         let dropping = triangles.is_some_and(|t| t >= self.reveal_ms());
+        // (its pulse with the music grows in on the way down, from none in the scene before to the menu's own as it lands)
+        let drop_s = 1.05 + (logo_s - 1.05) * triangles.map_or(1.0, |t| crate::intro_triangles::arrival(t).2);
         if let Some(t) = triangles {
             // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, above)
             if !dropping { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false) }
             else {
                 cv.cmds.truncate(logo);
                 let (k, ang, _) = crate::intro_triangles::arrival(t);
-                blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s * k, ang, (0, 0, 0), 1.0);
+                blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * drop_s * k, ang, (0, 0, 0), 1.0);
             }
-            let outline = cv.cmds.len();
-            if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) }
-            if dropping {
-                // the logo's outline is as big as the cookie under it, which pulses with the music (1.05: the cookie's size without a beat)
-                crate::draw::zoom_shift(&mut cv, outline.., logo_s / 1.05, (lcx, lcy), (0.0, 0.0));
-                let (k, ang, a) = crate::intro_triangles::arrival(t);
-                if a > 0.0 {
-                    blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s * k, ang, (255, 255, 255), a);
-                    self.floating.draw(&mut cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s * k, ang, a);
+            if !dropping { if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) } }
+            else {
+                // motion blur: the drop drawn at `DROP_BLUR_SAMPLES` moments over the last `DROP_SHUTTER_MS` (never before it began),
+                // each over the earlier ones at 1/(i + 1) so they average out
+                use crate::intro_triangles::{arrival, DROP_BLUR_SAMPLES as N, DROP_SHUTTER_MS};
+                for i in 0..N {
+                    let ti = (t - DROP_SHUTTER_MS * (N - 1 - i) as f64 / (N - 1) as f64).max(self.reveal_ms());
+                    let drop_s = 1.05 + (logo_s - 1.05) * arrival(ti).2;
+                    let from = cv.cmds.len();
+                    if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, ti, (w, h)) }
+                    // the logo's outline is as big as the cookie under it (1.05: the cookie's size without a beat)
+                    crate::draw::zoom_shift(&mut cv, from.., drop_s / 1.05, (lcx, lcy), (0.0, 0.0));
+                    let (k, ang, a) = arrival(ti);
+                    if a > 0.0 {
+                        blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * drop_s * k, ang, (255, 255, 255), a);
+                        self.floating.draw(&mut cv, &self.sp.face, lcx, lcy, ratio, 0.625 * drop_s * k, ang, a);
+                    }
+                    crate::draw::blur_sample_from(&mut cv, from, i, N);
                 }
             }
             if dropping { cv.cookie = logo..cv.cmds.len() }
@@ -1592,7 +1627,7 @@ impl Menu {
         if appear < 1.0 { fade_from(&mut cv, over_cover, appear) }
         // Triangles Reloaded: the flash over the whole menu, behind the cookie
         if let Some(t) = self.flash_ms(now).filter(|&t| self.reloaded() && t < crate::intro_triangles::FLASH_MS) {
-            cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], crate::intro_triangles::flash_alpha(t), true);
+            cv.cmds.push(Cmd::Dodge { rgb: [255.0; 3], alpha: crate::intro_triangles::BG_FLASH * crate::intro_triangles::flash_alpha(t) });
             crate::intro_triangles::cookie_on_top(&mut cv);
             // (white at most, as Triangles' flash)
             cv.sdr = true;
@@ -1823,6 +1858,15 @@ fn flash_alpha((t0, lvl, dur): (f64, f32, f64), now: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn intro_drop_is_the_kiai_start_nearest_the_preview() {
+        let p = |time: f64, kiai: bool| osm_beatmap::TimingPoint { time, beat_length: 500.0, meter: 4, sample_set: 0, sample_index: 0, volume: 100, uninherited: true, effects: kiai as i32 };
+        // kiai 1000..3000 (two points) and from 9000
+        let pts = [p(0.0, false), p(1000.0, true), p(2000.0, true), p(3000.0, false), p(9000.0, true)];
+        assert_eq!((super::intro_drop_ms(&pts, 2500.0), super::intro_drop_ms(&pts, 8000.0)), (1000.0, 9000.0));
+        assert_eq!(super::intro_drop_ms(&pts[..1], 4200.0), 4200.0);
+    }
+
     use super::*;
 
     #[test]
@@ -2398,6 +2442,43 @@ mod tests {
         let mut said = None;
         for i in 0..20 { if m.update(400.0 + i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &audio, false).0.contains(&"!welcome") { said = Some(i) } }
         assert_eq!(said, Some(7));
+    }
+
+    /// Triangles Reloaded's slam in loud music: the outline doesn't jump as it starts, stays on the cookie, and lands at the menu's own size.
+    #[test]
+    fn reloaded_outline_follows_the_cookies_pulse() {
+        use crate::intro_triangles::{arrival, tests::blank, Reloaded, DROP_MS};
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sprites = crate::skinned::Sprites::load(&skin).unwrap();
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        m.triangles = Some(blank(Reloaded::new(&b).unwrap()));
+        m.start_intro(0.0);
+        // the outline's width now (the last of the motion blur's copies), and the cookie's under them all
+        let sizes = |m: &Menu, t: f64| {
+            let cv = m.draw(t, (1366, 768), &sprites);
+            let (first, last) = (cv.cmds.iter().position(|c| matches!(c, Cmd::Reveal { .. })).unwrap(), cv.cmds.iter().rposition(|c| matches!(c, Cmd::Reveal { .. })).unwrap());
+            let Cmd::Reveal { w: outline, .. } = cv.cmds[last] else { unreachable!() };
+            (outline, if let Cmd::Sprite { w, .. } = cv.cmds[first - 1] { w } else { 0.0 })
+        };
+        let land_at = m.lift_ms();
+        let drop = land_at - DROP_MS;
+        let quiet = sizes(&m, drop + 60.0);
+        m.v = 1.0;
+        let (before, after) = (sizes(&m, drop - 0.01).0, sizes(&m, drop).0);
+        assert!((before - after).abs() < 0.1, "{before} {after}");
+        for t in [0.0, 30.0, 60.0, 90.0, 119.0] {
+            let (outline, cookie) = sizes(&m, drop + t);
+            assert!((outline / cookie - quiet.0 / quiet.1).abs() < 1e-3, "{t}: {outline} {cookie}");
+        }
+        assert!(sizes(&m, drop + 60.0).0 < quiet.0);
+        // the menu's own cookie is at 1.0 there, at 1.05 without a beat
+        let (land, t) = (sizes(&m, land_at - 0.001).1, land_at - 0.001);
+        let full = quiet.1 / arrival(drop + 60.0).0 / 1.05;
+        assert!((land - full * arrival(t).0).abs() < 0.1, "{land} {full}");
     }
 
     #[test]

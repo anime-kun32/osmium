@@ -24,8 +24,11 @@ impl Kind {
     fn samples(self) -> &'static str { match self { Kind::Triangles => "Samples/Intro", Kind::Welcome => "Samples/Intro/Welcome" } }
 }
 
+/// The Triangles intro's own track (`None` until its files are fetched).
+pub(crate) fn triangles_track(inst: &Path) -> Option<menu::Track> { menu::lazer_track(&dir(inst).join(Kind::Triangles.track())) }
+
 /// The option's value for Triangles with its own text: the same intro and files otherwise.
-const RELOADED: &str = "Triangles Reloaded";
+pub(crate) const RELOADED: &str = "Triangles Reloaded";
 
 /// The intro the option asks for (never with `LEGACY`; `None`: Circles).
 pub(crate) fn wanted(ctx: &Ctx) -> Option<Kind> {
@@ -35,6 +38,49 @@ pub(crate) fn wanted(ctx: &Ctx) -> Option<Kind> {
         RELOADED => Some(Kind::Triangles),
         s => [Kind::Triangles, Kind::Welcome].into_iter().find(|k| s == k.name()),
     }
+}
+
+/// The "Intro song" option's beatmap for the Triangles intros: the first .osu (by name) of the chosen song folder.
+pub(crate) fn song(ctx: &Ctx) -> Option<PathBuf> {
+    if wanted(ctx)? != Kind::Triangles { return None }
+    let dir = ctx.inst.join("Songs").join(ctx.opts.borrow().cfg.str("IntroSong").filter(|s| !s.is_empty())?);
+    song_in(&dir)
+}
+
+/// The difficulty of a song folder the intro takes its timing from (the window's preview uses it too, so both start at the same
+/// place). A set's difficulties don't all have the same kiai: when most have none, the first of those by name (its preview point);
+/// otherwise the one whose kiai start is nearest its preview point.
+pub(crate) fn song_in(dir: &Path) -> Option<PathBuf> {
+    let mut maps: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).collect();
+    maps.sort();
+    // how far its nearest kiai start is from its preview point (None: no kiai)
+    let gap = |p: &PathBuf| {
+        let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(p).ok()?));
+        let starts = bm.timing_points.iter().enumerate().filter(|&(i, t)| t.effects & 1 != 0 && !(i > 0 && bm.timing_points[i - 1].effects & 1 != 0)).map(|(_, t)| t.time);
+        let preview = bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&t| t > 0.0).unwrap_or(0.0);
+        starts.map(|t| (t - preview).abs()).min_by(f64::total_cmp)
+    };
+    let gaps: Vec<Option<f64>> = maps.iter().map(gap).collect();
+    let pick = if gaps.iter().filter(|g| g.is_none()).count() * 2 > gaps.len() { gaps.iter().position(Option::is_none) }
+        else { (0..gaps.len()).filter(|&i| gaps[i].is_some()).min_by(|&a, &b| gaps[a].unwrap().total_cmp(&gaps[b].unwrap())) };
+    maps.into_iter().nth(pick.unwrap_or(0))
+}
+
+/// The hit object times (song ms) of the hardest (or with `easiest`, the easiest) difficulty beside `song` that plays the same
+/// audio: by the stars in the database, or with none known there by the number of objects. The intro's scene changes go by them.
+pub(crate) fn set_objects(ctx: &Ctx, song: &Path, easiest: bool) -> Vec<f64> {
+    let Some(dir) = song.parent() else { return vec![] };
+    let read = |p: &Path| std::fs::read(p).ok().map(|b| osm_beatmap::parse(&osm_beatmap::decode(&b)));
+    let audio = read(song).and_then(|bm| bm.general.get("AudioFilename").map(|a| a.trim().to_lowercase()));
+    let stars = |p: &Path| ctx.sets.try_borrow().ok().and_then(|s| s.iter().flatten().find(|d| d.path == p).and_then(|d| d.stars));
+    let maps = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu"));
+    let mut all: Vec<(Option<f64>, Vec<f64>)> = maps.filter_map(|p| Some((stars(&p), read(&p)?)))
+        .filter(|(_, bm)| bm.general.get("AudioFilename").map(|a| a.trim().to_lowercase()) == audio)
+        .map(|(s, bm)| (s, bm.hit_objects.iter().map(|h| h.time as f64).collect())).collect();
+    let rated = all.iter().any(|m| m.0.is_some());
+    all.sort_by(|a, b| if rated { a.0.unwrap_or(-1.0).total_cmp(&b.0.unwrap_or(-1.0)) } else { a.1.len().cmp(&b.1.len()) });
+    if easiest { all.reverse() }
+    all.pop().map_or(vec![], |m| m.1)
 }
 
 /// Every file is in (the track unpacked).
@@ -57,7 +103,7 @@ pub(crate) fn load(ctx: &Ctx, m: &mut menu::Menu, voice: bool, size: (usize, usi
             let mut tr = osm_render::intro_triangles::Triangles::load(&d, rng().next_int() as u64, voice, &o.l(osm_render::intro_triangles::TEXT_KEY))?;
             if o.cfg.str("IntroSequence") == Some(RELOADED) {
                 tr.reloaded = osm_render::intro_triangles::Reloaded::new(ctx.builtin);
-                let _ = SPLASH.set(Arc::new(osm_render::intro_triangles::splash(rng().next_int() as u64, size)));
+                let _ = SPLASH.set(Arc::new(osm_render::intro_triangles::splash(size)));
             }
             m.triangles = Some(tr);
         }
@@ -92,9 +138,9 @@ pub(crate) fn set_flash(at: f64) { FLASH_AT.store(at.to_bits(), Relaxed) }
 /// Draw Triangles' flash, or Triangles Reloaded's splash (its flash is the menu's own, behind the cookie), at `now`: over every overlay,
 /// under the cursor.
 pub(crate) fn draw_flash(cv: &mut osm_render::draw::Canvas, now: f64) {
-    use osm_render::intro_triangles::{draw_splash, flash_alpha, FLASH_MS};
+    use osm_render::intro_triangles::{draw_splash, flash_alpha, DROP_MS, FLASH_MS, REVEAL_MS};
     let t = now - f64::from_bits(FLASH_AT.load(Relaxed));
-    if !(0.0..FLASH_MS).contains(&t) { return }
+    if !(0.0..if SPLASH.get().is_some() { DROP_MS + REVEAL_MS } else { FLASH_MS }).contains(&t) { return }
     let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
     if let Some(s) = SPLASH.get() { draw_splash(cv, s, t) } else {
         cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [255.0; 3], flash_alpha(t), true);

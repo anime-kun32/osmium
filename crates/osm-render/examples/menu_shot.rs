@@ -41,7 +41,7 @@ fn main() {
     // (the game draws this over its overlays)
     if let (Some(_), Some(ms)) = (std::env::var_os("OSM_RELOADED"), m.reveal_since(t)) {
         use osm_render::intro_triangles::{draw_splash, splash};
-        draw_splash(&mut cv, &std::sync::Arc::new(splash(7, (w, h))), ms);
+        draw_splash(&mut cv, &std::sync::Arc::new(splash((w, h))), ms);
     }
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }

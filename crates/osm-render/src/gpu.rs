@@ -59,6 +59,8 @@ pub struct Gpu {
     /// offline renders' RGB -> YUV 4:2:0 pass (`read_yuv420`): its program and uniforms (frame size, plane), the Y / Cb / Cr targets
     /// and the frame size they were made for (None until first used; Err: the program didn't build here)
     to_yuv: Option<Result<ToYuv, ()>>,
+    /// `Cmd::Dodge`'s program (None until first used; Err: it didn't build here)
+    dodge: Option<Result<glow::Program, ()>>,
     /// `Cmd::Hold`'s copy of the frame and its size
     held: Option<(glow::Texture, usize, usize)>,
     /// `Cmd::Blur`'s program and scratch target (Err: the program didn't build here)
@@ -472,7 +474,7 @@ impl Gpu {
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
             let page_size = Atlas::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, reveal, to_yuv: None, accum: None, blur: None, held: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, reveal, to_yuv: None, accum: None, blur: None, held: None, dodge: None })
         }
     }
 
@@ -793,14 +795,29 @@ impl Gpu {
                 }
                 // GL's scissor box is from the bottom-left
                 Cmd::Boost(k) => ops.push(Op::Boost(*k)),
-                Cmd::Reveal { img, cx, cy, w: qw, h: qh, ang, progress, soft, tint, alpha } => {
+                Cmd::Reveal { img, cx, cy, w: qw, h: qh, ang, progress, soft, tint, alpha, quad } => {
                     let tex = *self.own.entry(Arc::as_ptr(img) as usize).or_insert_with(|| unsafe { texture(&self.gl, img.w, img.h, Some(&img.rgba)) });
                     let (sin, cos) = ang.sin_cos();
-                    let q = |s: f32, t: f32| { let (x, y) = ((s - 0.5) * qw, (t - 0.5) * qh); [cx + x * cos - y * sin, cy + x * sin + y * cos, tint[0], tint[1], tint[2], *alpha, s, t] };
-                    let (a, b, c, d) = (q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0));
-                    ops.push(Op::Reveal { tex, progress: *progress, soft: soft.max(1e-5), first: (verts.len() / 8) as i32 });
-                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                    // in perspective: a grid of small pieces, each flat (the texture coordinates stay even across one)
+                    let (map, n) = (quad.map(crate::draw::quad_map), if quad.is_some() { 24usize } else { 1 });
+                    let q = |s: f32, t: f32| {
+                        let (px, py) = match &map { Some(m) => crate::draw::quad_at(m, s, t), None => { let (x, y) = ((s - 0.5) * qw, (t - 0.5) * qh); (cx + x * cos - y * sin, cy + x * sin + y * cos) } };
+                        [px, py, tint[0], tint[1], tint[2], *alpha, s, t]
+                    };
+                    ops.push(Op::Reveal { tex, progress: *progress, soft: soft.max(1e-5), first: (verts.len() / 8) as i32, count: (6 * n * n) as i32 });
+                    for j in 0..n { for i in 0..n {
+                        let (s0, t0, s1, t1) = (i as f32 / n as f32, j as f32 / n as f32, (i + 1) as f32 / n as f32, (j + 1) as f32 / n as f32);
+                        let (a, b, c, d) = (q(s0, t0), q(s1, t0), q(s1, t1), q(s0, t1));
+                        for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                    } }
                 }
+                Cmd::Dodge { rgb, alpha } => if *alpha > 0.0 {
+                    // a whole-target quad in clip space, like the blur's
+                    let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                    let (a, b, c, d) = (q(-1.0, -1.0), q(1.0, -1.0), q(1.0, 1.0), q(-1.0, 1.0));
+                    ops.push(Op::Dodge { rgb: rgb.map(|c| c / 255.0), alpha: *alpha, first: (verts.len() / 8) as i32 });
+                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                },
                 Cmd::Hold { additive } => ops.push(Op::Hold(*additive)),
                 Cmd::Merge { alpha, additive } => {
                     // the held frame over the group, a whole-frame quad (the copy's row 0 is the bottom of the screen: flip v)
@@ -880,13 +897,14 @@ impl Gpu {
                         state = (None, None, None);
                     },
                     Op::Blur { sigma, first } => { self.blur(w, h, *sigma, *first); state = (None, None, None) }
-                    Op::Reveal { tex, progress, soft, first } => if let Some((p, u)) = &self.reveal {
+                    Op::Dodge { rgb, alpha, first } => { self.dodge(w, h, *rgb, *alpha, *first); state = (None, None, None) }
+                    Op::Reveal { tex, progress, soft, first, count } => if let Some((p, u)) = &self.reveal {
                         gl.use_program(Some(p.id));
                         gl.uniform_1_f32(u[0].as_ref(), *progress);
                         gl.uniform_1_f32(u[1].as_ref(), *soft);
                         gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
                         gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
-                        gl.draw_arrays(glow::TRIANGLES, *first, 6);
+                        gl.draw_arrays(glow::TRIANGLES, *first, *count);
                         state = (Some(p.id), Some(false), Some(*tex));
                     },
                     Op::Boost(k) => {
@@ -1046,6 +1064,55 @@ impl Gpu {
         }
     }
 
+    /// The frame so far copied into the copy texture bloom uses (bound, on texture unit 0; scissoring off).
+    fn copy_frame(&mut self, w: usize, h: usize) -> glow::Texture {
+        unsafe {
+            let gl = &self.gl;
+            if !matches!(self.frame, Some((_, fw, fh)) if (fw, fh) == (w, h)) {
+                if let Some((t, ..)) = self.frame.take() { gl.delete_texture(t) }
+                let t = texture(gl, 1, 1, None);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB as i32, w as i32, h as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
+                self.frame = Some((t, w, h));
+            }
+            let (copy, ..) = self.frame.unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(copy));
+            gl.disable(glow::SCISSOR_TEST);
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32);
+            copy
+        }
+    }
+
+    /// `Cmd::Dodge`: the frame so far copied out, then drawn back colour-dodged by `rgb` (0..1) × `alpha`.
+    fn dodge(&mut self, w: usize, h: usize, rgb: [f32; 3], alpha: f32, first: i32) {
+        unsafe {
+            if self.dodge.is_none() {
+                const FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
+uniform sampler2D u_Tex; uniform vec2 u_Size; uniform vec3 u_Colour; uniform float u_Alpha;
+void main(void) {
+    vec3 b = texture2D(u_Tex, gl_FragCoord.xy / u_Size).rgb;
+    vec3 g = u_Colour * u_Alpha;
+    gl_FragColor = vec4(min(b / max(1.0 - g, 1e-5), 1.0), 1.0);
+}
+";
+                self.dodge = Some(link(&self.gl, YUV_VS, FS).map_err(|e| eprintln!("osmium: dodge shader: {e}")));
+            }
+            let Some(Ok(prog)) = self.dodge else { return };
+            self.copy_frame(w, h);
+            let gl = &self.gl;
+            gl.disable(glow::BLEND);
+            gl.use_program(Some(prog));
+            gl.uniform_1_i32(gl.get_uniform_location(prog, "u_Tex").as_ref(), 0);
+            gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Size").as_ref(), w as f32, h as f32);
+            gl.uniform_3_f32(gl.get_uniform_location(prog, "u_Colour").as_ref(), rgb[0], rgb[1], rgb[2]);
+            gl.uniform_1_f32(gl.get_uniform_location(prog, "u_Alpha").as_ref(), alpha);
+            gl.draw_arrays(glow::TRIANGLES, first, 6);
+            gl.enable(glow::BLEND);
+        }
+        self.apply_clip();
+    }
+
     /// `Cmd::Hold`: the frame so far copied out for `Cmd::Merge` (`additive`: and cleared to black, the group is drawn as light).
     // shortcut: an 8-bit copy, so light past white (HDR output's boosted objects) under a group clips, as under bloom; a half-float copy if a group is ever drawn over those
     fn hold(&mut self, w: usize, h: usize, additive: bool) {
@@ -1091,19 +1158,8 @@ void main(void) {
                 *scratch = Some((f, t, w, h));
             }
             let (sf, st, ..) = scratch.unwrap();
-            // the frame so far, into the copy texture bloom uses
-            if !matches!(self.frame, Some((_, fw, fh)) if (fw, fh) == (w, h)) {
-                if let Some((t, ..)) = self.frame.take() { gl.delete_texture(t) }
-                let t = texture(gl, 1, 1, None);
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB as i32, w as i32, h as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
-                self.frame = Some((t, w, h));
-            }
-            let (copy, ..) = self.frame.unwrap();
-            gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(copy));
-            gl.disable(glow::SCISSOR_TEST);
-            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32);
+            let copy = self.copy_frame(w, h);
+            let gl = &self.gl;
             gl.disable(glow::BLEND);
             gl.use_program(Some(prog));
             gl.uniform_1_i32(gl.get_uniform_location(prog, "u_Tex").as_ref(), 0);
@@ -1208,8 +1264,10 @@ enum Op<'a> {
     Merge { additive: bool, first: i32 },
     /// blur what's drawn so far (`Cmd::Blur`), its clip-space quad at vertex `first`
     Blur { sigma: f32, first: i32 },
+    /// colour-dodge what's drawn so far (`Cmd::Dodge`), its clip-space quad at vertex `first`
+    Dodge { rgb: [f32; 3], alpha: f32, first: i32 },
     /// `Cmd::Reveal`: its quad at vertex `first`
-    Reveal { tex: glow::Texture, progress: f32, soft: f32, first: i32 },
+    Reveal { tex: glow::Texture, progress: f32, soft: f32, first: i32, count: i32 },
 }
 
 /// What a rendered slider body depends on (path, radius, gradient, frame size), hashed (FNV-1a over the 32-bit words).
