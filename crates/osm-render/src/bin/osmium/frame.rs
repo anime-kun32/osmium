@@ -98,7 +98,7 @@ impl Ctx<'_> {
         let ip_open = ip.0.taking_input();
         if ip.0.active() {
             let key = |k: Key| ip_open && win.is_key_pressed(k);
-            let ji = osm_render::jump_to::In { mouse, buttons, wheel, edits: win.edits(), up: key(Key::ArrowUp), down: key(Key::ArrowDown), enter: key(Key::Enter) || key(Key::NumpadEnter), escape: key(Key::Escape) };
+            let ji = osm_render::jump_to::In { mouse: dmouse, buttons: dbuttons, wheel, edits: win.edits(), up: key(Key::ArrowUp), down: key(Key::ArrowDown), enter: key(Key::Enter) || key(Key::NumpadEnter), escape: key(Key::Escape) };
             let cur = ip.2;
             for n in ip.0.update(now, &ji, cur, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
             for e in ip.0.take_events() {
