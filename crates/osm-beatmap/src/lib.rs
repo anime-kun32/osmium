@@ -13,6 +13,7 @@ pub mod pp;
 pub use loader::decode;
 pub mod random;
 pub mod score;
+pub mod shared;
 pub mod slider;
 pub mod stacking;
 pub mod stars;

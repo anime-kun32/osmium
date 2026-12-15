@@ -50,10 +50,18 @@ pub struct Event {
     pub aim: Option<(f32, f32)>,
 }
 
+/// `items` (a list that only grows) through `sh`, the handle the last snapshot got its view from.
+fn share<T: Copy>(sh: &mut crate::shared::Shared<T>, items: &[T]) -> crate::shared::Shared<T> {
+    if items.len() < sh.len() { *sh = Default::default() }
+    let have = sh.len();
+    sh.extend_from_slice(&items[have..]);
+    sh.clone()
+}
+
 #[derive(Debug, Clone)]
 pub struct Judged {
-    /// shared between a live play's snapshots until a new result comes in (a frame that judged nothing new copies nothing)
-    pub events: std::sync::Arc<Vec<Event>>,
+    /// shared between a live play's snapshots: a new result is added in place, the earlier snapshots keep seeing theirs
+    pub events: crate::shared::Shared<Event>,
     pub inputs: Vec<Input>,
     /// how many of the play's first frames `inputs` leaves out (`Session::snapshot_after`; 0: it has them all)
     pub inputs_from: usize,
@@ -65,7 +73,7 @@ pub struct Judged {
     /// and the ones still tracking (`follow_spans` has both)
     follow: std::sync::Arc<Vec<(usize, i32, i32)>>, follow_open: Vec<(usize, i32, i32)>,
     /// per-frame spinner state, ordered by time (shared like `events`)
-    pub spins: std::sync::Arc<Vec<SpinSample>>,
+    pub spins: crate::shared::Shared<SpinSample>,
     /// (obj, time) of each blocked click on a circle (notelock / too early): stable shakes the circle
     pub shakes: std::sync::Arc<Vec<(usize, i32)>>,
     /// eased display HP per update frame: (song time, value, the HP the bar's look (tint, knob) follows)
@@ -1177,7 +1185,7 @@ pub struct Session {
     /// the live snapshots' health-bar display so far
     disp: std::cell::RefCell<DispCache>,
     /// the events and spinner frames handed out by the last snapshot, reused while nothing was added
-    shared: std::cell::RefCell<(std::sync::Arc<Vec<Event>>, std::sync::Arc<Vec<SpinSample>>)>,
+    shared: std::cell::RefCell<(crate::shared::Shared<Event>, crate::shared::Shared<SpinSample>)>,
     shared_lazer: std::cell::RefCell<Option<std::sync::Arc<lazer::LazerPlay>>>,
     /// the Lazer mod's replay frames were cleaned up as lazer reads them
     lazer_frames: bool,
@@ -1657,18 +1665,10 @@ impl Session {
     /// Results so far. `live`: also report the slider spans that are being tracked right now (ending at the current step).
     pub fn snapshot(&self, bm: &Beatmap, live: bool) -> Judged { self.snapshot_after(bm, live, 0) }
 
-    /// The play's events as the last snapshot shared them, copied again only when some were added (they are only ever appended).
-    fn share_events(&self, ev: &[Event]) -> std::sync::Arc<Vec<Event>> {
-        let mut sh = self.shared.borrow_mut();
-        if sh.0.len() != ev.len() { sh.0 = std::sync::Arc::new(ev.to_vec()) }
-        sh.0.clone()
-    }
+    /// The play's events as the last snapshot shared them, with the ones added since (they are only ever appended).
+    fn share_events(&self, ev: &[Event]) -> crate::shared::Shared<Event> { share(&mut self.shared.borrow_mut().0, ev) }
     /// `share_events` for the spinner frames.
-    fn share_spins(&self, sp: &[SpinSample]) -> std::sync::Arc<Vec<SpinSample>> {
-        let mut sh = self.shared.borrow_mut();
-        if sh.1.len() != sp.len() { sh.1 = std::sync::Arc::new(sp.to_vec()) }
-        sh.1.clone()
-    }
+    fn share_spins(&self, sp: &[SpinSample]) -> crate::shared::Shared<SpinSample> { share(&mut self.shared.borrow_mut().1, sp) }
 
     /// `share_events` for a lazer play's accuracies and counts.
     fn share_lazer(&self, p: &lazer::LazerPlay) -> std::sync::Arc<lazer::LazerPlay> {

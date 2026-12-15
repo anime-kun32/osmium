@@ -493,9 +493,9 @@ impl Scene {
     /// has (`Session::snapshot_after`) gets them back from the previous result.
     pub fn update(&mut self, mut judged: Judged) {
         // a snapshot that judged nothing new shares the last one's lists: what was derived from them still holds
-        let new_events = !std::sync::Arc::ptr_eq(&judged.events, &self.judged.events);
+        let new_events = !judged.events.same(&self.judged.events);
         if new_events { (self.results, self.head_hit) = derive_results(self.objs.len(), &judged) }
-        if !std::sync::Arc::ptr_eq(&judged.spins, &self.judged.spins) { self.spins = derive_spins(self.objs.len(), &judged) }
+        if !judged.spins.same(&self.judged.spins) { self.spins = derive_spins(self.objs.len(), &judged) }
         if !std::sync::Arc::ptr_eq(judged.follow_parts().0, self.judged.follow_parts().0) { self.follow_ix = follow_index(&judged) }
         let refresh = new_events || judged.fail != self.judged.fail;
         // the frames this scene has not seen yet start here
