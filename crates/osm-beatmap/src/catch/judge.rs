@@ -93,12 +93,12 @@ pub struct Judge {
     hpdr: f64, mul: f64, mulb: f64, pub rate: f64, dm: i32, mm: f64, v2: Option<V2>,
     score: i32, combo: i32, counts: [i32; 6],
     pub hp: f64, hp_t: i32, pub drain: Vec<(i32, i32, f64)>,
-    pub fail: Option<i32>, recoveries: i32, pub recovered: Vec<i32>, pub replay: bool, pub replay_to_end: bool,
+    pub fail: Option<i32>, recoveries: i32, pub recovered: std::sync::Arc<Vec<i32>>, pub replay: bool, pub replay_to_end: bool,
     pub events: Vec<Event>, catches: Vec<Catch>, glows: Vec<(i32, f32, bool)>, update: u32, final_score: Option<i32>,
-    /// the key overlay's lamps (left, right, dash): press spans (down, up; up = i32::MAX while held)
-    pub overlay: [Vec<(i32, i32)>; 3],
+    /// the key overlay's lamps (left, right, dash, an unused fourth): press spans (down, up; up = i32::MAX while held)
+    pub overlay: std::sync::Arc<[Vec<(i32, i32)>; 4]>,
     /// each object's HP after the calibration's last (perfect) pass reached it (stable's `MaxHp`)
-    pub max_hp: Vec<f64>,
+    pub max_hp: std::sync::Arc<Vec<f64>>,
 }
 
 const C300: usize = 0;
@@ -121,8 +121,8 @@ impl Judge {
             hpdr: d("HPDrainRate", 5.0), mul: 1.0, mulb: 1.0, rate: 0.05,
             dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, bm.object_count, score::drain_seconds(bm)),
             mm: mod_multiplier(mods), v2: None, score: 0, combo: 0, counts: [0; 6], hp: 200.0, hp_t: i32::MIN, drain: crate::judge::drain_intervals(bm, &spans),
-            fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay: false, replay_to_end: false,
-            events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, overlay: Default::default(), max_hp: vec![], objs };
+            fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay: false, replay_to_end: false,
+            events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, overlay: Default::default(), max_hp: Default::default(), objs };
         j.calibrate(bm);
         if mods & score::Mods::HALF_TIME != 0 { j.rate *= score::rate(mods) }
         j.hp_t = j.drain.first().map_or(0, |d| d.0);
@@ -178,7 +178,7 @@ impl Judge {
             if !restart && hp < t3 { restart = true; rate *= 0.94; mulb *= 1.01; mul *= 1.01 }
             if !restart && (unc - 200.0) / (n as f64) < t4 { restart = true; rate *= 0.96; mulb *= 1.02; mul *= 1.01 }
             if !restart {
-                (self.rate, self.mul, self.mulb, self.max_hp) = (rate, mul, mulb, max_hp);
+                (self.rate, self.mul, self.mulb, self.max_hp) = (rate, mul, mulb, std::sync::Arc::new(max_hp));
                 if v2_on {
                     let mult = mod_multiplier_v2(mods);
                     self.v2 = Some(V2 { max_portion: v2.portion, max_fruits: fruits, tiny_max: tiny, tiny_scale: if tiny + fruits == 0 { 0.0 } else { tiny as f64 / (tiny + fruits) as f64 }, mult, ..Default::default() });
@@ -194,11 +194,11 @@ impl Judge {
         self.update += 1;
         self.move_catcher(t, mv);
         let c = self.catcher;
-        for (span, on) in self.overlay.iter_mut().zip([c.left, c.right, c.dashing]) {
-            match span.last_mut() {
-                Some(l) if l.1 == i32::MAX => if !on { l.1 = t },
-                _ => if on { span.push((t, i32::MAX)) },
-            }
+        for (k, on) in [c.left, c.right, c.dashing].into_iter().enumerate() {
+            // (copied only when a lamp changes: snapshots share it)
+            let held = self.overlay[k].last().is_some_and(|l| l.1 == i32::MAX);
+            if held && !on { std::sync::Arc::make_mut(&mut self.overlay)[k].last_mut().unwrap().1 = t }
+            if !held && on { std::sync::Arc::make_mut(&mut self.overlay)[k].push((t, i32::MAX)) }
         }
         // stable's in-range list: from a binary search on end times for t − preempt through the first object starting after t + preempt
         let (from, to) = self.in_range(t);
@@ -370,7 +370,7 @@ impl Judge {
             if self.recoveries > 0 {
                 self.recoveries -= 1;
                 if self.hp < 160.0 { self.hp = (self.hp + 160.0).min(200.0) }
-                self.recovered.push(t);
+                std::sync::Arc::make_mut(&mut self.recovered).push(t);
             } else { self.fail = Some(t) }
         }
         self.push(code, i, t)

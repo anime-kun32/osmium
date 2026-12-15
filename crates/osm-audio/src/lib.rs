@@ -502,7 +502,7 @@ fn spin_rate(s: &Sample, f: &judge::SpinSample) -> f32 {
 
 pub fn schedule(bm: &Beatmap, j: &Judged, bank: &Bank) -> Mix {
     let mut mix = Scheduler::new(bm).poll_mix(bm, bank, &j.events);
-    for &(oi, from, to) in &j.follow {
+    for &(oi, from, to) in j.follow_spans() {
         for (s, vol, _) in slider_loops(bm, bank, oi, from) { mix.loops.push(Loop { s, vol, segs: vec![(from as f64, to as f64, 1.0)] }) }
     }
     // spinner loop while the spinner has angular velocity

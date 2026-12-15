@@ -451,7 +451,7 @@ impl Run {
         let blocked = before.is_some_and(|j| { let o = &self.objs[j]; !(if o.slider.is_some() { o.head_judged } else { o.judged }) && t < o.start });
         let is_slider = self.objs[i].slider.is_some();
         match res.filter(|_| !blocked) {
-            None => self.shakes.push((i, t)),
+            None => std::sync::Arc::make_mut(&mut self.shakes).push((i, t)),
             Some(res) => {
                 if is_slider { self.lz_head(lz, i, res, t, Some(cur)) } else {
                     self.objs[i].judged = true;
@@ -684,7 +684,7 @@ impl Run {
         let pf = self.mods & Mods::PERFECT != 0 && (relevant(min) || relevant(max) || relevant(res)) && res != max;
         let can_fail = self.mods & Mods::NO_FAIL == 0 && (!self.replay || self.replay_to_end) && !self.test;
         if (low || sd || pf) && can_fail {
-            if lz.retries > 0 { lz.retries -= 1; self.hp = 200.0; self.recovered.push(t) } else { self.fail = Some(t) }
+            if lz.retries > 0 { lz.retries -= 1; self.hp = 200.0; std::sync::Arc::make_mut(&mut self.recovered).push(t) } else { self.fail = Some(t) }
         }
         // score
         if res.affects_combo() { if res.is_hit() { self.combo += 1 } else { self.combo = 0 } }

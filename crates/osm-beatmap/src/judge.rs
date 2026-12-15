@@ -61,18 +61,19 @@ pub struct Judged {
     pub drain_rate: f64,
     drain: Vec<(i32, i32, f64)>,
     pub fail: Option<i32>,
-    /// per slider: spans (obj, from, to) during which the follow circle is active (ball tracked)
-    pub follow: Vec<(usize, i32, i32)>,
+    /// per slider: spans (obj, from, to) during which the follow circle is active (ball tracked), ended ones shared like `events`,
+    /// and the ones still tracking (`follow_spans` has both)
+    follow: std::sync::Arc<Vec<(usize, i32, i32)>>, follow_open: Vec<(usize, i32, i32)>,
     /// per-frame spinner state, ordered by time (shared like `events`)
     pub spins: std::sync::Arc<Vec<SpinSample>>,
     /// (obj, time) of each blocked click on a circle (notelock / too early): stable shakes the circle
-    pub shakes: Vec<(usize, i32)>,
+    pub shakes: std::sync::Arc<Vec<(usize, i32)>>,
     /// eased display HP per update frame: (song time, value, the HP the bar's look (tint, knob) follows)
     disp: Vec<(i32, f32, f32)>,
     /// knob bumps of the intro fill: (start, end) song times of each 1.2 -> 0.8 scale tween
     pub fill_pulses: Vec<(i32, i32)>,
     /// song times of Easy's recoveries (HP hit 0 with a life left: +160 HP instead of failing)
-    pub recoveries: Vec<i32>,
+    pub recoveries: std::sync::Arc<Vec<i32>>,
     /// a mania play's stage state (None: osu!)
     pub mania: Option<std::sync::Arc<mania::judge::ManiaPlay>>,
     /// a catch play's playfield state (None: osu! / mania)
@@ -82,7 +83,7 @@ pub struct Judged {
     /// per object (osu!: the map's, mania: the notes, catch: its objects) the HP a perfect play has after it (stable's `MaxHp`): the
     /// ranking graph plots HP over it
     pub max_hp: std::sync::Arc<Vec<f64>>,
-    key_spans: [Vec<(i32, i32)>; 4],
+    key_spans: std::sync::Arc<[Vec<(i32, i32)>; 4]>,
     /// a Target Practice play's hits (None: not one)
     pub target: Option<std::sync::Arc<Vec<TargetHit>>>,
     /// a play under osu!(lazer)'s rules (the Lazer mod): its accuracy per event and result counts (None: stable's rules)
@@ -293,6 +294,8 @@ impl Judged {
     pub fn lamps(keys: i32) -> [bool; 4] { [keys & 1 != 0 && keys & 4 != 0, keys & 2 != 0 && keys & 8 != 0, keys & 1 != 0 && keys & 4 == 0, keys & 2 != 0 && keys & 8 == 0] }
     /// Press spans (down, up) per lamp, from the replay frames (up = i32::MAX when held to the end).
     pub fn key_spans(&self) -> &[Vec<(i32, i32)>; 4] { &self.key_spans }
+    /// Follow-circle spans (obj, from, to): the ended ones, then the ones still tracking (to = the judged time).
+    pub fn follow_spans(&self) -> impl Iterator<Item = &(usize, i32, i32)> { self.follow.iter().chain(&self.follow_open) }
     /// per-lamp press count at `t`; presses during a break / outside the drain window are not counted
     pub fn key_count(&self, lamp: usize, t: i32) -> i32 {
         self.key_spans()[lamp].iter().filter(|s| s.0 <= t && self.drain.iter().any(|d| d.0 <= s.0 && s.0 <= d.1)).count() as i32
@@ -463,7 +466,9 @@ struct CatchRun { j: catch::judge::Judge, objs: std::sync::Arc<Vec<catch::CatchO
 
 #[derive(Clone)]
 /// A taiko play inside `Session`: its judge, objects, the next step, the replay frame taken last and the keys held.
-struct TaikoRun { j: taiko::judge::Judge, objs: std::sync::Arc<Vec<taiko::TaikoObject>>, t: Option<i32>, k: Option<usize>, held: i32, last: std::cell::RefCell<Option<taiko::judge::TaikoPlay>> }
+struct TaikoRun { j: taiko::judge::Judge, objs: std::sync::Arc<Vec<taiko::TaikoObject>>, t: Option<i32>, k: Option<usize>, held: i32, last: std::cell::RefCell<Option<taiko::judge::TaikoPlay>>,
+    /// (taiko has no HP calibration: a perfect play stays full)
+    max_hp: std::sync::Arc<Vec<f64>> }
 struct ManiaRun { j: mania::judge::Judge, t: Option<i32>, k: usize, keys: i32, load_error: Option<String> }
 
 #[derive(Clone)]
@@ -472,7 +477,7 @@ struct Run {
     objs: Vec<Obj>, drain: Vec<(i32, i32, f64)>,
     hp: f64, hp_t: i32, score: i32, combo: i32, n: [i32; 4], /// gekis, katus
     gk: (i32, i32), c100: i32, c50miss: i32,
-    events: Vec<Event>, fail: Option<i32>, follow: Vec<(usize, i32, i32)>, spins: Vec<SpinSample>, shakes: Vec<(usize, i32)>,
+    events: Vec<Event>, fail: Option<i32>, follow: std::sync::Arc<Vec<(usize, i32, i32)>>, spins: Vec<SpinSample>, shakes: std::sync::Arc<Vec<(usize, i32)>>,
     w: [i32; 3], radius: f32, preempt: i32,
     /// buttons pressed on the previous step (1 = left M1|K1, 2 = right M2|K2)
     prev_btn: i32,
@@ -494,7 +499,7 @@ struct Run {
     /// game updates run so far
     update: u32,
     /// Easy's lives left, the times they were used; a replay's last frame was reached (or `Opts::replay_to_end`)
-    recoveries: i32, recovered: Vec<i32>, replay_to_end: bool, test: bool,
+    recoveries: i32, recovered: std::sync::Arc<Vec<i32>>, replay_to_end: bool, test: bool,
     /// ScoreV2's score processor (None: classic scoring)
     v2: Option<ScoreV2>,
     /// Target Practice (None: a normal play), and where the cursor was at the click being judged
@@ -541,7 +546,7 @@ impl Run {
             if self.recoveries > 0 {
                 self.recoveries -= 1;
                 if self.hp < 160.0 { self.hp = (self.hp + 160.0).min(200.0) }
-                self.recovered.push(t);
+                std::sync::Arc::make_mut(&mut self.recovered).push(t);
             } else { self.fail = Some(t) }
         }
         if counts {
@@ -644,7 +649,7 @@ impl Run {
         }
         if (0..i).any(|j| !self.objs[j].judged && self.objs[j].end + 3 < self.objs[i].start) || (self.objs[i].start - t).abs() >= 400 - gate {
             // blocked: circles shake, sliders/spinners override the shake with nothing
-            if self.objs[i].slider.is_none() { self.shakes.push((i, t)) }
+            if self.objs[i].slider.is_none() { std::sync::Arc::make_mut(&mut self.shakes).push((i, t)) }
             return;
         }
         let code = self.window((t - self.objs[i].start).abs());
@@ -723,7 +728,7 @@ impl Run {
     fn close_follow(&mut self, i: usize, t: i32) {
         self.objs[i].tracking = false;
         let from = self.objs[i].track_since;
-        self.follow.push((i, from, t));
+        std::sync::Arc::make_mut(&mut self.follow).push((i, from, t));
     }
 
     /// slider ball tracking + score points. `between_frames`: a replay update with no frame of its own: live stable ran it too but
@@ -1136,7 +1141,7 @@ pub struct Session {
     /// replay catch-up updates run at this ms (stable repeats its update for a frame more than 16 ms behind, at most 30 times a frame)
     catch_up: (i32, u32),
     /// press spans per overlay lamp of `inputs`, kept up as frames come in (`Judged::key_spans`)
-    key_spans: [Vec<(i32, i32)>; 4], lamps: [bool; 4],
+    key_spans: std::sync::Arc<[Vec<(i32, i32)>; 4]>, lamps: [bool; 4],
     mania: Option<Box<ManiaRun>>,
     catch: Option<Box<CatchRun>>,
     taiko: Option<Box<TaikoRun>>,
@@ -1185,9 +1190,9 @@ impl Session {
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
         // (Auto marked objects that end before the play's start (0, or the replay start time) as hit above: they are never judged)
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
-        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
+        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: Default::default(), spins: vec![], shakes: Default::default(), w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
-            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end, test: opts.test, lazer: lz };
+            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay_to_end: opts.replay_to_end, test: opts.test, lazer: lz };
         let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default(), shared_lazer: Default::default(), lazer_frames: false };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
@@ -1225,7 +1230,8 @@ impl Session {
             session.t = session.t_start;
             let t = (opts.start > 0 && start > session.t_start).then_some(start);
             let objs = std::sync::Arc::new(j.objects().to_vec());
-            session.taiko = Some(Box::new(TaikoRun { j, objs, t, k: None, held: 0, last: Default::default() }));
+            let max_hp = std::sync::Arc::new(vec![200.0; objs.len()]);
+            session.taiko = Some(Box::new(TaikoRun { j, objs, t, k: None, held: 0, last: Default::default(), max_hp }));
         } else if opts.start > 0 && start > session.t_start {
             (session.t, session.r.hp_t) = (start, start);
             // no drain before it; the health bar's intro fill takes the jump in one step
@@ -1289,8 +1295,8 @@ impl Session {
     pub fn push(&mut self, i: Input) {
         let now = Judged::lamps(i.keys);
         for l in 0..4 {
-            if now[l] && !self.lamps[l] { self.key_spans[l].push((i.t, i32::MAX)) }
-            if !now[l] && self.lamps[l] { self.key_spans[l].last_mut().unwrap().1 = i.t }
+            if now[l] && !self.lamps[l] { std::sync::Arc::make_mut(&mut self.key_spans)[l].push((i.t, i32::MAX)) }
+            if !now[l] && self.lamps[l] { std::sync::Arc::make_mut(&mut self.key_spans)[l].last_mut().unwrap().1 = i.t }
         }
         self.lamps = now;
         self.inputs.push(i)
@@ -1672,10 +1678,10 @@ impl Session {
             let mut last = c.last.borrow_mut();
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
-            let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(), max_hp: std::sync::Arc::new(c.j.max_hp.clone()),
+            let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: Default::default(), follow_open: vec![], spins: Default::default(), shakes: Default::default(), disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(), max_hp: c.j.max_hp.clone(),
                 mania: None, catch: Some(std::sync::Arc::new(play)), taiko: None,
                 // catch's overlay: L / R / D from the ruleset's move and dash flags, the fourth slot unused
-                key_spans: [c.j.overlay[0].clone(), c.j.overlay[1].clone(), c.j.overlay[2].clone(), vec![]], lazer: None };
+                key_spans: c.j.overlay.clone(), lazer: None };
             j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }
@@ -1684,24 +1690,23 @@ impl Session {
             let mut last = c.last.borrow_mut();
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
-            let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
-                max_hp: std::sync::Arc::new(vec![200.0; c.objs.len()]), mania: None, catch: None, taiko: Some(std::sync::Arc::new(play)), key_spans: self.key_spans.clone(), lazer: None };
+            let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: c.j.fail, follow: Default::default(), follow_open: vec![], spins: Default::default(), shakes: Default::default(), disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
+                max_hp: c.max_hp.clone(), mania: None, catch: None, taiko: Some(std::sync::Arc::new(play)), key_spans: self.key_spans.clone(), lazer: None };
             // the taiko bar has no intro fill: it eases up from empty
             j.build_display_cached(bm, -(leadin.max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }
         if let Some(m) = &self.mania {
             let t = if live { self.t } else { self.t_end };
-            let mut j = Judged { target: None, events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, taiko: None, max_hp: std::sync::Arc::new(m.j.max_hp.clone()),
+            let mut j = Judged { target: None, events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: Default::default(), follow_open: vec![], spins: Default::default(), shakes: Default::default(), disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, taiko: None, max_hp: m.j.max_hp.clone(),
                 mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))), key_spans: self.key_spans.clone(), lazer: None };
             // the mania health bar has no intro fill: it eases up from empty from the start of the lead-in (1800 ms before the first note at least)
             let first = m.j.notes().first().map_or(0, |n| n.start);
             j.build_display_cached(bm, -(leadin.max(1800 - first).max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }
-        let mut follow = self.r.follow.clone();
-        if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
-        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, taiko: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone(),
+        let follow_open = if live { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t)).collect() } else { vec![] };
+        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow: self.r.follow.clone(), follow_open, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, taiko: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone(),
             target: self.r.target.as_ref().map(|g| g.hits.clone()), lazer: self.r.lazer.as_ref().map(|l| self.share_lazer(&l.play)) };
         j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay, live.then(|| &mut *cache));
         j
@@ -1857,7 +1862,7 @@ mod tests {
         #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0, aim: None };
-        let j = Judged { target: None, events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default(), lazer: None };
+        let j = Judged { target: None, events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: Default::default(), follow_open: vec![], spins: Default::default(), shakes: Default::default(), disp: vec![], fill_pulses: vec![], recoveries: Default::default(), mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default(), lazer: None };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
         assert_eq!(j.score_display_at(999), 300.0);
@@ -1947,7 +1952,7 @@ mod tests {
         let inputs = [Input { t: 2100, x: 300.0, y: 100.0, keys: 1 }, Input { t: 2110, x: 300.0, y: 100.0, keys: 0 }];
         let j = judge(&bm, 0, &inputs);
         assert_eq!(j.events.iter().map(|e| (e.obj, e.code)).collect::<Vec<_>>(), vec![(0, MISS), (1, MISS)]);
-        assert_eq!(j.shakes, vec![(1, 2100)]);
+        assert_eq!(*j.shakes, vec![(1, 2100)]);
         assert_eq!(j.combo_at(i32::MAX).0, 0);
         assert!(j.hp_at(3000) < 200.0 - 20.0);
     }

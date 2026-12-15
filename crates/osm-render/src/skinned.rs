@@ -1273,7 +1273,7 @@ impl Scene {
                 let c = self.col(o, sp);
                 for r in (0..sl.slides).rev() {
                     let (ap, e) = (appear(r), pass_end(r));
-                    let gone = end_gone(e, o.end, self.judged.follow.iter().filter(|f| f.0 == oi).map(|f| (f.1, f.2)), hidden);
+                    let gone = end_gone(e, o.end, self.judged.follow_spans().filter(|f| f.0 == oi).map(|f| (f.1, f.2)), hidden);
                     if t < ap || t >= gone || (instafade() && t >= e) { continue }
                     // hit animation: scale 1 -> 1.4 (ease out) + fade 1 -> 0 over 240 ms from `e`
                     let h = ((t - e) as f32 / 240.0).clamp(0.0, 1.0);
@@ -1356,7 +1356,7 @@ impl Scene {
             }
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0;
-                for &(_, from, to) in self.judged.follow.iter().filter(|f| f.0 == oi) {
+                for &(_, from, to) in self.judged.follow_spans().filter(|f| f.0 == oi) {
                     if let Some((a, sc)) = follow_frame(sl, from, to, t) {
                         let p = sl.ball_at(tb.min(sl.end_time));
                         let (fx, fy) = at(p.0 + off, p.1 + off);
@@ -1598,10 +1598,10 @@ impl Scene {
             // lamps K1, K2, M1, M2: press -> tint (255,222,0) keys / (248,0,158) mice instantly + scale 1->0.8 over 160 ms (ease-out);
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
             // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it. Labels are 12 pt text: stable's text renderer draws size × H/768 pt (× 96/72 px) in Aller, Light only from 20 pt
-            let mut spans = self.judged.key_spans().clone();
             // (catch's lamps are the ruleset's move / dash flags: DisableMouseButtons doesn't touch them)
             let catch = self.catch.is_some();
-            if !self.mouse_lamps && !catch { spans[2].clear(); spans[3].clear() }
+            let all = self.judged.key_spans();
+            let spans: [&[(i32, i32)]; 4] = std::array::from_fn(|i| if i >= 2 && !self.mouse_lamps && !catch { &[][..] } else { &all[i][..] });
             let text_col = sp.ini.colour("InputOverlayText").unwrap_or((0, 0, 0));
             for (i, on) in [(255u8, 222u8, 0u8), (255, 222, 0), (248, 0, 158), (248, 0, 158)].into_iter().enumerate() {
                 let last = spans[i].iter().rev().find(|s| s.0 <= t);
