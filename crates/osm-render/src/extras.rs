@@ -46,7 +46,7 @@
 //!   Windows-only wording -> any system's in the text) is off too
 //! - the "Animated cookie" option (cfg LogoAnimation, on by default; light over the facets of osmium's logo, osu!(lazer)'s triangles inside the cookie, on
 //!   the title screen and in song select, `cookie`): hidden, the still cookie (`addons::set_logo_animation`)
-//! - Discord Rich Presence showing "osmium!(alpha)" as the game name: the application's own "osu!" (`discord::activity`)
+//! - Discord Rich Presence showing "osmium!(dev)" ("osmium!(alpha)" in post.sh builds, `OSMIUM_CHANNEL=alpha` at compile time) as the game name: the application's own "osu!" (`discord::activity`)
 //! - the Options skin preview showing a skin's first animation frame (`hit50-0`) when it has one: the static image only (`options::Preview::load`)
 //! - the "Intro sequence" option (cfg IntroSequence, Circles by default) playing osu!(lazer)'s Welcome or Triangles intro, or Triangles Reloaded (`intro_welcome`,
 //!   `intro_triangles`, files fetched from ppy's osu-resources into `Data/lazer`): hidden, stable's intro (game binary, `lazer_intro`)
