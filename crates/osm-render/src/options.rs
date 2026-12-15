@@ -889,11 +889,8 @@ impl Options {
         crate::addons::strings(lang, &mut table);
         let l = |k: &str| table.iter().find(|e| e.0 == k).map_or_else(|| k.to_string(), |e| e.1.clone());
         self.title = [l("Options_Options"), l("Options_HeaderBlurb"), l("SongSelection_TypeToBegin")];
-        let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).filter_map(|e| e.file_name().into_string().ok()).collect();
-        skins.sort_by_key(|s| s.to_lowercase());
-        skins.insert(0, "Default".into());
         let accounts = self.accounts();
-        self.items = tree(&table, &self.cfg, skins, &self.login, self.offline, accounts, self.adding);
+        self.items = tree(&table, &self.cfg, self.skins(), &self.login, self.offline, accounts, self.adding);
         self.focus = None;
         self.active_t = vec![f64::MIN; self.items.len()];
         (self.hover, self.drop, self.drop_hov, self.drop_close, self.drag, self.pressed) = (None, None, None, None, None, None);
@@ -901,6 +898,14 @@ impl Options {
         self.lang = lang.to_string();
         *crate::select::LANGUAGE.write().unwrap() = self.lang.clone();
         self.lang_gen += 1;
+    }
+
+    /// The installed skins, "Default" first.
+    pub fn skins(&self) -> Vec<String> {
+        let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).filter_map(|e| e.file_name().into_string().ok()).collect();
+        skins.sort_by_key(|s| s.to_lowercase());
+        skins.insert(0, "Default".into());
+        skins
     }
 
     pub fn is_open(&self) -> bool { self.open }
