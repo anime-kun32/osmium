@@ -600,8 +600,6 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     macro_rules! adv_sub { ($($a:tt)*) => {{ t.sub($($a)*, true); adv.push(t.sub.unwrap()); }} }
     t.section("Options_General", 0xf013, "gear");
     t.sub("General_Login", &[], false);
-    // osmium's own: the header names the bancho server this sign-in is for (stable only has the one)
-    if let (Some(server), true) = (crate::bancho::server(), crate::extras::enabled()) { t.items.last_mut().unwrap().label += &format!(" ({server})") }
     // osmium's own: the Accounts list picks the server (and its saved sign-in)
     let listed = accounts.is_some();
     if let Some((opts, cur)) = accounts { t.push(Kind::Drop { key: ACCOUNT, def: cur, opts, reset: false }, "Account".into(), vec!["account".into(), "server".into()]); }
