@@ -1907,8 +1907,9 @@ impl Menu {
         }
         // logo (the shockwaves are in the back layer, see `draw`)
         let logo_a = self.logo_a.max(0.0);
-        // NXUX: the logo leans away from where it's sliding, by how fast it's going (~6° at the slide out's fastest)
-        let rot = self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 };
+        // NXUX: the logo leans away from where it's sliding, by how fast it's going (~6° at the slide out's fastest);
+        // only as it's clicked out, not as it returns when the buttons collapse
+        let rot = self.rot + if crate::nxux::on() && self.logo_x.1 < 0.0 { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 };
         blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a);
         self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, rot, logo_a);
         // ghost logo (second `menu-osu`, depth 0.981 above the logo): fades out and grows as the beat value v rises,
