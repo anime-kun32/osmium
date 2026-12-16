@@ -12,9 +12,6 @@ pub enum Cmd {
     Sprite { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, ang: f32, uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool },
     /// A beatmap video frame as a `w` x `h` px quad centred at (cx, cy), drawn like an unrotated, non-additive sprite of the frame in RGB.
     Video { frame: Arc<crate::video::Frame>, cx: f32, cy: f32, w: f32, h: f32, tint: [f32; 3], alpha: f32 },
-    /// `img`'s region `uv` drawn in perspective onto the screen corners `pts` (top-left, top-right, bottom-right, bottom-left of the
-    /// region): a flat picture turned in 3D, mapped exactly (`quad_map`). Otherwise like `Sprite`.
-    Quad { img: Arc<Image>, pts: [(f32, f32); 4], uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool },
     /// Flat-colour triangles in screen px (3 points each), colour 0..255.
     Tris { pts: Vec<(f32, f32)>, rgb: [f32; 3], alpha: f32, additive: bool },
     /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha` with colour `tint` (0..1); `additive` for the kiai flash copy.
@@ -73,7 +70,7 @@ fn group_fade(c: &mut Cmd, held: &mut bool, a: f32) -> bool {
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
 pub fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
     let mut held = false;
-    for c in &mut cv.cmds[from..] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Quad { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } | Cmd::Dodge { alpha, .. } = c { *alpha *= a } } }
+    for c in &mut cv.cmds[from..] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } | Cmd::Dodge { alpha, .. } = c { *alpha *= a } } }
 }
 
 /// Sample `i` of `n` of a motion blur (each drawn over the earlier ones, from command `from`): the alphas that make the `n` samples
@@ -83,8 +80,8 @@ pub fn blur_sample_from(cv: &mut Canvas, from: usize, i: usize, n: usize) {
     let weigh = |a: f32| a / (n as f32 - a.clamp(0.0, 1.0) * (n - 1 - i) as f32);
     for c in &mut cv.cmds[from..] {
         match c {
-            Cmd::Sprite { alpha, additive: false, .. } | Cmd::Quad { alpha, additive: false, .. } | Cmd::Tris { alpha, additive: false, .. } | Cmd::Reveal { alpha, .. } => *alpha = weigh(*alpha),
-            Cmd::Sprite { alpha, .. } | Cmd::Quad { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Dodge { alpha, .. } => *alpha /= (i + 1) as f32,
+            Cmd::Sprite { alpha, additive: false, .. } | Cmd::Tris { alpha, additive: false, .. } | Cmd::Reveal { alpha, .. } => *alpha = weigh(*alpha),
+            Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Dodge { alpha, .. } => *alpha /= (i + 1) as f32,
             _ => {}
         }
     }
@@ -96,7 +93,6 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
         match c {
             Cmd::Reveal { cx, cy, quad, .. } => { *cx += dx; *cy += dy; for p in quad.iter_mut().flatten() { p.0 += dx; p.1 += dy } }
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
-            Cmd::Quad { pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
             Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
@@ -111,7 +107,6 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
         match c {
             Cmd::Reveal { cx, cy, w, h, quad, .. } => { p(cx, cy); *w *= k; *h *= k; for q in quad.iter_mut().flatten() { p(&mut q.0, &mut q.1) } }
             Cmd::Sprite { cx, cy, w, h, .. } | Cmd::Video { cx, cy, w, h, .. } => { p(cx, cy); *w *= k; *h *= k }
-            Cmd::Quad { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
@@ -123,7 +118,7 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
 /// Multiply the alpha of the commands `from .. to`.
 pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
     let mut held = false;
-    for c in &mut cv.cmds[from..to] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Quad { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } | Cmd::Dodge { alpha, .. } = c { *alpha *= a } } }
+    for c in &mut cv.cmds[from..to] { if !group_fade(c, &mut held, a) { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } | Cmd::Reveal { alpha, .. } | Cmd::Dodge { alpha, .. } = c { *alpha *= a } } }
 }
 
 /// `sh_Bloom_fs`'s tap offsets (the centre tap comes first).
@@ -261,7 +256,6 @@ impl Canvas {
                     }
                 }
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => sprite(&mut buf, (w, h), clip, img, (*cx, *cy, *qw, *qh, *ang), *uv, *tint, *alpha, *additive),
-                Cmd::Quad { img, pts, uv, tint, alpha, additive } => quad(&mut buf, (w, h), clip, img, *pts, *uv, *tint, *alpha, *additive),
                 Cmd::Video { frame, cx, cy, w: qw, h: qh, tint, alpha } => sprite(&mut buf, (w, h), clip, &frame.to_rgba(), (*cx, *cy, *qw, *qh, 0.0), [0.0, 0.0, 1.0, 1.0], *tint, *alpha, false),
                 Cmd::Tris { pts, rgb, alpha, additive } => {
                     for t in pts.as_chunks::<3>().0 {
@@ -372,28 +366,6 @@ fn sprite(buf: &mut [u32], (w, h): (usize, usize), clip: [f32; 4], img: &Image, 
     }
 }
 
-/// `img`'s region `uv` in perspective onto the corners `q` (`Cmd::Quad`): each pixel mapped back through `quad_map`'s inverse.
-fn quad(buf: &mut [u32], (w, h): (usize, usize), clip: [f32; 4], img: &Image, q: [(f32, f32); 4], uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool) {
-    if alpha <= 0.0 { return }
-    let [a, b, c, d, e, f, g, hh] = quad_map(q);
-    let inv = [e - f * hh, c * hh - b, b * f - c * e, f * g - d, a - c * g, c * d - a * f, d * hh - e * g, b * g - a * hh, a * e - b * d];
-    let (x0, x1) = q.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
-    let (y0, y1) = q.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
-    for y in (y0.floor().max(clip[1].max(0.0)) as usize)..(y1.ceil().min(clip[3].min(h as f32)) as usize) {
-        for x in (x0.floor().max(clip[0].max(0.0)) as usize)..(x1.ceil().min(clip[2].min(w as f32)) as usize) {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let den = inv[6] * px + inv[7] * py + inv[8];
-            let (s, t) = ((inv[0] * px + inv[1] * py + inv[2]) / den, (inv[3] * px + inv[4] * py + inv[5]) / den);
-            if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
-            let p = texel(img, (uv[0] + (uv[2] - uv[0]) * s) * img.w as f32, (uv[1] + (uv[3] - uv[1]) * t) * img.h as f32);
-            if p[3] <= 0.0 { continue }
-            let rgb = [p[0] * tint[0], p[1] * tint[1], p[2] * tint[2]];
-            let dst = &mut buf[y * w + x];
-            *dst = if additive { add(*dst, rgb, alpha * p[3] / 255.0) } else { over(*dst, rgb, p[3] / 255.0, alpha) };
-        }
-    }
-}
-
 /// dst += rgb * k
 /// `d` colour-dodged by `rgb` (0..255) × `k`: each channel / (1 − that), white at most.
 fn dodge(d: u32, rgb: [f32; 3], k: f32) -> u32 {
@@ -427,18 +399,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn a_flat_quad_draws_like_a_sprite() {
-        // a 4x4 gradient image onto an upright 8x8 square: the same pixels as the plain sprite there
-        let rgba = (0..16u8).flat_map(|i| [i * 16, 255 - i * 16, 128, 255]).collect();
-        let img = Arc::new(Image { w: 4, h: 4, rgba });
-        let draw = |c: Cmd| { let mut cv = Canvas::new(10, 10, 0); cv.cmds.push(c); cv.raster() };
-        let quad = draw(Cmd::Quad { img: img.clone(), pts: [(1.0, 1.0), (9.0, 1.0), (9.0, 9.0), (1.0, 9.0)], uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
-        let sprite = draw(Cmd::Sprite { img, cx: 5.0, cy: 5.0, w: 8.0, h: 8.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
-        assert_eq!(quad, sprite);
-        assert_eq!(quad[0], 0);
-    }
 
     #[test]
     fn tris_fill_either_winding_and_blend() {

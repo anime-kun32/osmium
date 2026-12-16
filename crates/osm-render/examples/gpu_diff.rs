@@ -16,12 +16,6 @@ fn main() {
     if let Some((m, r)) = std::env::var("OSM_BLOOM").ok().and_then(|v| { let (m, r) = v.split_once(',')?; Some((m.parse().ok()?, r.parse().ok()?)) }) {
         cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: m, alpha: 1.0, redtint: r, additive: false });
     }
-    // OSM_QUAD=1: append the frame's first sprite's image drawn in perspective (a trapezoid, `Cmd::Quad`)
-    if std::env::var_os("OSM_QUAD").is_some() {
-        let img = cv.cmds.iter().find_map(|c| match c { osm_render::draw::Cmd::Sprite { img, .. } => Some(img.clone()), _ => None }).expect("a sprite");
-        let (w, h) = (w as f32, h as f32);
-        cv.cmds.push(osm_render::draw::Cmd::Quad { img, pts: [(w * 0.3, h * 0.2), (w * 0.7, h * 0.3), (w * 0.7, h * 0.7), (w * 0.3, h * 0.8)], uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
-    }
     // OSM_BLUR=<sigma>: append a blur clipped to the frame's left third (NXUX's panel backdrop)
     if let Some(s) = std::env::var("OSM_BLUR").ok().and_then(|v| v.parse::<f32>().ok()) {
         use osm_render::draw::Cmd;

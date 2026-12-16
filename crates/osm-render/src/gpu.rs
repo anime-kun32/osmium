@@ -420,35 +420,6 @@ pub fn prepare(book: &mut Book, cv: &Canvas) -> Prepared {
                 for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                 batch(&mut ops, &verts, tex, *additive, 6);
             }
-            // in perspective: a grid of small flat pieces (the texture coordinates stay even across one, close enough at this size),
-            // one piece per ~48 px of its longest side (a small quad's own perspective is too slight to see: the visualiser's
-            // 1024 bars must not cost a 12x12 grid each)
-            Cmd::Quad { img, pts, uv, tint, alpha, additive } => {
-                let side = (0..4).map(|k| { let (a, b) = (pts[k], pts[(k + 1) % 4]); (b.0 - a.0).hypot(b.1 - a.1) }).fold(0.0f32, f32::max);
-                let n = ((side / 48.0).ceil() as usize).clamp(1, 12);
-                let key = Arc::as_ptr(img) as usize;
-                let e = book.entries.entry(key).or_insert_with(|| Entry { img: img.clone(), first: frame, atlas: None });
-                let (first, placed) = (e.first, e.atlas);
-                let placed = if placed.is_none() && first < frame {
-                    let p = book.place(img);
-                    if let Some(e) = book.entries.get_mut(&key) { e.atlas = p }
-                    if let Some((page, x, y, _)) = p { place.push((page, x, y, img.clone())) }
-                    p
-                } else { placed };
-                let own = uv.iter().any(|c| !(0.0..=1.0).contains(c));
-                let (tex, uv) = match placed {
-                    Some((p, .., r)) if !own => (TexRef::Page(p), [r[0] + (r[2] - r[0]) * uv[0], r[1] + (r[3] - r[1]) * uv[1], r[0] + (r[2] - r[0]) * uv[2], r[1] + (r[3] - r[1]) * uv[3]]),
-                    _ => (TexRef::Own { key, cmd: i }, *uv),
-                };
-                let m = crate::draw::quad_map(*pts);
-                let corner = |s: f32, t: f32| { let (x, y) = crate::draw::quad_at(&m, s, t); [x, y, tint[0], tint[1], tint[2], *alpha, uv[0] + (uv[2] - uv[0]) * s, uv[1] + (uv[3] - uv[1]) * t] };
-                for j in 0..n { for k in 0..n {
-                    let (s0, t0, s1, t1) = (k as f32 / n as f32, j as f32 / n as f32, (k + 1) as f32 / n as f32, (j + 1) as f32 / n as f32);
-                    let (a, b, c, d) = (corner(s0, t0), corner(s1, t0), corner(s1, t1), corner(s0, t1));
-                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
-                } }
-                batch(&mut ops, &verts, tex, *additive, 6 * n * n);
-            }
             Cmd::Tris { pts, rgb, alpha, additive } => {
                 for p in pts { verts.extend_from_slice(&[p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]) }
                 batch(&mut ops, &verts, TexRef::White, *additive, pts.len());
@@ -763,7 +734,7 @@ impl Gpu {
                         TexRef::Page(p) => self.page_tex[p],
                         TexRef::Own { key, cmd } => match (self.own.get(&key), &cv.cmds[cmd]) {
                             (Some(&t), _) => t,
-                            (None, Cmd::Sprite { img, .. } | Cmd::Quad { img, .. }) => {
+                            (None, Cmd::Sprite { img, .. }) => {
                                 let t = unsafe { texture(&self.gl, img.w, img.h, Some(&img.rgba)) };
                                 self.own.insert(key, t);
                                 t
@@ -880,7 +851,7 @@ impl Gpu {
                     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                 },
                 Cmd::Clip(r) => ops.push(Op::Clip(r.map(|[x0, y0, x1, y1]| [x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]))),
-                Cmd::Sprite { .. } | Cmd::Quad { .. } | Cmd::Tris { .. } => {}
+                Cmd::Sprite { .. } | Cmd::Tris { .. } => {}
             }
         }
         unsafe {
@@ -1401,17 +1372,6 @@ mod prepare_tests {
     use super::*;
 
     fn sprite(img: &Arc<Image>, uv: [f32; 4]) -> Cmd { Cmd::Sprite { img: img.clone(), cx: 10.0, cy: 10.0, w: 4.0, h: 4.0, ang: 0.0, uv, tint: [1.0; 3], alpha: 1.0, additive: false } }
-
-    /// A perspective quad is cut into a grid by its size: a small one (a visualiser bar) is one piece, the logo up to 12x12.
-    #[test]
-    fn quad_grid_follows_its_size() {
-        let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
-        let quad = |s: f32| Cmd::Quad { img: img.clone(), pts: [(0.0, 0.0), (s, 0.0), (s, s * 0.9), (0.0, s)], uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false };
-        let verts = |s: f32| { let mut cv = Canvas::new(100, 100, 0); cv.cmds = vec![quad(s)]; prepare(&mut Book { page_size: 64, ..Book::default() }, &cv).verts.len() / 8 };
-        assert_eq!(verts(40.0), 6);
-        assert_eq!(verts(500.0), 6 * 11 * 11);
-        assert_eq!(verts(5000.0), 6 * 12 * 12);
-    }
 
     /// An image moves into the atlas on its second frame (the GL side is told where), sprites of one page batch together, texture
     /// coordinates past the edges keep the image's own texture, and an image no longer referenced is reported freed.

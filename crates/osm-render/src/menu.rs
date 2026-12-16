@@ -526,8 +526,6 @@ pub struct Menu {
     idle: bool,
     last_active: f64,
     logo_x: (f32, f32, f64, f64), // from, to, start ms, duration
-    /// NXUX: the logo's 3D turn (0 facing front, 1 turned to face left) and its speed per second, sprung towards the menu being open
-    logo_turn: (f32, f32),
     pop: f32,
     btn: Vec<Btn>,
     hover: Vec<Hover>,
@@ -786,7 +784,7 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { since: now, ..Btn::default() }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), logo_turn: (0.0, 0.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
+        Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             floating: Default::default(), white_logo: None, shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, connected: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
     }
@@ -1140,9 +1138,6 @@ impl Menu {
         let ratio = h as f32 / 480.0;
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         let dtf = (dt / (1000.0 / 60.0)) as f32;
-        // NXUX: the logo's turn follows the menu opening / closing on a critically damped spring (solved exactly, so it's smooth
-        // and steady at any frame rate, and a change of mind halfway carries on from where it is, at its speed)
-        self.logo_turn = spring(self.logo_turn, if self.logo_x.1 < 0.0 { 1.0 } else { 0.0 }, dt as f32 / 1000.0);
         self.prev_t = now;
         self.frame_ms = dt;
         let mut sounds = vec![];
@@ -1550,13 +1545,10 @@ impl Menu {
         }
         // beat shockwaves: back layer at depth 0.2, i.e. under the visualiser, buttons and logo
         // alpha 0.1 · level, FadeOut(1000); Scale from the logo's scale at the beat to 1.4× over 1000 ms (easing 1), at the logo's position then
-        let shocks = cv.cmds.len();
         for &(t0, a, s, slx) in &self.shocks {
             let f = ((now - t0) / 1000.0) as f32;
             blit_mode(&mut cv, &self.sp.shock, cx + slx * ratio, cy, ratio, 0.625 * s * (1.0 + 0.4 * ease_out(f)), (255, 255, 255), a * (1.0 - f), true);
         }
-        // NXUX: the shockwaves lie in the logo's plane, so they turn with it
-        if let Some(view) = self.turned_view(cx, cy, lcx, lcy, ratio) { for c in &mut cv.cmds[shocks..] { *c = view.face(c) } }
         // kiai stars (depth 1, above the other back-layer sprites), additive, parallax like the rest of the layer
         if let Some(star) = &self.sp.star {
             for st in self.stars.iter().filter(|st| now >= st.t0) {
@@ -1586,8 +1578,6 @@ impl Menu {
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         let bars = cv.cmds.len();
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
-        // NXUX: so do the visualiser's bars
-        if let Some(view) = self.turned_view(cx, cy, lcx, lcy, ratio) { for c in &mut cv.cmds[bars..] { *c = view.face(c) } }
         let logo = cv.cmds.len();
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         cv.cookie = logo..cv.cmds.len();
@@ -1874,7 +1864,7 @@ impl Menu {
             let ang = std::f32::consts::TAU * (0.4 + i as f32 / BARS as f32 * 4.0);
             let (c, s) = (ang.cos(), ang.sin());
             // osmium's own: a replaced logo's bars start at its edge (where stable's sit against its cookie), turning with it
-            let radius = self.sp.outline.as_ref().map_or(radius, |o| radius * outline_at(o, ang - self.logo_rot(now)) / COOKIE_EDGE);
+            let radius = self.sp.outline.as_ref().map_or(radius, |o| radius * outline_at(o, ang - self.rot) / COOKIE_EDGE);
             let (x0, y0) = (lcx + c * radius, lcy + s * radius);
             match vis {
                 Some(v) => {
@@ -1885,26 +1875,6 @@ impl Menu {
                 None => { let len = lv * 115.0 * 0.625 * ratio; line_add(cv, x0, y0, x0 + c * len, y0 + s * len, rgb.map(|c| (c * 255.0).round() as u8).into(), a) }
             }
         }
-    }
-
-    /// Dev aid (headless shots): what music would show at `now`. `what` holds 'b' (visualiser bars), 's' (a shockwave 300 ms old),
-    /// 'g' (the ghost logo).
-    #[doc(hidden)]
-    pub fn fake_music(&mut self, now: f64, what: &str) {
-        if what.contains('b') { for (i, v) in self.bars.iter_mut().enumerate() { *v = 0.3 + 0.5 * ((i * 7 % 13) as f32 / 13.0) } }
-        if what.contains('s') { self.shocks.push((now - 300.0, 0.6, 1.0, self.logo_x_at(now))) }
-        if what.contains('g') { self.ghost_level = 1.0; self.v = 0.2 }
-    }
-
-    /// The logo's rotation as drawn (NXUX: leaning away from where it's sliding, by how fast it's going, ~6° at the slide out's fastest).
-    fn logo_rot(&self, now: f64) -> f32 {
-        self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 }
-    }
-
-    /// NXUX: the logo's 3D turn while the menu is open (None: facing front), seen from the screen's centre (`cx`, `cy`).
-    fn turned_view(&self, cx: f32, cy: f32, lcx: f32, lcy: f32, ratio: f32) -> Option<Turned> {
-        let turn = NXUX_LOGO_TURN * self.logo_turn.0;
-        (crate::nxux::on() && turn.abs() > 1e-4).then(|| Turned { centre: (lcx, lcy), eye: (cx, cy), focal: NXUX_LOGO_EYE * ratio, sin_cos: turn.sin_cos() })
     }
 
     /// Buttons, shockwaves and the logo.
@@ -1937,8 +1907,8 @@ impl Menu {
         }
         // logo (the shockwaves are in the back layer, see `draw`)
         let logo_a = self.logo_a.max(0.0);
-        let rot = self.logo_rot(now);
-        let logo_from = cv.cmds.len();
+        // NXUX: the logo leans away from where it's sliding, by how fast it's going (~6° at the slide out's fastest)
+        let rot = self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 };
         blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a);
         self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, rot, logo_a);
         // ghost logo (second `menu-osu`, depth 0.981 above the logo): fades out and grows as the beat value v rises,
@@ -1951,137 +1921,11 @@ impl Menu {
         if !self.my_pc_sucks && !self.floating.draw_copy(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * gs, rot, ga, self.kiai) {
             crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, rot, (255, 255, 255), ga, self.kiai)
         }
-        let ghost_to = cv.cmds.len();
         // Triangles Reloaded: the logo's own flash
         if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::intro_triangles::FLASH_MS) {
             crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
         }
-        // NXUX: while the menu is open the logo is turned a little to face left in 3D, as a disc with thickness (its rim shows on the
-        // right): each part of the logo becomes a perspective quad, and the rim is its outline extruded backwards
-        if let Some(view) = self.turned_view(cx, cy, lcx, lcy, ratio) {
-            let lw = self.sp.logo.img.w as f32 / self.sp.logo.scale as f32 * 0.625 * logo_s * ratio;
-            // the letters (what lies on the face, taken apart from the logo) stand out from it: one layer per pixel of their
-            // height, darker nearer the face, their own picture on top; they replace the face's flat letters when it draws them
-            let face = self.sp.face.get_or_init(|| crate::cookie::Face::of(&self.sp.logo)).as_ref();
-            let letters = face.map(|f| f.letters()).and_then(|sp| { crate::skinned::sprite(cv, sp, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a, false); cv.cmds.pop() });
-            let parts: Vec<Cmd> = cv.cmds.drain(logo_from..).collect();
-            let edge = |a: f32| self.sp.outline.as_ref().map_or(COOKIE_EDGE, |o| outline_at(o, a - rot));
-            view.rim(cv, &self.sp.logo.img, edge, lw, rot, NXUX_LOGO_DEPTH * ratio, logo_a);
-            let raised = |cv: &mut Canvas, c: &Cmd| {
-                let height = NXUX_LETTER_HEIGHT * ratio;
-                let layers = height.ceil().max(1.0) as usize;
-                for l in 0..layers {
-                    let k = l as f32 / layers as f32;
-                    let mut side = view.face_at(c, -height * k);
-                    if let Cmd::Quad { tint, .. } = &mut side { *tint = tint.map(|t| t * (0.3 + 0.25 * k)) }
-                    cv.cmds.push(side);
-                }
-                cv.cmds.push(view.face_at(c, -height));
-            };
-            // (over the ghost copy, which pulses on the face: drawn over them it flattened them; under the flash)
-            for (i, c) in parts.iter().enumerate() {
-                if i == ghost_to - logo_from { if let Some(l) = &letters { raised(cv, l) } }
-                cv.cmds.push(view.face(c));
-            }
-            if parts.len() == ghost_to - logo_from { if let Some(l) = &letters { raised(cv, l) } }
-        }
     }
-}
-
-/// NXUX: how far the open menu's logo turns to face left (rad, 16°: much less and its thickness hardly shows).
-const NXUX_LOGO_TURN: f32 = 0.28;
-/// NXUX: the logo's thickness (units, ~1/10 of its width: a solid slab, as the intro's logo in its close-ups).
-const NXUX_LOGO_DEPTH: f32 = 30.0;
-/// NXUX: how far in front of the screen the logo is seen from (units): far, as a camera across a room, so the letters' sides show
-/// as much at either end of the logo (from 400 the leftmost letter showed nearly half again as much side as the rightmost)
-const NXUX_LOGO_EYE: f32 = 4000.0;
-/// NXUX: how far the logo's letters stand out from its face (units).
-const NXUX_LETTER_HEIGHT: f32 = 14.0;
-/// NXUX: the logo turn spring's rate (1/s): critically damped, ~90% of the way in 300 ms.
-const NXUX_TURN_SPRING: f32 = 13.0;
-
-/// A critically damped spring's (value, speed per second) `t` seconds on, pulled towards `target` (`NXUX_TURN_SPRING`), solved exactly.
-fn spring((value, speed): (f32, f32), target: f32, t: f32) -> (f32, f32) {
-    let e = value - target;
-    let decay = (-NXUX_TURN_SPRING * t).exp();
-    let c = speed + NXUX_TURN_SPRING * e;
-    (target + (e + c * t) * decay, (speed - NXUX_TURN_SPRING * c * t) * decay)
-}
-
-/// NXUX: the logo turned about its upright axis through `centre`, seen in perspective by an eye `focal` px in front of the screen
-/// point `eye`.
-struct Turned { centre: (f32, f32), eye: (f32, f32), focal: f32, sin_cos: (f32, f32) }
-
-impl Turned {
-    /// A point `dx`, `dy` px from the logo's centre on its face, `depth` px behind it -> its place in 3D (screen px, z away from the eye).
-    fn world(&self, dx: f32, dy: f32, depth: f32) -> [f32; 3] {
-        let (sin, cos) = self.sin_cos;
-        [self.centre.0 + dx * cos + depth * sin, self.centre.1 + dy, -dx * sin + depth * cos]
-    }
-    fn screen(&self, p: [f32; 3]) -> (f32, f32) {
-        let k = self.focal / (self.focal + p[2]).max(1.0);
-        (self.eye.0 + (p[0] - self.eye.0) * k, self.eye.1 + (p[1] - self.eye.1) * k)
-    }
-    /// A command of the logo's face, turned: sprites become perspective quads, triangles have their corners moved; anything else as is.
-    fn face(&self, c: &Cmd) -> Cmd { self.face_at(c, 0.0) }
-    /// The same `depth` px behind the face (negative: in front of it).
-    fn face_at(&self, c: &Cmd, depth: f32) -> Cmd {
-        let project = |(x, y): (f32, f32)| self.screen(self.world(x - self.centre.0, y - self.centre.1, depth));
-        match c {
-            Cmd::Sprite { img, cx, cy, w, h, ang, uv, tint, alpha, additive } => {
-                let (sn, cs) = ang.sin_cos();
-                let at = |s: f32, t: f32| { let (lx, ly) = ((s - 0.5) * w, (t - 0.5) * h); project((cx + lx * cs - ly * sn, cy + lx * sn + ly * cs)) };
-                Cmd::Quad { img: img.clone(), pts: [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], uv: *uv, tint: *tint, alpha: *alpha, additive: *additive }
-            }
-            Cmd::Tris { pts, rgb, alpha, additive } => Cmd::Tris { pts: pts.iter().map(|&p| project(p)).collect(), rgb: *rgb, alpha: *alpha, additive: *additive },
-            c => c.clone(),
-        }
-    }
-    /// The logo's rim: its outline (`edge(angle)` the share of its width `lw` px from the centre, by screen angle; the image is drawn
-    /// turned `rot`) extruded `depth` px back, only the parts facing the eye, coloured from the logo's own edge and shaded by which way they face.
-    fn rim(&self, cv: &mut Canvas, img: &Image, edge: impl Fn(f32) -> f32, lw: f32, rot: f32, depth: f32, alpha: f32) {
-        const SEGMENTS: usize = 180;
-        if alpha <= 0.0 || depth <= 0.0 { return }
-        let (sin, cos) = self.sin_cos;
-        let point = |i: usize| { let a = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU; let r = edge(a) * lw; (r * a.cos(), r * a.sin(), a) };
-        let mut pts = vec![];
-        let mut rgb = [0.0; 3];
-        for i in 0..SEGMENTS {
-            let ((x0, y0, a0), (x1, y1, _)) = (point(i), point(i + 1));
-            // outward normal of this bit of the band (in the logo's plane), turned with the logo
-            let (nx, ny) = (y1 - y0, x0 - x1);
-            let n = [nx * cos, ny, -nx * sin];
-            let mid = self.world((x0 + x1) / 2.0, (y0 + y1) / 2.0, depth / 2.0);
-            let to_eye = [self.eye.0 - mid[0], self.eye.1 - mid[1], -self.focal - mid[2]];
-            if n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2] <= 0.0 { continue }
-            // the logo's colour just inside its edge here (the image is drawn turned by `rot`)
-            let am = a0 + std::f32::consts::PI / SEGMENTS as f32;
-            let p = edge_colour(img, edge(am) * 0.96, am - rot);
-            // lit from the front-left: the part facing back towards the eye's right is darker
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-            // (the more it faces the eye the lighter; darker towards the bottom, as lit from above)
-            let shade = 0.3 + 0.35 * (-n[2] / len).max(0.0) - 0.12 * (n[1] / len);
-            let c = [p[0] * shade, p[1] * shade, p[2] * shade];
-            let (f0, f1, b1, b0) = (self.screen(self.world(x0, y0, 0.0)), self.screen(self.world(x1, y1, 0.0)), self.screen(self.world(x1, y1, depth)), self.screen(self.world(x0, y0, depth)));
-            // one colour per command: start a new one when it changes
-            if c.iter().zip(rgb).any(|(a, b)| (a - b).abs() > 2.0) && !pts.is_empty() {
-                cv.cmds.push(Cmd::Tris { pts: std::mem::take(&mut pts), rgb, alpha, additive: false });
-            }
-            rgb = c;
-            pts.extend([f0, f1, b1, f0, b1, b0]);
-        }
-        if !pts.is_empty() { cv.cmds.push(Cmd::Tris { pts, rgb, alpha, additive: false }) }
-    }
-}
-
-/// NXUX: the colour of `img` `r` of its width out from its centre in direction `ang` (rad), un-premultiplied (0..255).
-fn edge_colour(img: &Image, r: f32, ang: f32) -> [f32; 3] {
-    let (x, y) = (img.w as f32 * 0.5 + r * img.w as f32 * ang.cos(), img.h as f32 * 0.5 + r * img.w as f32 * ang.sin());
-    let (x, y) = ((x as i64).clamp(0, img.w as i64 - 1) as usize, (y as i64).clamp(0, img.h as i64 - 1) as usize);
-    let p = &img.rgba[(y * img.w as usize + x) * 4..][..4];
-    let a = p[3] as f32 / 255.0;
-    if a < 0.05 { return [160.0; 3] }
-    [p[0] as f32 / a, p[1] as f32 / a, p[2] as f32 / a].map(|v| v.min(255.0))
 }
 
 /// NXUX: `sp` (a menu button, its left edge at `x0`, centred on `py`) turned `ang` rad away from the viewer about the upright line
@@ -2131,18 +1975,6 @@ fn flash_alpha((t0, lvl, dur): (f64, f32, f64), now: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn nxux_logo_turn_spring_is_smooth_and_frame_rate_free() {
-        // from rest it rises without overshooting, and 60fps / 240fps / one big step agree
-        let run = |step: f32, n: usize| (0..n).fold((0.0, 0.0), |s, _| super::spring(s, 1.0, step));
-        let (a, b, c) = (run(1.0 / 60.0, 30), run(1.0 / 240.0, 120), super::spring((0.0, 0.0), 1.0, 0.5));
-        assert!((a.0 - c.0).abs() < 1e-4 && (b.0 - c.0).abs() < 1e-4 && c.0 > 0.95 && c.0 <= 1.0);
-        let mut s = (0.0, 0.0);
-        for _ in 0..200 { let n = super::spring(s, 1.0, 1.0 / 120.0); assert!(n.0 >= s.0 && n.0 <= 1.0); s = n }
-        // turned back halfway, it carries on from where it is, at its speed (no jump)
-        let mid = run(1.0 / 60.0, 6);
-        assert!((super::spring(mid, 0.0, 1e-4).0 - mid.0).abs() < 1e-3);
-    }
     /// NXUX: the buttons' turn starts edge-on, swings past flat, swings back once, ends flat.
     #[test]
     fn nxux_turn_swings_past_flat_then_settles() {
