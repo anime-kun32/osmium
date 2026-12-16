@@ -57,13 +57,86 @@ struct Entry {
     visible: bool, target: f32,
     /// the name as drawn: cut to fit (once, the first time it shows)
     label: String, name_fixed: bool,
+    /// a match row (stable's extended entry), else None
+    vs: Option<VsEntry>,
 }
+
+/// A match player's row: slot, team (0 neutral, 1 blue, 2 red: red rows sit on the right), still passing (else the name turns red
+/// and the row sorts last), the last score frame's accuracy / current combo / counts, the avatar, the skip mark (shown since, hidden
+/// since) and the latest hit icon.
+struct VsEntry {
+    slot: u8, team: u8, passing: bool, name_colour: Tween<[f32; 4]>, mods: i32,
+    frame: Option<osm_db::ScoreFrame>, acc: f32,
+    avatar: Option<Arc<Image>>, skip: Option<(f64, Option<f64>)>, hit: Option<Hit>,
+}
+
+/// A hit icon by a row's avatar (`hit<n>` / `mania-hit<n>`): its name, start, miss or not, and where it was left when a newer one took
+/// over (it then fades out over 100 ms unless it was a miss).
+#[derive(Clone)]
+struct Hit { name: String, t0: f64, miss: bool, right: bool, left: Option<((f32, f32), f64)> }
+
+/// A match player for the board.
+pub struct VsRow { pub slot: u8, pub name: String, pub team: u8, pub mods: i32 }
+
+/// How a match's board scores and sorts: the win condition (0 score, 1 accuracy, 2 combo, 3 ScoreV2) and the play mode.
+#[derive(Clone, Copy)]
+pub struct VsOpts { pub scoring: u8, pub mode: u8 }
+
+/// The match board's own state: the options, an update waiting (a frame came in), the last re-sort, the "#n" text (and when it faded
+/// out), the hit icons that were replaced, the hit icon sprites.
+struct Vs { opts: VsOpts, pending: bool, last: f64, text: String, text_gone: Option<f64>, old_hits: Vec<Hit>, hits: HashMap<String, Sp>, skip: Option<Sp> }
 
 impl Entry {
     fn new(name: &str, score: i32, combo: i32, rank: i32, tracking: bool, order: usize) -> Self {
         let colour = if tracking { [250.0, 250.0, 250.0, 100.0] } else { [31.0, 115.0, 153.0, 150.0] };
         Self { name: name.to_string(), score, combo, rank, tracking, order, fixed_rank: false, personal_best: false, colour: Tween::fixed(colour), pos: Tween::fixed((0.0, 0.0)), alpha: Tween::fixed(0.0),
-            visible: false, target: 1.0, label: name.to_string(), name_fixed: false }
+            visible: false, target: 1.0, label: name.to_string(), name_fixed: false, vs: None }
+    }
+}
+
+/// A match row's room for its avatar (stable's `PositionOffset`).
+const VS_OFFSET: f32 = 32.4;
+
+/// The name cut to the row's width (stable: 90 units) with "...", once, the first time it shows.
+fn cut_name(e: &mut Entry, width: f32, font: &Option<fontdue::Font>, h: f32) {
+    let fits = |s: &str| font.as_ref().and_then(|f| crate::select::text_image(f, s, 14.0 * h / 768.0 * 4.0 / 3.0)).is_none_or(|i| i.w as f32 / (h / 480.0) <= width);
+    let mut cut = false;
+    while !e.label.is_empty() && !fits(&e.label) { e.label.pop(); cut = true }
+    if cut { e.label.push_str("...") }
+    e.name_fixed = true;
+}
+
+/// `Passing`: the name fades to white or (236, 39, 81) over 150 ms.
+fn set_passing(v: &mut VsEntry, passing: bool, now: f64) {
+    if v.passing == passing { return }
+    v.passing = passing;
+    v.name_colour.to(if passing { [255.0; 4] } else { [236.0, 39.0, 81.0, 255.0] }, now, 150.0, false);
+}
+
+/// `{0:n}`: grouped, two decimals.
+fn two_places(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let (int, frac) = s.split_once('.').unwrap_or((&s, "00"));
+    let n: i32 = int.parse().unwrap_or(0);
+    format!("{}.{frac}", if n == 0 { "0".into() } else { grouped(n) })
+}
+
+/// A hit icon's (alpha, scale) (stable's transformations with `HitFadeIn` 120, `PostEmpt` 500, `HitFadeOut` 600): a miss fades in
+/// over 120 ms shrinking 0.6 → 0.4 over 168, out over [250, 1100]; others fade in over 120, grow 0.2 → 0.4 over 96, drop to 0.3 at 120
+/// growing to 0.35 at 168, out over [500, 850]. Replaced (not a miss): out over 100 ms from where it was.
+fn hit_look(h: &Hit, now: f64) -> (f32, f32) {
+    let at = |t: f64| -> (f32, f32) {
+        let t = t as f32;
+        let fade_in = (t / 120.0).clamp(0.0, 1.0);
+        if h.miss { (fade_in.min(1.0 - ((t - 250.0) / 850.0).clamp(0.0, 1.0)), 0.6 - 0.2 * (t / 168.0).clamp(0.0, 1.0)) }
+        else {
+            let sc = if t < 96.0 { 0.2 + 0.2 * (t / 96.0).max(0.0) } else if t < 120.0 { 0.4 } else { 0.3 + 0.05 * ((t - 120.0) / 48.0).min(1.0) };
+            (fade_in.min(1.0 - ((t - 500.0) / 350.0).clamp(0.0, 1.0)), sc)
+        }
+    };
+    match h.left {
+        Some((_, tl)) if !h.miss => { let (a, sc) = at(tl - h.t0); (a * (1.0 - ((now - tl) / 100.0) as f32).clamp(0.0, 1.0), sc) }
+        _ => at(now - h.t0),
     }
 }
 
@@ -81,11 +154,14 @@ pub struct Scoreboard {
     alpha: f32, tick_acc: f64, last_now: f64,
     last_tracking_pos: usize, input_count: usize, ranks: Ranks,
     /// (start, position) of each "moved up" burst; the status line and when it was shown
-    bursts: Vec<(f64, (f32, f32))>, status: Option<(String, f64)>,
+    bursts: Vec<(f64, (f32, f32), bool)>, status: Option<(String, f64)>,
     bg: Option<Sp>, explosion: [Option<Sp>; 2], fonts: [Option<fontdue::Font>; 3],
     text: RefCell<HashMap<(String, u32, bool), Option<Arc<Image>>>>,
     /// rows shown and the row's width (virtual units): stable's 6 and 90, or what a lazer skin layout's box holds (`fit_layout`)
     rows: usize, width: f32,
+    vs: Option<Vs>,
+    /// on the versus results screen: the rows' backgrounds take origin (26, 20), hovering one turns it yellow-green (row, since)
+    results: bool, hover: Option<(u8, f64)>,
 }
 
 const SHOWN: usize = 6;
@@ -123,10 +199,195 @@ impl Scoreboard {
         let mut b = Self { entries, top_left, always_visible: visible, alpha: 0.0, tick_acc: 0.0, last_now: now, last_tracking_pos: 0, input_count, ranks, bursts: vec![], status: None,
             bg: skin.find("menu-button-background").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
             explosion: [builtin("scoreboard-explosion-1"), builtin("scoreboard-explosion-2")],
-            fonts, text: Default::default(), rows: SHOWN, width: WIDTH };
+            fonts, text: Default::default(), rows: SHOWN, width: WIDTH, vs: None, results: false, hover: None };
         if let Some(s) = status { b.show_status(s, now) }
         b.reorder(now, h);
         Some(b)
+    }
+
+    /// A match's board (stable's versus Player): a row per playing slot (`me`: the own slot, tracked), `shown` rows (the slots in use;
+    /// taiko 6), no leader row, ties share a place. Rows start 32.4 right of the corner to leave room for the avatars.
+    #[allow(clippy::too_many_arguments)]
+    pub fn versus(skin: &SkinLookup, res: &[&Resources], rows: Vec<VsRow>, me: u8, shown: usize, opts: VsOpts, top_left: (f32, f32), visible: bool, now: f64, h: f32) -> Option<Self> {
+        let mut b = Self::new(skin, res, "", vec![Saved::default()], Ranks::default(), top_left, visible, None, now, h)?;
+        let input_count = rows.len();
+        b.entries = rows.into_iter().enumerate().map(|(i, r)| {
+            let mut e = Entry::new(&r.name, 0, 0, 0, r.slot == me, i);
+            e.vs = Some(VsEntry { slot: r.slot, team: r.team, passing: true, name_colour: Tween::fixed([255.0; 4]), mods: r.mods, frame: None, acc: 0.0, avatar: None, skip: None, hit: None });
+            e
+        }).collect();
+        if !b.entries.iter().any(|e| e.tracking) { return None }
+        let find = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let mut hits = HashMap::new();
+        for n in ["0", "50", "100", "300"] {
+            for sfx in ["", "g", "k", "gk"] { let name = format!("hit{n}{sfx}"); if let Some(sp) = find(&name) { hits.insert(name, sp); } }
+        }
+        // (mania's first frame, `-0`, else the plain name)
+        for n in ["0", "50", "100", "200", "300", "300g"] { let name = format!("mania-hit{n}"); if let Some(sp) = find(&format!("{name}-0")).or_else(|| find(&name)) { hits.insert(name, sp); } }
+        b.vs = Some(Vs { opts, pending: false, last: f64::MIN, text: String::new(), text_gone: None, old_hits: vec![], hits, skip: find("multi-skipped") });
+        (b.rows, b.input_count, b.last_tracking_pos) = (shown.max(1), input_count, 0);
+        b.reorder(now, h);
+        Some(b)
+    }
+
+    fn vs_row(&mut self, slot: u8) -> Option<&mut Entry> { self.entries.iter_mut().find(|e| e.vs.as_ref().is_some_and(|v| v.slot == slot)) }
+
+    /// A player's score frame (`HandleUpdate`): the row's score, its colour by HP (grey once not passing), passing, and a hit icon for
+    /// what changed since the last frame. The board re-sorts on its next update.
+    pub fn vs_frame(&mut self, slot: u8, f: &osm_db::ScoreFrame, now: f64) {
+        let Some(vs) = &mut self.vs else { return };
+        vs.pending = true;
+        let mode = vs.opts.mode;
+        let mut replaced = None;
+        let Some(e) = self.entries.iter_mut().find(|e| e.vs.as_ref().is_some_and(|v| v.slot == slot)) else { return };
+        let v = e.vs.as_mut().unwrap();
+        let score = crate::ranking::Score { n300: f.n300 as i32, n100: f.n100 as i32, n50: f.n50 as i32, geki: f.geki as i32, katu: f.katu as i32, miss: f.miss as i32,
+            mods: v.mods, taiko: mode == 1, catch: mode == 2, mania: mode == 3, v2: v.mods & crate::modselect::SCORE_V2 != 0, ..Default::default() };
+        v.acc = score.accuracy();
+        let prev = v.frame.replace(f.clone());
+        (e.score, e.combo) = (f.score, f.combo as i32);
+        let a = e.colour.to[3];
+        let colour = if !f.pass { Some([80.0, 80.0, 80.0, a]) } else if f.hp > 0 { Some([(200i32 - f.hp as i32) as u8 as f32, 20.0, f.hp as f32, a]) } else { None };
+        if let Some(c) = colour { e.colour.to(c, now, 50.0, false) }
+        set_passing(v, f.pass, now);
+        let Some(p) = prev else { return };
+        let total = |f: &osm_db::ScoreFrame| f.n300 as i32 + f.n100 as i32 + f.n50 as i32 + f.miss as i32 + match mode { 2 => f.katu as i32, 3 => f.geki as i32 + f.katu as i32, _ => 0 };
+        if total(f) == total(&p) { return }
+        let text = if mode == 3 {
+            if f.n300 > p.n300 { "300" } else if f.n100 > p.n100 { "100" } else if f.n50 > p.n50 { "50" } else if f.geki > p.geki { "300g" } else if f.katu > p.katu { "200" } else { "0" }.to_string()
+        } else {
+            let mut t = if f.n300 > p.n300 { "300" } else if f.n100 > p.n100 { "100" } else if f.n50 > p.n50 { "50" } else { "0" }.to_string();
+            if f.geki > p.geki { t.push('g') }
+            if f.katu > p.katu { t.push('k') }
+            t
+        };
+        if f.combo == 0 && p.combo == 0 { return }
+        let miss = text == "0";
+        // one icon per frame, unless it's a miss
+        if !miss && v.hit.as_ref().is_some_and(|h| h.t0 == now) { return }
+        let pos = e.pos.at(now);
+        if let Some(old) = v.hit.take() { replaced = Some(Hit { left: Some(((pos.0 - 15.6, pos.1 + 12.51), now)), ..old }) }
+        v.hit = Some(Hit { name: format!("{}hit{text}", if mode == 3 { "mania-" } else { "" }), t0: now, miss, right: v.team == 2, left: None });
+        let vs = self.vs.as_mut().unwrap();
+        vs.old_hits.retain(|h| now - h.t0 < 1200.0);
+        vs.old_hits.extend(replaced);
+    }
+
+    /// `HandlePlayerFailed`: the row stops passing.
+    pub fn vs_failed(&mut self, slot: u8, now: f64) { if let Some(v) = self.vs_row(slot).and_then(|e| e.vs.as_mut()) { set_passing(v, false, now) } }
+
+    /// `HandlePlayerSkipped`: the row's skip mark fades in over 100 ms.
+    pub fn vs_skipped(&mut self, slot: u8, now: f64) { if let Some(v) = self.vs_row(slot).and_then(|e| e.vs.as_mut()) { v.skip = Some((now, None)) } }
+
+    /// The intro was skipped or its skip boundary passed: the skip marks fade out over 100 ms.
+    pub fn vs_clear_skipped(&mut self, now: f64) {
+        for v in self.entries.iter_mut().filter_map(|e| e.vs.as_mut()) { if let Some((_, gone @ None)) = &mut v.skip { *gone = Some(now) } }
+    }
+
+    /// `HandlePlayerLeft`: " [Quit]" after the name (as drawn), and the row stops passing.
+    pub fn vs_left(&mut self, slot: u8, now: f64) {
+        let Some(e) = self.vs_row(slot) else { return };
+        e.label = e.label.replace(" [Quit]", "") + " [Quit]";
+        set_passing(e.vs.as_mut().unwrap(), false, now);
+    }
+
+    /// A player's avatar arrived.
+    pub fn vs_avatar(&mut self, slot: u8, img: Option<Arc<Image>>) { if let Some(v) = self.vs_row(slot).and_then(|e| e.vs.as_mut()) { if v.avatar.is_none() { v.avatar = img } } }
+
+    /// The play passed (`OnCompletion`): the "#n" text fades out over 100 ms.
+    pub fn vs_completed(&mut self, now: f64) { if let Some(vs) = &mut self.vs { vs.text_gone.get_or_insert(now); } }
+
+    /// Recovered from a fail (`ResetRankingText`).
+    pub fn vs_reset_text(&mut self) { if let Some(vs) = &mut self.vs { vs.text = "...".into() } }
+
+    /// The places as they stand (slot, team, passing, accuracy, frame) in board order, for the results.
+    pub fn vs_standings(&self) -> Vec<(u8, u8, bool, f32, Option<osm_db::ScoreFrame>)> {
+        self.entries.iter().filter_map(|e| e.vs.as_ref().map(|v| (v.slot, v.team, v.passing, v.acc, v.frame.clone()))).collect()
+    }
+
+    /// To the versus results screen (`RankingVs.InitializeSpecifics`): the corner moves to (W − 125, 120), every row shows, the layer
+    /// at full alpha.
+    pub fn to_results(&mut self, vw: f32, now: f64, h: f32) {
+        (self.results, self.top_left, self.rows, self.alpha) = (true, (crate::width_scaled(vw) - 125.0, 120.0), self.entries.len().max(1), 1.0);
+        // (the play's end faded the "#n" text)
+        if let Some(vs) = &mut self.vs { vs.text_gone.get_or_insert(now); }
+        self.reposition(now, h);
+    }
+
+    /// The row (slot) under the mouse (virtual), its background's box with origin (26, 20).
+    pub fn row_at(&self, m: (f32, f32), vw: f32, now: f64) -> Option<u8> {
+        let bg = self.bg.as_ref()?;
+        let k = 0.62 * 0.625;
+        let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * k, bg.img.h as f32 / bg.scale as f32 * k);
+        let vw = crate::width_scaled(vw);
+        self.entries.iter().rev().filter(|e| e.visible).find(|e| {
+            let p = e.pos.at(now);
+            let x0 = if e.vs.as_ref().is_some_and(|v| v.team == 2) { vw - p.0 } else { p.0 } - 26.0 * k;
+            m.0 >= x0 && m.0 < x0 + bw && m.1 >= p.1 - 20.0 * k && m.1 < p.1 - 20.0 * k + bh
+        }).and_then(|e| e.vs.as_ref().map(|v| v.slot))
+    }
+
+    /// The hovered row (`HoverEffect`: its first colour → yellow-green over 100 ms, and back).
+    pub fn hover_row(&mut self, slot: Option<u8>, now: f64) {
+        if self.hover.map(|h| h.0) == slot { return }
+        for (s, on) in self.hover.map(|h| (h.0, false)).into_iter().chain(slot.map(|s| (s, true))) {
+            if let Some(e) = self.vs_row(s) {
+                let first = if e.tracking { [250.0, 250.0, 250.0, 100.0] } else { [31.0, 115.0, 153.0, 150.0] };
+                e.colour.to(if on { [154.0, 205.0, 50.0, first[3]] } else { first }, now, 100.0, false);
+            }
+        }
+        self.hover = slot.map(|s| (s, now));
+    }
+
+    /// A row was clicked (`spriteBackground_OnClick`): the rows snap to their places, the clicked one slides 60 left over 600 ms.
+    pub fn select_row(&mut self, slot: u8, now: f64, h: f32) {
+        self.reposition(now, h);
+        for e in &mut self.entries { e.pos = Tween::fixed(e.pos.to); e.alpha = Tween::fixed(e.alpha.to) }
+        if let Some(e) = self.vs_row(slot) { let p = e.pos.to; e.pos.to((p.0 - 60.0, p.1), now, 600.0, true) }
+    }
+
+    /// The rows' (slot, total score) in board order.
+    pub fn vs_order(&self) -> Vec<(u8, i32)> { self.entries.iter().filter_map(|e| e.vs.as_ref().map(|v| (v.slot, e.score))).collect() }
+
+    /// The own row's slot and its total score.
+    pub fn vs_own(&self) -> Option<(u8, i32)> { self.entries.iter().find(|e| e.tracking).and_then(|e| e.vs.as_ref().map(|v| (v.slot, e.score))) }
+
+    /// A row's avatar.
+    pub fn vs_avatar_of(&self, slot: u8) -> Option<Arc<Image>> { self.entries.iter().find_map(|e| e.vs.as_ref().filter(|v| v.slot == slot).and_then(|v| v.avatar.clone())) }
+
+    /// The own row's place (ties shared).
+    pub fn vs_place(&self) -> i32 {
+        let mut place = 1;
+        for (i, e) in self.entries.iter().enumerate() {
+            if i > 0 && self.entries[i - 1].score != e.score { place += 1 }
+            if e.tracking { return place }
+        }
+        place
+    }
+
+    /// One frame of a match's board (`PlayerVs.UpdateScoreboard`): the layer fades ±0.04 per 60 Hz tick (out once passed / failed, or
+    /// outside breaks unless always visible); with a frame waiting and 1 s since the last, re-sort, but only from 10 s past the first
+    /// object's end (until then the text says "..."). `team_text`: team VS's winning team instead of the own place.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_versus(&mut self, now: f64, audio_t: i32, first_end: i32, in_break: bool, over: bool, team_text: Option<String>, h: f32) {
+        self.tick_acc += (now - self.last_now).max(0.0);
+        self.last_now = now;
+        let hide = over || (!in_break && !self.always_visible);
+        while self.tick_acc >= 1000.0 / 60.0 {
+            self.tick_acc -= 1000.0 / 60.0;
+            self.alpha = if hide { (self.alpha - 0.04).max(0.0) } else { (self.alpha + 0.04).min(1.0) };
+        }
+        let Some(vs) = &mut self.vs else { return };
+        if !vs.pending || now - vs.last < 1000.0 { return }
+        if audio_t - first_end < 10000 { vs.text = "...".into(); return }
+        vs.last = now;
+        let moved = self.reorder(now, h);
+        let place = self.vs_place();
+        let vs = self.vs.as_mut().unwrap();
+        if moved || vs.text == "..." {
+            match team_text { Some(t) => vs.text = t, None => vs.text = format!("#{place}") }
+        }
+        vs.pending = false;
     }
 
     /// A lazer skin layout's leaderboard box (its first one in `ruleset`'s section) sets the board's size: as many rows as fit its height
@@ -181,25 +442,41 @@ impl Scoreboard {
         self.reorder(now, h);
     }
 
-    /// `Reorder`: sort (score down, then name, then creation), a burst + white flash when the player moved up, then `Reposition`.
-    fn reorder(&mut self, now: f64, h: f32) {
-        self.entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| crate::select::cmp_text(&a.name, &b.name)).then(a.order.cmp(&b.order)));
+    /// `Reorder`: sort (score down, then name, then creation; a match's rows: team, passing first, the win condition), a burst + white
+    /// flash when the player moved up, then `Reposition`. True when the player's place changed.
+    fn reorder(&mut self, now: f64, h: f32) -> bool {
+        let scoring = self.vs.as_ref().map(|v| v.opts.scoring);
+        self.entries.sort_by(|a, b| {
+            let by_win = match (&a.vs, &b.vs) {
+                (Some(va), Some(vb)) => va.team.cmp(&vb.team).then(vb.passing.cmp(&va.passing)).then_with(|| match (&va.frame, &vb.frame, scoring) {
+                    (Some(_), Some(_), Some(1)) => vb.acc.partial_cmp(&va.acc).unwrap_or(std::cmp::Ordering::Equal),
+                    (Some(fa), Some(fb), Some(2)) => fb.combo.cmp(&fa.combo),
+                    _ => b.score.cmp(&a.score),
+                }),
+                _ => b.score.cmp(&a.score),
+            };
+            by_win.then_with(|| crate::select::cmp_text(&a.name, &b.name)).then(a.order.cmp(&b.order))
+        });
         let pos = self.entries.iter().position(|e| e.tracking).unwrap();
         if pos < self.last_tracking_pos {
             let me = &mut self.entries[pos];
             let c = me.colour.to;
             me.colour = Tween { from: [255.0; 4], to: c, t0: now, ms: 200.0, out: false };
             let p = me.pos.at(now);
-            self.bursts.push((now, (p.0, p.1 + 15.0)));
+            let right = me.vs.as_ref().is_some_and(|v| v.team == 2);
+            self.bursts.push((now, (p.0, p.1 + 15.0), right));
         }
+        let moved = pos != self.last_tracking_pos;
         self.last_tracking_pos = pos;
         self.reposition(now, h);
+        moved
     }
 
     /// `Reposition`: the leader in the first slot, then the rows from 5 above the player (the top 6 when it is near the top), 36 apart
     /// from the board's corner; rows moving in or out fade over 600 ms, all slide over 600 ms (ease out); rank text = place (none past
     /// the known list in online rankings).
     fn reposition(&mut self, now: f64, h: f32) {
+        if self.vs.is_some() { return self.reposition_vs(now, h) }
         let me = self.entries.iter().position(|e| e.tracking).unwrap();
         // the places that are known: the listed scores when watching a replay, else every row, less a trailing personal best
         let mut known = if self.ranks.replay && !self.ranks.auto { self.input_count as i32 - 1 } else { self.entries.len() as i32 - 1 };
@@ -217,17 +494,30 @@ impl Scoreboard {
             let dest = (self.top_left.0, self.top_left.1 + SPACING * slot as f32);
             if e.visible != shown { e.alpha.to(if shown { e.target } else { 0.0 }, now, 600.0, false) }
             e.pos.to(dest, now, 600.0, true);
-            if shown && !e.name_fixed {
-                // cut to the row's width (stable: 90 units), with "..."
-                let width = self.width;
-                let fits = |s: &str| self.fonts[0].as_ref().and_then(|f| crate::select::text_image(f, s, 14.0 * h / 768.0 * 4.0 / 3.0)).is_none_or(|i| i.w as f32 / (h / 480.0) <= width);
-                let mut cut = false;
-                while !e.label.is_empty() && !fits(&e.label) { e.label.pop(); cut = true }
-                if cut { e.label.push_str("...") }
-                e.name_fixed = true;
-            }
+            if shown && !e.name_fixed { cut_name(e, self.width, &self.fonts[0], h) }
             e.visible = shown;
             if shown { slot += 1 }
+        }
+    }
+
+    /// A match's `Reposition`: no leader row; red rows count their slots down the right side apart from the rest; places shared by
+    /// equal scores; the rank number (the row's index + 1) only changes while the row is passing.
+    fn reposition_vs(&mut self, now: f64, h: f32) {
+        let me = self.entries.iter().position(|e| e.tracking).unwrap_or(0);
+        let first = me.saturating_sub(self.rows - 1);
+        let (mut left, mut right) = (0, 0);
+        for i in 0..self.entries.len() {
+            let on_right = self.entries[i].vs.as_ref().is_some_and(|v| v.team == 2);
+            let slot = if on_right { right } else { left };
+            let shown = i >= first && slot < self.rows;
+            let e = &mut self.entries[i];
+            if e.vs.as_ref().is_some_and(|v| v.passing) { e.rank = i as i32 + 1 }
+            let dest = (self.top_left.0 + VS_OFFSET, self.top_left.1 + SPACING * slot as f32);
+            if e.visible != shown { e.alpha.to(if shown { 1.0 } else { 0.0 }, now, 600.0, false) }
+            e.pos.to(dest, now, 600.0, true);
+            if shown && !e.name_fixed { cut_name(e, self.width, &self.fonts[0], h) }
+            e.visible = shown;
+            if shown { if on_right { right += 1 } else { left += 1 } }
         }
     }
 
@@ -288,7 +578,20 @@ impl Scoreboard {
                 sprite(cv, g, (x0 + gx * 0.625 * mult + gw / 2.0) * r, (y + gh / 2.0) * r, r, 0.625 * mult, 0.0, tint, a, false);
             }
         };
-        // backgrounds (`menu-button-background`, origin (470, 20), scale 0.62), then the rank numbers, then the texts
+        let vw = crate::width_scaled(cv.w as f32 / r);
+        // a red match row sits on the right (its field mirrors x, its texts align the other way)
+        let right = |e: &Entry| e.vs.as_ref().is_some_and(|v| v.team == 2);
+        let mx = |e: &Entry, x: f32| if right(e) { vw - x } else { x };
+        // a match's "#n": 60 pt (no shadow) BottomRight at 5, 4 from the bottom-right corner, alpha 100, under the rows
+        if let Some(vs) = &self.vs {
+            let a = la * 100.0 / 255.0 * vs.text_gone.map_or(1.0, |t| (1.0 - (now - t) as f32 / 100.0).max(0.0));
+            let face = self.fonts[1].as_ref().or(self.fonts[0].as_ref());
+            if let Some(img) = face.filter(|_| a > 0.0 && !vs.text.is_empty()).and_then(|f| crate::select::text_image(f, &vs.text, 60.0 * h / 768.0 * 4.0 / 3.0)) {
+                let (iw, ih) = (img.w as f32, img.h as f32);
+                cv.cmds.push(Cmd::Sprite { img: Arc::new(img), cx: ((vw - 5.0) * r).round() - iw / 2.0, cy: ((480.0 - 4.0) * r).round() - ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+            }
+        }
+        // backgrounds (`menu-button-background`, origin (470, 20) (right: (230, 20)), scale 0.62), then the rank numbers, then the texts
         for e in &self.entries {
             let a = e.alpha.at(now) * la;
             let (Some(bg), true) = (&self.bg, a > 0.0) else { continue };
@@ -296,7 +599,10 @@ impl Scoreboard {
             let c = e.colour.at(now);
             let k = 0.62 * 0.625;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * k, bg.img.h as f32 / bg.scale as f32 * k);
-            let (x0, y0) = (p.0 - 470.0 * k, p.1 - 20.0 * k);
+            // (the results screen's: origin (26, 20))
+            // (a field that mirrors x keeps the origin unmirrored)
+            let ox = if self.results { 26.0 } else if right(e) { 230.0 } else { 470.0 };
+            let (x0, y0) = (if right(e) { vw - p.0 - ox * k } else { p.0 - ox * k }, p.1 - 20.0 * k);
             let n = cv.cmds.len();
             sprite(cv, bg, (x0 + bw / 2.0) * r, (y0 + bh / 2.0) * r, r, k, 0.0, (c[0] as u8, c[1] as u8, c[2] as u8), a * byte(c[3]), false);
             // a wider row (lazer layout) stretches the background to its right by the extra width
@@ -307,24 +613,57 @@ impl Scoreboard {
             let a = e.alpha.at(now) * la;
             if a <= 0.0 || e.rank <= 0 { continue }
             let p = e.pos.at(now);
-            digits(cv, &e.rank.to_string(), p.0 + self.width - 8.0, p.1 - 2.0, 2.2, 3.0, true, (255, 255, 255), a * 80.0 / 255.0);
+            digits(cv, &e.rank.to_string(), mx(e, p.0 + self.width - 8.0), p.1 - 2.0, 2.2, 3.0, !right(e), (255, 255, 255), a * 80.0 / 255.0);
         }
+        let scoring = self.vs.as_ref().map_or(0, |v| v.opts.scoring);
         for e in &self.entries {
             let a = e.alpha.at(now) * la;
             if a <= 0.0 { continue }
             let p = e.pos.at(now);
             if let Some(img) = self.text_img(&e.label, 14.0, false, h) {
                 let (iw, ih) = (img.w as f32, img.h as f32);
-                cv.cmds.push(Cmd::Sprite { img, cx: (p.0 * r).round() + iw / 2.0, cy: ((p.1 - 2.0) * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+                let x = (mx(e, p.0) * r).round() + if right(e) { -iw / 2.0 } else { iw / 2.0 };
+                let tint = e.vs.as_ref().map_or([1.0; 3], |v| { let c = v.name_colour.at(now); [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0] });
+                cv.cmds.push(Cmd::Sprite { img, cx: x, cy: ((p.1 - 2.0) * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false });
             }
-            let score = if e.score > 0 { grouped(e.score) } else { "-".into() };
-            digits(cv, &score, p.0 + 2.0, p.1 + 18.0, 1.0, 2.5, false, (255, 255, 255), a);
+            // (a match's accuracy win condition shows the accuracy, its combo one swaps the two)
             let combo = format!("{}{}", grouped(e.combo), if e.combo > 0 { "x" } else { "" });
-            digits(cv, &combo, p.0 + self.width - 8.0, p.1 + 18.0, 1.0, 2.5, true, (153, 251, 255), a);
+            let total = if e.score > 0 { grouped(e.score) } else { "-".into() };
+            let (score, combo) = match (scoring, &e.vs) {
+                (1, Some(v)) => (if e.score > 0 { format!("{}%", two_places(v.acc as f64 * 100.0)) } else { "-".into() }, combo),
+                (2, Some(_)) => (combo, total),
+                _ => (total, combo),
+            };
+            digits(cv, &score, mx(e, p.0 + 2.0), p.1 + 18.0, 1.0, 2.5, right(e), (255, 255, 255), a);
+            digits(cv, &combo, mx(e, p.0 + self.width - 8.0), p.1 + 18.0, 1.0, 2.5, !right(e), (153, 251, 255), a);
+        }
+        // a match row's avatar (fit in 51 texels, centred at (−15.6, 12.51)), skip mark (`multi-skipped`, BottomRight at (86, 30)) and hit icons
+        if let Some(vs) = &self.vs {
+            for e in &self.entries {
+                let (Some(v), a) = (&e.vs, e.alpha.at(now) * la) else { continue };
+                let p = e.pos.at(now);
+                if let (Some(img), true) = (&v.avatar, a > 0.0) {
+                    let k = 51.0 * 0.625 / img.w.max(img.h).max(1) as f32 * r;
+                    cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: mx(e, p.0 - 15.6) * r, cy: (p.1 + 12.51) * r, w: img.w as f32 * k, h: img.h as f32 * k, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+                }
+                if let (Some(sp), Some((t0, gone))) = (&vs.skip, v.skip) {
+                    let sa = ((now - t0) / 100.0).clamp(0.0, 1.0) as f32 * gone.map_or(1.0, |g| (1.0 - (now - g) as f32 / 100.0).max(0.0)) * a;
+                    let (w, hh) = (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
+                    let x = mx(e, p.0 + 86.0);
+                    sprite(cv, sp, (if right(e) { x + w / 2.0 } else { x - w / 2.0 }) * r, (p.1 + 30.0 - hh / 2.0) * r, r, 0.625, 0.0, (255, 255, 255), sa, false);
+                }
+            }
+            let live = self.entries.iter().filter_map(|e| e.vs.as_ref().and_then(|v| v.hit.as_ref()).map(|hit| (hit, mx(e, e.pos.at(now).0 - 15.6), e.pos.at(now).1 + 12.51)));
+            let old = vs.old_hits.iter().filter_map(|hit| hit.left.map(|((x, y), _)| (hit, if hit.right { vw - x } else { x }, y)));
+            for (hit, x, y) in old.chain(live) {
+                let Some(sp) = vs.hits.get(&hit.name) else { continue };
+                let (a, sc) = hit_look(hit, now);
+                sprite(cv, sp, x * r, y * r, r, 0.625 * sc, 0.0, (255, 255, 255), a * la, false);
+            }
         }
         // moved up: `scoreboard-explosion-2` (CentreLeft, additive) stretching 1 → 6 wide and 1.2 high over 200 ms (ease out), fading over
-        // 400; `-1` growing to 1.3 high over 700 ms, fading over 700
-        for &(t0, (x, y)) in &self.bursts {
+        // 400; `-1` growing to 1.3 high over 700 ms, fading over 700 (a right-aligned row's: CentreRight, flipped)
+        for &(t0, (x, y), flip) in &self.bursts {
             let dt = (now - t0) as f32;
             for (i, (fade, grow, sx, sy)) in [(400.0, 200.0, 6.0, 1.2), (700.0, 700.0, 1.0, 1.3)].into_iter().enumerate().rev() {
                 let Some(s) = &self.explosion[1 - i] else { continue };
@@ -333,7 +672,8 @@ impl Scoreboard {
                 let k = ease_out(dt / grow);
                 let (vx, vy) = (1.0 + (sx - 1.0) * k, 1.0 + (sy - 1.0) * k);
                 let (w, hh) = (s.img.w as f32 / s.scale as f32 * 0.625 * vx * r, s.img.h as f32 / s.scale as f32 * 0.625 * vy * r);
-                cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: x * r + w / 2.0, cy: y * r, w, h: hh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: true });
+                let cx = if flip { (vw - x) * r - w / 2.0 } else { x * r + w / 2.0 };
+                cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx, cy: y * r, w, h: hh, ang: 0.0, uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: a, additive: true });
             }
         }
         if let Some((s, t0)) = &self.status {
@@ -374,6 +714,31 @@ mod tests {
         let mut l = board(&[900]);
         l.update(16.7, 1, 1, false, false, 480.0);
         assert_eq!(rank(&l, |e| e.tracking), 2);
+    }
+
+    #[test]
+    fn match_board_sorts_by_passing_and_waits_before_ranking() {
+        let rows = (0..3).map(|i| VsRow { slot: i, name: format!("p{i}"), team: 0, mods: 0 }).collect();
+        let mut b = Scoreboard::versus(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &[], rows, 1, 3, VsOpts { scoring: 0, mode: 0 }, (0.0, 150.0), true, 0.0, 480.0).unwrap();
+        let f = |score: i32, pass: bool| osm_db::ScoreFrame { score, pass, hp: 200, n300: 1, combo: 1, ..Default::default() };
+        b.vs_frame(0, &f(500, true), 0.0);
+        b.vs_frame(1, &f(300, true), 0.0);
+        b.vs_frame(2, &f(900, false), 0.0);
+        // before 10 s past the first object: "..." and no re-sort
+        b.update_versus(16.7, 5000, 1000, false, false, None, 480.0);
+        assert_eq!(b.vs.as_ref().unwrap().text, "...");
+        b.update_versus(2000.0, 12000, 1000, false, false, None, 480.0);
+        let order: Vec<_> = b.entries.iter().map(|e| e.name.clone()).collect();
+        // the failed player sorts last despite the best score
+        assert_eq!(order, ["p0", "p1", "p2"]);
+        assert_eq!(b.vs.as_ref().unwrap().text, "#2");
+        // a not-passing row is grey, a passing one by HP (200: (0, 20, 200))
+        assert_eq!(b.entries[2].colour.to[..3], [80.0, 80.0, 80.0]);
+        assert_eq!(b.entries[0].colour.to[..3], [0.0, 20.0, 200.0]);
+        // ties share a place
+        b.vs_frame(1, &f(500, true), 2100.0);
+        b.update_versus(3200.0, 13000, 1000, false, false, None, 480.0);
+        assert_eq!(b.vs_place(), 1);
     }
 
     #[test]

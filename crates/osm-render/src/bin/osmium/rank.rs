@@ -5,7 +5,9 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 /// `player`: who played a watched replay (Auto: "osu!"). `watched`: the watched score as saved, which stable's ranking shows (with the
 /// playback's own result only for what the score doesn't keep).
-pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, watched: Option<&osm_db::Score>, auto_osr: Option<&[u8]>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32) -> osm_render::ranking::Action {
+pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, watched: Option<&osm_db::Score>, auto_osr: Option<&[u8]>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32, vs: Option<osm_render::ranking::VsResults>) -> osm_render::ranking::Action {
+    // a match's results (stable's `RankingVs`): built as a watched score's (no Retry, Replay or ranking dialog), then turned into them
+    let vs_on = vs.is_some();
     // (stable's mode change resets the window title)
     win.set_title("osu!");
     close_options(ctx);
@@ -82,12 +84,26 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
         rate: st.logged_in.then(|| { let o = ctx.opts.borrow(); format!("{}/web/osu-rate.php?u={}&p={}&c={md5}", osm_render::bancho::web("osu"), o.cfg.str("Username").unwrap_or(""), o.password.clone().unwrap_or_default()) }),
         map: (md5.clone(), mode),
     });
-    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup });
+    // (the match's own score: passed unless the bar ever emptied)
+    let vs_pass = vs.as_ref().and_then(|v| v.board.vs_own().and_then(|(slot, _)| v.scores.get(&slot)).map(|x| x.1)).unwrap_or(true);
+    let vs_log = vs.as_ref().map(|v| (v.board.vs_place(), v.board.vs_order().len()));
+    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying || vs_on, !j.inputs.is_empty() && !vs_on, bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup.filter(|_| !vs_on) });
+    if let Some(v) = vs { rk = rk.into_versus(v, &ctx.skin(), ctx.builtin, now, { let (w, h) = win.get_size(); (w, h) }) }
     rk.shared_dark = true;
+    // #userlog: "You placed #{0} of {1} players in multiplayer on {2} <{3}>."
+    if let Some((place, n)) = vs_log {
+        let full = diff.as_ref().map_or_else(|| s_title.clone(), |d| d.display_title_full(false));
+        let t = ctx.opts.borrow().l("Userlog_Multiplayer").replace("{0}", &place.to_string()).replace("{1}", &n.to_string()).replace("{2}", &full)
+            .replace("{3}", ["osu!", "osu!taiko", "osu!catch", "osu!mania"][mode as usize & 3]);
+        let mut o = ctx.opts.borrow_mut();
+        ctx.chat.borrow_mut().user_log(&t, &mut o.cfg, now);
+    }
     let export = |h: f32| match &play { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
     // (osmium's F3: the play rendered to a video, Auto's too; a watched replay has its overlay's Export button instead)
     let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, false, h) } else if let Some(b) = auto_osr { ctx.start_render(b, &s_title, "osu!", false, h) };
-    let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, &render, false, None, net);
+    let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, &render, false, None, net.filter(|_| !vs_on));
+    // a match's own score is kept at once (`loadLocalUserScore` without the dialog), unless the bar ever emptied
+    if vs_on && vs_pass && local_rank > -1 { if let Some(p) = &local { if let Err(e) = scores::save_local(ctx.inst, p) { eprintln!("osmium: couldn't save the score: {e}") } } }
     // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
     // online favourite is added when ticked, and the score kept under the name in its box, exported too when "Save replay" is ticked
     if rk.medals_seen() {
@@ -264,7 +280,9 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
             // the hover sound goes through stable's 50 ms UI throttle
             // the leaving sound ("menuback"/"menuhit") goes on the engine that outlives screens: `sfx` stops when this screen goes
             for n in sounds { if a != Action::None { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) } } else if n != "click-short" || ctx.ui_sound() { play(n) } }
-            if a == Action::FetchReplay {
+            if let Action::ShowPlayer(slot) = a {
+                rk.show_player(slot, &ctx.skin(), ctx.builtin, now, h as f32);
+            } else if a == Action::FetchReplay {
                 // stable's online replay load: "Downloading replay data..." (centre, 10 s), the screen half black until it's back
                 if let Some((id, mode)) = online {
                     ctx.notice.borrow_mut().show("Downloading replay data...", 10000.0, now, h as f32);
@@ -326,6 +344,7 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
         ctx.music_level(music);
         if ctx.reskin() { rk.reskin(&ctx.skin(), ctx.builtin) }
         let mut cv = rk.draw(now, (w, h));
+        rk.draw_vs_board(&mut cv, &ctx.sprites(), now);
         // a medal dialog (a pDialog): with Shaders, the bloom renderer's extra pass at 0.004 and the backdrop's alpha
         if let Some(a) = rk.medal_bloom(now).filter(|_| ctx.opts.borrow().cfg.bool("Shaders", false)) { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: a, redtint: 0.0, additive: false }) }
         let (mx, my) = win.get_mouse_pos();

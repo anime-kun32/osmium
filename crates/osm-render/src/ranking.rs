@@ -245,6 +245,8 @@ pub fn mod_slots(mods: i32) -> Vec<&'static str> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action { None, Retry, Replay, Back,
+    /// the versus results: a player's row was clicked, their score is to show (`show_player`)
+    ShowPlayer(u8),
     /// an online score's Replay: its replay is to be downloaded (`replay_loading`, then `replay_unavailable` or leaving with Replay)
     FetchReplay }
 
@@ -290,7 +292,17 @@ pub struct Ranking {
     bar: (bool, f64, f32), bar_hov: bool, bar_drawn: Option<[f32; 4]>, mouse_in: bool,
     /// Save replay checkbox press waiting for its release, virtual; the left button was down last update
     check_press: Option<(f32, f32)>, check_release: bool,
+    /// the versus results (stable's `RankingVs`)
+    vs: Option<VsView>,
 }
+
+/// What the versus results show: the match's board (moved from the play), each player's score (by slot; passed or not), the match's
+/// mods, when the match was played ("yy/MM/dd hh:mm:ss"), team mode (no winner banner).
+pub struct VsResults { pub board: crate::scoreboard::Scoreboard, pub scores: HashMap<u8, (Score, bool)>, pub match_mods: i32, pub played_at: String, pub team_mode: bool }
+
+/// The versus results' own parts: the results, the shown player's slot and whether that score passed, the winner banner and avatar,
+/// the mod icons of the shown score (from when), the hint line.
+struct VsView { r: VsResults, shown: u8, pass: bool, winner: Option<(Option<Sp>, Option<Arc<Image>>)>, mods: Vec<Option<Sp>>, mods_at: f64, hint: Option<Arc<Image>> }
 
 
 /// the guest name box's length limit
@@ -435,8 +447,41 @@ impl Ranking {
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), shared_dark: false, segs, s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { CONTENT - VIEW } else { 0.0 } }, last_t: now, dialog,
-            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, bar_drawn: None, mouse_in: false, check_press: None, check_release: false }
+            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, bar_drawn: None, mouse_in: false, check_press: None, check_release: false, vs: None }
     }
+
+    /// The versus results (stable's `RankingVs`), from a screen built with the own score as a watched one's (no Retry, Replay or
+    /// ranking dialog): the board moves to the right, the own row is clicked, the winner (head-to-head, a clear first place) drops in.
+    pub fn into_versus(mut self, mut r: VsResults, skin: &SkinLookup, res: &[&Resources], now: f64, (w, h): (usize, usize)) -> Self {
+        let vw = w as f32 / (h as f32 / 480.0);
+        r.board.to_results(vw, now, h as f32);
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let order = r.board.vs_order();
+        let winner = (!r.team_mode && order.len() > 1 && order[0].1 != order[1].1).then(|| (get("ranking-winner"), r.board.vs_avatar_of(order[0].0)));
+        let own = r.board.vs_own().map_or(0, |o| o.0);
+        let hint = self.bold.as_ref().and_then(|f| crate::select::text_image(f, "Click a player tab to view their score! Hit F2 to export your replay.", 14.0 * h as f32 / 768.0 * 4.0 / 3.0)).map(Arc::new);
+        self.vs = Some(VsView { r, shown: own, pass: true, winner, mods: vec![], mods_at: now, hint });
+        self.show_player(own, skin, res, now, h as f32);
+        self
+    }
+
+    /// `LoadScore` for a player's row: their score (the match's mods added) takes the panel; the rows snap back, theirs slides out.
+    pub fn show_player(&mut self, slot: u8, skin: &SkinLookup, res: &[&Resources], now: f64, h: f32) {
+        let Some(v) = self.vs.as_mut() else { return };
+        v.r.board.select_row(slot, now, h);
+        let Some((mut sc, pass)) = v.r.scores.get(&slot).cloned() else { return };
+        sc.mods |= v.r.match_mods;
+        (sc.title, sc.creator) = (self.s.title.clone(), self.s.creator.clone());
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        v.mods = mod_slots(sc.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).collect();
+        (v.shown, v.pass, v.mods_at) = (slot, pass, now);
+        let loc = HashMap::new();
+        let f = Self::new(sc, skin, res, self.t0 - 300.0, true, false, None, 0.0, DialogText { local_rank: -1, name: "", loc: &loc, online: None });
+        (self.s, self.items, self.grade, self.grade_at, self.segs) = (f.s, f.items, f.grade, f.grade_at, f.segs);
+    }
+
+    /// The versus results' board, drawn over the screen (with the skin's `scoreentry` font).
+    pub fn draw_vs_board(&self, cv: &mut Canvas, sp: &crate::skinned::Sprites, now: f64) { if let Some(v) = &self.vs { v.r.board.draw(cv, sp, now) } }
 
     /// The skin changed: its sprites (and the layout its style decides), keeping the screen's state. The same screen built again
     /// for the same moment gives them.
@@ -531,6 +576,11 @@ impl Ranking {
         // raw: a press an overlay took is not a new press here once the overlay lets go
         self.prev_buttons = raw;
         let mut sounds = vec![];
+        if let Some(v) = self.vs.as_mut() {
+            let row = (!taken && !self.leaving).then(|| v.r.board.row_at(m, vw, now)).flatten();
+            v.r.board.hover_row(row, now);
+            if let (true, Some(slot)) = (press && buttons & 1 != 0, row) { return (vec!["click-short-confirm"], Action::ShowPlayer(slot)) }
+        }
         // wheel (input types 0 / 1): ±100 from where the scroll would come to rest, dropping velocity the other way
         // (also with nothing to scroll (no dialog): it overscrolls and springs back, as stable's)
         if wheel != 0.0 && !crate::click::held() {  // (not while a press on a clickable is held, as stable's scroll areas)
@@ -845,7 +895,33 @@ impl Ranking {
             char::from(b'0' + osm_beatmap::random::shared().next_range(0, 9) as u8)
         }).collect();
         self.score_text(&mut out, 0.8, &digits, (220.0, 94.0), (0.5, 0.5), 0.625 * 1.3, -2.0, true, 1.0, r);
-        if let Some(g) = &self.grade {
+        // the versus results' grade (`RankingVs.LoadRanking`): on the left at (180, 250), 1.4 → 1 and to 0.4 alpha over 1000 ms (ease in);
+        // better than B also a copy at (180, 270) growing 1 → 2 and fading 0.4 → 0 over the next 400 (ease out); none for a fail
+        if let Some(v) = &self.vs {
+            if let (Some(g), true) = (&self.grade, v.pass && self.s.grade() != "F") {
+                let p = ease_in(self.tf(now, self.grade_at, 1000.0));
+                out.push((0.3, sprite(g, (180.0, 250.0), false, (0.5, 0.5), 1.4 - 0.4 * p, 0.0, [255.0; 3], 0.4 * p, false)));
+                if matches!(self.s.grade(), "XH" | "SH" | "X" | "S" | "A") && (self.skipped || now >= self.grade_at + 1000.0) {
+                    let q = ease_out(self.tf(now, self.grade_at + 1000.0, 400.0));
+                    out.push((0.9, sprite(g, (180.0, 270.0), false, (0.5, 0.5), 1.0 + q, 0.0, [255.0; 3], 0.4 * (1.0 - q), false)));
+                }
+            }
+            // the shown score's mods with the match's (`ShowModSprites` at (W − 335, 380))
+            for (i, m) in v.mods.iter().enumerate() {
+                let Some(m) = m else { continue };
+                let p = ease_out(((now - v.mods_at - 200.0 * i as f64) / 400.0).clamp(0.0, 1.0) as f32);
+                out.push((0.92, sprite(m, (crate::width_scaled(vw) - 335.0 + 20.0 * i as f32, 380.0), false, (0.5, 0.5), 2.0 - p, 0.0, [255.0; 3], p, false)));
+            }
+            // the winner: `ranking-winner` at (395, 10) and their avatar (185 texels) at (457.5, 89), dropping 200 over 2 s, fading in over 1.5
+            if let Some((banner, avatar)) = &v.winner {
+                let (dy, a) = (200.0 * ease_out(prog(now, self.created, 2000.0)), prog(now, self.created, 1500.0));
+                if let Some(b) = banner { out.push((0.4, sprite(b, (395.0, 10.0 + dy), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], a, false))) }
+                if let Some(img) = avatar {
+                    let k = 185.0 * 0.625 / img.w.max(img.h).max(1) as f32 * r;
+                    out.push((0.41, Cmd::Sprite { img: img.clone(), cx: 457.5 * r, cy: (89.0 + dy) * r, w: img.w as f32 * k, h: img.h as f32 * k, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }));
+                }
+            }
+        } else if let Some(g) = &self.grade {
             let p = ease_in(self.tf(now, self.grade_at, 1000.0));
             out.push((0.9, sprite(g, (120.0, 200.0), true, (0.5, 0.5), 2.0 - p, 0.0, [255.0; 3], p, false)));
             if matches!(self.s.grade(), "XH" | "SH" | "X" | "S" | "A" | "B") {
@@ -856,8 +932,8 @@ impl Ranking {
             }
         }
         // local pp (not in stable) under the grade, fading in with it
-        if let Some(pp) = self.s.pp { self.draw_pp(&mut out, pp, self.tf(now, self.grade_at, 400.0), vw, h as f32) }
-        for (i, m) in self.mods.iter().enumerate() {
+        if let (Some(pp), None) = (self.s.pp, &self.vs) { self.draw_pp(&mut out, pp, self.tf(now, self.grade_at, 400.0), vw, h as f32) }
+        for (i, m) in self.mods.iter().enumerate().filter(|_| self.vs.is_none()) {
             let Some(m) = m else { continue };
             let p = ease_out(self.tf(now, self.created + 500.0 * i as f64, 400.0));
             out.push((0.92 + 1e-5 * i as f32, sprite(m, (40.0 + 20.0 * i as f32, 260.0), true, (0.5, 0.5), 2.0 - p, 0.0, [255.0; 3], p, false)));
@@ -881,14 +957,19 @@ impl Ranking {
         for c in &mut out { shift(&mut c.1, -sy * r) }
         let bw = crate::width_scaled(vw) * r;
         out.push((0.99, Cmd::Tris { pts: vec![(0.0, 0.0), (bw, 0.0), (bw, 60.0 * r), (0.0, 0.0), (bw, 60.0 * r), (0.0, 60.0 * r)], rgb: [0.0; 3], alpha: 0.8, additive: false }));
-        for (s, size, pos) in [(self.s.title.clone(), 22.0, (0.0, 0.0)), (format!("Beatmap by {}", self.s.creator), 16.0, (1.0, 20.0)),
-            (format!("Played by {} on {}.", self.s.player, self.s.date), 16.0, (1.0, 34.0))] {
+        let third = match &self.vs { Some(v) => format!("Match played at {}", v.r.played_at), None => format!("Played by {} on {}.", self.s.player, self.s.date) };
+        for (s, size, pos) in [(self.s.title.clone(), 22.0, (0.0, 0.0)), (format!("Beatmap by {}", self.s.creator), 16.0, (1.0, 20.0)), (third, 16.0, (1.0, 34.0))] {
             if let Some(img) = self.text_img(&s, size, h as f32) {
                 let (iw, ih) = (img.w as f32, img.h as f32);
                 out.push((0.991, Cmd::Sprite { img, cx: (pos.0 * r).round() + iw / 2.0, cy: (pos.1 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false }));
             }
         }
         if let Some(t) = &self.title_sp { out.push((0.991, sprite(t, (20.0, 0.0), true, (1.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
+        // "Click a player tab..." 14 pt bold, TopRight at (W, 60)
+        if let Some(img) = self.vs.as_ref().and_then(|v| v.hint.clone()) {
+            let (iw, ih) = (img.w as f32, img.h as f32);
+            out.push((1.0, Cmd::Sprite { img, cx: (crate::width_scaled(vw) * r).round() - iw / 2.0, cy: (60.0 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false }));
+        }
         let ba = self.bar_alpha(now);
         self.bar_drawn = None;
         if ba > 0.0 && self.scroll.max > 0.0 {
@@ -1077,6 +1158,9 @@ fn windows_formats() -> Option<DateFormats> {
     // LOCALE_SSHORTDATE, LOCALE_STIMEFORMAT, LOCALE_SSHORTTIME, LOCALE_S1159, LOCALE_S2359
     Some(DateFormats { short_date: get(0x1F)?, long_time: get(0x1003)?, short_time: get(0x79).or_else(|| get(0x1003))?, am: get(0x28)?, pm: get(0x29)? })
 }
+
+/// The versus results' "Match played at" time: "yy/MM/dd hh:mm:ss", local (12-hour, no AM / PM, as stable's).
+pub fn match_date(t: i64) -> String { format_pattern("yy/MM/dd hh:mm:ss", local_fields(t), date_formats()) }
 
 /// A .NET custom date / time pattern: d dd M MM yyyy (yy) h hh H HH m mm s ss tt (t), '…' quoted literals, anything else as is.
 fn format_pattern(p: &str, (y, mo, d, hh, mi, ss): (i64, i64, i64, i64, i64, i64), f: &DateFormats) -> String {
@@ -1274,7 +1358,7 @@ mod tests {
             fonts: [None, None], bold: None, text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), shared_dark: false, segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
-            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, bar_drawn: None, mouse_in: false, check_press: None, check_release: false }
+            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, bar_drawn: None, mouse_in: false, check_press: None, check_release: false, vs: None }
     }
 
     #[test]

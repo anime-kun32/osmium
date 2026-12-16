@@ -259,15 +259,35 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let mut versus_loaded = false;
     let mut versus_ghosts = 0;
     let mut versus_emptied = None;
-    // the other players in the match (slot → name), the board's rows
-    let versus_names: std::collections::HashMap<u8, String> = match (&versus, &ctx.multi.borrow().current) {
-        (Some(_), Some(m)) => {
-            let me = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
-            (0..osm_render::multi::SLOTS).filter(|&i| m.status[i] & osm_render::multi::slot::PLAYING != 0 && m.user[i] >= 0 && m.user[i] != me)
-                .map(|i| (i as u8, ctx.multi_user(m.user[i]).map_or_else(|| format!("#{}", m.user[i]), |u| u.name))).collect()
-        }
+    // the players in the match (`PopulateScoreboard`: the playing slots, the own one tracked): (slot, user id) and the board's rows
+    let me_id = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
+    let (versus_ids, versus_rows): (Vec<(u8, i32)>, Vec<osm_render::scoreboard::VsRow>) = match (&versus, &ctx.multi.borrow().current) {
+        (Some(_), Some(m)) => (0..osm_render::multi::SLOTS).filter(|&i| m.status[i] == osm_render::multi::slot::PLAYING && m.user[i] >= 0).map(|i| {
+            let name = ctx.multi_user(m.user[i]).map_or_else(|| format!("#{}", m.user[i]), |u| u.name);
+            ((i as u8, m.user[i]), osm_render::scoreboard::VsRow { slot: i as u8, name, team: m.team[i] as u8, mods: m.slot_mods[i] as i32 })
+        }).unzip(),
         _ => Default::default(),
     };
+    let versus_me = versus_ids.iter().find(|r| r.1 == me_id).map_or(0, |r| r.0);
+    let versus_shape = ctx.multi.borrow().current.as_ref().map(|m| (m.used(), osm_render::scoreboard::VsOpts { scoring: m.scoring, mode: m.mode }));
+    let mut versus_rows = Some(versus_rows);
+    // the end of the first object: the match board waits 10 s past it before it re-sorts
+    let first_end = bm.hit_objects.first().map_or(0, |o| match o.kind {
+        osm_beatmap::Kind::Spinner { end_time } | osm_beatmap::Kind::Hold { end_time } => end_time,
+        osm_beatmap::Kind::Slider { .. } => osm_beatmap::slider::SliderInfo::new(&bm, 0).map_or(o.time, |s| s.end_time),
+        _ => o.time,
+    });
+    let mut versus_skips_cleared = false;
+    let mut versus_completed = false;
+    // each player's HP graph from their frames (`MatchScoreUpdate`: (time, HP / 200) while an object is still to end), and whether the
+    // own bar ever emptied (`MultiFailedOnce`)
+    let mut versus_hp: std::collections::HashMap<u8, Vec<(f32, f32)>> = Default::default();
+    let mut versus_failed_once = false;
+    let last_end = bm.hit_objects.iter().enumerate().map(|(i, o)| match o.kind {
+        osm_beatmap::Kind::Spinner { end_time } | osm_beatmap::Kind::Hold { end_time } => end_time,
+        osm_beatmap::Kind::Slider { .. } => osm_beatmap::slider::SliderInfo::new(&bm, i).map_or(o.time, |s| s.end_time),
+        _ => o.time,
+    }).max().unwrap_or(0);
     let versus_on = versus.is_some();
     // osmium's add-ons may change the map (their mods' and "beatmap" handlers), not for the editor's test play. A watched replay runs
     // the add-on mods its .osr recorded, with their settings (none: no add-on mod), instead of the player's
@@ -679,8 +699,15 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // the in-game leaderboard (stable's `InitializeOnlineData`), made once the scores are here: the map's online scores for a ranked (or
     // better) map outside the Local ranking, else its local scores in the play's mode; shown with ScoreboardVisible or when watching,
     // the toggle key's hint above it then
-    let make_board = |ctx: &Ctx, now: f64, h: f32| {
+    let mut make_board = |ctx: &Ctx, now: f64, h: f32| {
         use osm_render::scoreboard::{Ranks, Saved};
+        // a match's board (`MultiRuleset.CreateScoreboard`): from y 150 with a row per slot in use (taiko: from 265, 6 rows)
+        if let (Some(rows), Some((used, opts))) = (versus_rows.take(), versus_shape) {
+            let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
+            let visible = ctx.opts.borrow().cfg.bool("ScoreboardVisible", true);
+            let (at, shown) = if taiko { ((0.0, 265.0), 6) } else { ((0.0, 150.0), used) };
+            return osm_render::scoreboard::Scoreboard::versus(&skin, ctx.builtin, rows, versus_me, shown, opts, at, visible, now, h);
+        }
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
         let o = ctx.opts.borrow();
         let rank_type = o.cfg.str("RankType").unwrap_or("Top").to_string();
@@ -688,7 +715,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // the live row: the watched score's player ("osu!" for Auto), else the sign-in name
         let player = if replaying || generated { replay_player.clone() } else { o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string() };
         let board = (status >= 4 && rank_type != "Local").then(|| ctx.leaderboards.borrow().boards.get(&(md5.clone(), mode_n as u8)).cloned()).flatten();
-        let saved: Vec<Saved> = if versus_on { versus_names.values().map(|n| Saved { name: n.clone(), ..Default::default() }).collect() } else { match board.filter(|b| !b.scores.is_empty()) {
+        let saved: Vec<Saved> = match board.filter(|b| !b.scores.is_empty()) {
             Some(b) => {
                 let row = |e: &osm_render::leaderboard::Entry| Saved { name: e.score.player.clone(), score: e.score.score, max_combo: e.score.max_combo as i32, rank: e.rank, ..Default::default() };
                 let own = |e: &osm_render::leaderboard::Entry| Saved { fixed_rank: true, colour: Some([255.0, 69.0, 0.0, 150.0]), ..row(e) };
@@ -713,14 +740,13 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             None => std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
                 .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, sc)| sc.into_iter().filter(|s| s.mode as i32 == mode_n).enumerate()
                 .map(|(i, s)| Saved { name: s.player, score: s.score, max_combo: s.max_combo as i32, rank: i as i32 + 1, ..Default::default() }).collect()).unwrap_or_default(),
-        } };
+        };
         // rank texts follow the ranking setting itself (an unranked map's local board under Top included)
-        let ranks = Ranks { blank_low: !versus_on && !matches!(rank_type.as_str(), "Local" | "Friends"), replay: replaying || generated, auto: generated || mods & osm_render::modselect::AUTO != 0 };
+        let ranks = Ranks { blank_low: !matches!(rank_type.as_str(), "Local" | "Friends"), replay: replaying || generated, auto: generated || mods & osm_render::modselect::AUTO != 0 };
         let visible = replaying || generated || o.cfg.bool("ScoreboardVisible", true);
         let hint = visible.then(|| o.l("Player_ToggleScoreboard").replace("{0}", o.binds.key(TOGGLE_SCOREBOARD)));
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        // a match's board: from y 150 (taiko 265)
-        let at = if versus_on { if taiko { (0.0, 265.0) } else { (0.0, 150.0) } } else if mania { (0.0, 135.0) } else if catch { (0.0, 100.0) } else if taiko { (0.0, 264.0) } else { (0.0, 205.0) };
+        let at = if mania { (0.0, 135.0) } else if catch { (0.0, 100.0) } else if taiko { (0.0, 264.0) } else { (0.0, 205.0) };
         osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, at, visible, hint, now, h)
     };
     let mut board = None;
@@ -1327,15 +1353,31 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             // the latest score frame, the bar emptying (the play goes on), the other players' frames on the board
             if rec.ghosts.len() > versus_ghosts { versus_ghosts = rec.ghosts.len(); v.score(rec.ghosts.last().unwrap().clone(), now, &mut versus_fx) }
             let emptied = session.emptied();
+            let was_failed = v.failed;
             v.hp(emptied.is_some() && std::mem::replace(&mut versus_emptied, emptied) != emptied, session.hp(), &mut versus_fx);
+            // recovered (`Recover`): the "#n" text waits again
+            if was_failed && !v.failed { if let Some(b) = board.as_mut() { b.vs_reset_text() } }
+            versus_failed_once |= v.failed;
             let events = std::mem::take(&mut ctx.multi.borrow_mut().play_events);
             for e in events {
-                match e {
-                    osm_render::multi::Incoming::Score(slot, f) => if let (Some(b), Some(name)) = (board.as_mut(), versus_names.get(&slot)) { b.set_row(name, f.score, f.max_combo as i32, now, h as f32) },
-                    osm_render::multi::Incoming::Abort if !to_rank && !ctx.fading_out() => { to_rank = true; ctx.fade_out(true) }
-                    // shortcut: failed / skipped / quit marks on the other players' rows (stable's extended scoreboard entries) aren't drawn, port them with that scoreboard
+                use osm_render::multi::Incoming as I;
+                let slot_of = |id: i32| versus_ids.iter().find(|r| r.0 as i32 == id).map(|r| r.0);
+                match (e, board.as_mut()) {
+                    (I::Score(slot, f), Some(b)) => {
+                        if f.time < last_end { versus_hp.entry(slot).or_default().push((f.time as f32, (f.hp as f32 / 200.0).min(1.0))) }
+                        b.vs_frame(slot, &f, now)
+                    }
+                    (I::PlayerFailed(i), Some(b)) => if let Some(s) = slot_of(i) { b.vs_failed(s, now) },
+                    (I::PlayerSkipped(i), Some(b)) => if let Some(s) = slot_of(i) { b.vs_skipped(s, now) },
+                    (I::PlayerLeft(i), Some(b)) => b.vs_left(i, now),
+                    (I::Abort, _) if !to_rank && !ctx.fading_out() => { to_rank = true; ctx.fade_out(true) }
                     _ => {}
                 }
+            }
+            if let Some(b) = board.as_mut() {
+                for &(slot, id) in &versus_ids { b.vs_avatar(slot, ctx.multi_user(id).and_then(|u| u.avatar)) }
+                // the skip marks go once the intro's skip point has passed
+                if !versus_skips_cleared && t >= skip_boundary { versus_skips_cleared = true; b.vs_clear_skipped(now) }
             }
             // a lost connection goes to the main menu
             if !ctx.online.borrow().connected && !ctx.fading_out() {
@@ -1604,8 +1646,15 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             for e in &ev[combo_seen.min(ev.len())..] { max_combo = max_combo.max(e.combo) }
             combo_seen = ev.len();
             // a lazer skin layout's leaderboard box sets the board's rows and width
-            b.fit_layout(play_sprites.layout.as_ref(), ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], now, h as f32);
-            b.update(now, ev.last().map_or(0, |e| e.score), max_combo, break_mode, done, h as f32);
+            // (a match's board keeps its own rows)
+            if !versus_on { b.fit_layout(play_sprites.layout.as_ref(), ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], now, h as f32) }
+            if versus_on {
+                // (the own row follows the server's echo of the own frames, as the others')
+                if done && fail.is_none() && !std::mem::replace(&mut versus_completed, true) { b.vs_completed(now) }
+                b.update_versus(now, t, first_end, break_mode, done, None, h as f32);
+            } else {
+                b.update(now, ev.last().map_or(0, |e| e.score), max_combo, break_mode, done, h as f32);
+            }
         }
         // a watched mania replay's scroll speed (its frames' y): a relative speed, or the speed setting for replays from 20141029 to
         // 20151010; not once the player changed the speed (stable's `SpeedMania.SetSpeed`, not owned)
@@ -1638,6 +1687,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 let mut fx = vec![];
                 let go = v.skip(&ctx.multi.borrow(), t < skip_boundary && started && paused_at.is_none(), &mut fx);
                 ctx.multi_apply(fx, h as f32);
+                if go { if let Some(b) = board.as_mut() { b.vs_clear_skipped(now) } }
                 go.then_some(false)
             }
             _ => skipped,
@@ -2000,7 +2050,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             let mut overlay_at = cv.hud.filter(|&i| i <= cv.cmds.len());
             if let (Some(b), Some(at)) = (board.as_ref(), overlay_at) {
                 let mut layer = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
-                b.draw_laid_out(&mut layer, &play_sprites, now, ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], if mania { 135.0 } else if catch { 100.0 } else if taiko { 264.0 } else { 205.0 });
+                b.draw_laid_out(&mut layer, &play_sprites, now, ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], if versus_on { if taiko { 265.0 } else { 150.0 } } else if mania { 135.0 } else if catch { 100.0 } else if taiko { 264.0 } else { 205.0 });
                 if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += layer.cmds.len() }
                 overlay_at = Some(at + layer.cmds.len());
                 cv.cmds.splice(at..at, layer.cmds);
@@ -2125,7 +2175,22 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         use osm_render::ranking::Action;
         // Auto plays as a replay in stable (replay mode on, score by "osu!"), so its result shows as a watched replay's
         let auto = auto_render.then(|| auto_osr(map_path, mode_n, mods));
-        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), auto.as_deref(), &engine, &rec, skip_boundary) {
+        // a match: its board and every player's score from their last frame go to the versus results
+        let vs = versus_on.then(|| board.take()).flatten().map(|b| {
+            let mm = ctx.multi.borrow().current.as_ref().map_or((0, false), |m| (m.mods as i32, m.team_mode()));
+            let date = osm_render::ranking::match_date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+            let mods_of = |slot: u8| ctx.multi.borrow().current.as_ref().map_or(0, |m| m.slot_mods[slot as usize & 15] as i32);
+            let scores = b.vs_standings().into_iter().filter_map(|(slot, _, _, _, f)| {
+                let f = f?;
+                let n = |v: u16| v as i32;
+                let sc = osm_render::ranking::Score { n300: n(f.n300), n100: n(f.n100), n50: n(f.n50), geki: n(f.geki), katu: n(f.katu), miss: n(f.miss), max_combo: n(f.max_combo), score: f.score,
+                    mods: mods_of(slot), perfect: f.perfect, taiko: mode_n == 1, catch: mode_n == 2, mania: mode_n == 3, hp: versus_hp.remove(&slot).unwrap_or_default(), ..Default::default() };
+                let pass = if slot == versus_me { !versus_failed_once } else { f.pass };
+                Some((slot, (sc, pass)))
+            }).collect();
+            osm_render::ranking::VsResults { board: b, scores, match_mods: mm.0, played_at: date, team_mode: mm.1 }
+        });
+        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), auto.as_deref(), &engine, &rec, skip_boundary, vs) {
             Action::Retry => return true,
             // (the play's own replay keeps the play's speeds)
             Action::Replay => { *ctx.watch_osr.borrow_mut() = own_osr; let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }
