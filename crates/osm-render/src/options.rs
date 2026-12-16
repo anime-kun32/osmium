@@ -2072,13 +2072,14 @@ impl Options {
         let h = cv.h as f32;
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
-        // NXUX: the panel, the sidebar and the back button stay where they rest, uncovered as the screen swings open (clipped below)
+        // NXUX: the panel, the sidebar and the back button stay where they rest, uncovered as the screen swings open (drawn over them below)
         // instead of the column being revealed, the screen darkened as it goes
         let slide = crate::nxux::on().then(|| 1.0 - self.w / (COL + 1.0));
         let (real_w, real_a) = (self.w, self.a);
+        let mut screen = None;
         if let Some(k) = slide {
             // NXUX: and turned away a little, its left side going back
-            crate::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
+            screen = crate::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
             (self.w, self.a) = (COL + 1.0, 1.0);
         }
         let slide_from = cv.cmds.len();
@@ -2153,11 +2154,17 @@ impl Options {
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         self.back.draw(cv, now, a);
-        if let Some(k) = slide {
-            // the panel stays put behind the screen, which swings open over it: only what's left of the screen's left edge shows
-            let edge = 314.0 * (1.0 - k) * r;
-            clip(&mut cv.cmds[slide_from..], 0.0, edge);
-            for c in &mut cv.cmds[slide_from..] { if let Cmd::Clip(Some(rc)) = c { rc[2] = rc[2].min(edge) } }
+        if slide.is_some() {
+            // the panel stays put behind the screen, which swings open over it: the screen (and its shadow) drawn after the panel
+            match screen {
+                Some(at) => {
+                    let tail: Vec<Cmd> = cv.cmds.drain(at..slide_from).collect();
+                    cv.cmds.push(Cmd::Clip(None));
+                    cv.cmds.extend(tail);
+                }
+                // not open at all: the screen covers everything
+                None => cv.cmds.truncate(slide_from),
+            }
             (self.w, self.a) = (real_w, real_a);
         }
         self.draw_view(cv, now, a);

@@ -25,8 +25,8 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 /// screen behind Options, 30 units clear of the panel's right edge as it swings open), pushed back until its right edge is 85 units
 /// short of the top and bottom and moved right to leave a 30-unit gap there (`open` of each), seen from 2 screen heights in front of the screen's centre. Around it: the same
 /// screen flat, heavily blurred and darkened (`open` of each), and a soft shadow under it.
-pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
-    if !on() || open <= 0.0 { return }
+pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
+    if !on() || open <= 0.0 { return None }
     let (w, h) = (cv.w as f32, cv.h as f32);
     let eye = 2.0 * h;
     let unit = h / 480.0;
@@ -51,6 +51,7 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     cv.cmds.extend(under);
     cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(30.0 * unit * open)]);
     cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.8 * open, false);
+    let screen = cv.cmds.len();
     cv.cmds.push(Cmd::Warp { quad });
     // a soft drop shadow: rings from the screen's edge out to its corners pushed out and down, stacked so it fades outward
     let sign = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
@@ -61,4 +62,5 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
         for c in 0..4 { let n = (c + 1) % 4; pts.extend([quad[c], out[c], out[n], quad[c], out[n], quad[n]]) }
         cv.cmds.push(Cmd::Tris { pts, rgb: [0.0; 3], alpha: 0.07 * open, additive: false });
     }
+    Some(screen)
 }
