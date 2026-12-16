@@ -449,7 +449,7 @@ struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, d
     elastic: bool }
 
 /// NXUX: buttons appear by turning in 3D about the cookie's edge, from edge-on (90°) to flat, on OutElastic (the hover move's curve) over
-/// this long): it swings past flat and wobbles back.
+/// this long: it swings past flat and wobbles back.
 const NXUX_MOVE_MS: f64 = 800.0;
 
 /// NXUX: the share of the turn done `t` ms after a button starts turning in (0 edge-on, 1 flat, above 1 past flat).
