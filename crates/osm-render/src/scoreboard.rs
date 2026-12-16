@@ -78,9 +78,19 @@ struct Hit { name: String, t0: f64, miss: bool, right: bool, left: Option<((f32,
 /// A match player for the board.
 pub struct VsRow { pub slot: u8, pub name: String, pub team: u8, pub mods: i32 }
 
-/// How a match's board scores and sorts: the win condition (0 score, 1 accuracy, 2 combo, 3 ScoreV2) and the play mode.
+/// How a match's board scores and sorts: the win condition (0 score, 1 accuracy, 2 combo, 3 ScoreV2), the play mode, and whether
+/// it's a team match (team VS or tag team VS: the team overlay).
 #[derive(Clone, Copy)]
-pub struct VsOpts { pub scoring: u8, pub mode: u8 }
+pub struct VsOpts { pub scoring: u8, pub mode: u8, pub team: bool }
+
+/// Team VS's overlay (stable's `TeamplayOverlay`): "Blue Team" / "Red Team" over each side, each team's score (combo in a combo match,
+/// accuracy in an accuracy one) rolling toward its value, and the yellow crown that slides toward the team in front.
+struct TeamOverlay {
+    /// the values the displays roll toward and show (score / combo, or accuracy · 100 rounded to 2 places), and their texts
+    current: [f64; 2], shown: [f64; 2], text: [String; 2],
+    /// the crown's offset from the centre, its pulse's start, who was in front last (`lastWinnerBlue`), when the play ended (`Hide`)
+    metre: Tween<f32>, t0: f64, last_blue: Option<bool>, hidden: Option<f64>, crown: Option<Sp>,
+}
 
 /// The match board's own state: the options, an update waiting (a frame came in), the last re-sort, the "#n" text (and when it faded
 /// out), the hit icons that were replaced, the hit icon sprites.
@@ -162,6 +172,7 @@ pub struct Scoreboard {
     vs: Option<Vs>,
     /// on the versus results screen: the rows' backgrounds take origin (26, 20), hovering one turns it yellow-green (row, since)
     results: bool, hover: Option<(u8, f64)>,
+    team: Option<TeamOverlay>,
 }
 
 const SHOWN: usize = 6;
@@ -199,7 +210,7 @@ impl Scoreboard {
         let mut b = Self { entries, top_left, always_visible: visible, alpha: 0.0, tick_acc: 0.0, last_now: now, last_tracking_pos: 0, input_count, ranks, bursts: vec![], status: None,
             bg: skin.find("menu-button-background").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
             explosion: [builtin("scoreboard-explosion-1"), builtin("scoreboard-explosion-2")],
-            fonts, text: Default::default(), rows: SHOWN, width: WIDTH, vs: None, results: false, hover: None };
+            fonts, text: Default::default(), rows: SHOWN, width: WIDTH, vs: None, results: false, hover: None, team: None };
         if let Some(s) = status { b.show_status(s, now) }
         b.reorder(now, h);
         Some(b)
@@ -224,6 +235,11 @@ impl Scoreboard {
         }
         // (mania's first frame, `-0`, else the plain name)
         for n in ["0", "50", "100", "200", "300", "300g"] { let name = format!("mania-hit{n}"); if let Some(sp) = find(&format!("{name}-0")).or_else(|| find(&name)) { hits.insert(name, sp); } }
+        if opts.team {
+            let crown = skin.find_in("lobby-crown", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+            let zero = if opts.scoring == 1 { "00.00%" } else { "00000000" };
+            b.team = Some(TeamOverlay { current: [0.0; 2], shown: [0.0; 2], text: [zero.into(), zero.into()], metre: Tween::fixed(0.0), t0: now, last_blue: None, hidden: None, crown });
+        }
         b.vs = Some(Vs { opts, pending: false, last: f64::MIN, text: String::new(), text_gone: None, old_hits: vec![], hits, skip: find("multi-skipped") });
         (b.rows, b.input_count, b.last_tracking_pos) = (shown.max(1), input_count, 0);
         b.reorder(now, h);
@@ -235,6 +251,11 @@ impl Scoreboard {
     /// A player's score frame (`HandleUpdate`): the row's score, its colour by HP (grey once not passing), passing, and a hit icon for
     /// what changed since the last frame. The board re-sorts on its next update.
     pub fn vs_frame(&mut self, slot: u8, f: &osm_db::ScoreFrame, now: f64) {
+        self.row_frame(slot, f, now);
+        self.team_scores(now);
+    }
+
+    fn row_frame(&mut self, slot: u8, f: &osm_db::ScoreFrame, now: f64) {
         let Some(vs) = &mut self.vs else { return };
         vs.pending = true;
         let mode = vs.opts.mode;
@@ -271,6 +292,56 @@ impl Scoreboard {
         let vs = self.vs.as_mut().unwrap();
         vs.old_hits.retain(|h| now - h.t0 < 1200.0);
         vs.old_hits.extend(replaced);
+    }
+
+    /// Every one of `team`'s rows has stopped passing (`TeamFailed`; true for a team with nobody in it).
+    pub fn team_failed(&self, team: u8) -> bool { !self.entries.iter().filter_map(|e| e.vs.as_ref()).any(|v| v.team == team && v.passing) }
+
+    /// The team in front (`TeamplayOverlay.winner`): 1 blue, 2 red (red on a tie).
+    pub fn team_winner(&self) -> u8 {
+        let Some(t) = &self.team else { return 0 };
+        if t.current[0] > t.current[1] { 1 } else { 2 }
+    }
+
+    /// `UpdateScores`, after each score frame: the teams' totals (score of the rows still passing, or their current combo; accuracy is
+    /// every row's mean), who is in front (also when the other team has all failed) and the crown sliding 1000 ms (ease out) toward
+    /// them, up to 300 from the centre; the "#n" text names the team in front whenever that changes.
+    fn team_scores(&mut self, now: f64) {
+        let (Some(vs), true) = (&self.vs, self.team.is_some()) else { return };
+        let scoring = vs.opts.scoring;
+        let rows = |team: u8| self.entries.iter().filter_map(move |e| e.vs.as_ref().filter(|v| v.team == team).map(|v| (e, v)));
+        // shortcut: in a combo match stable reads a row's combo without checking it has a frame yet (and throws), a row without one counts 0
+        let total = |team: u8| rows(team).filter(|(_, v)| v.frame.as_ref().is_none_or(|f| f.pass))
+            .map(|(e, v)| if scoring == 2 { v.frame.as_ref().map_or(0, |f| f.combo as i32) } else { e.score }).sum::<i32>();
+        let accuracy = |team: u8| { let (sum, n) = rows(team).fold((0.0f32, 0), |(s, n), (_, v)| (s + if v.frame.is_some() { v.acc } else { 0.0 }, n + 1)); sum / n as f32 };
+        let (failed_blue, failed_red) = (self.team_failed(1), self.team_failed(2));
+        let (blue_in_front, off) = if scoring == 1 {
+            let (a, b) = (accuracy(1), accuracy(2));
+            let t = self.team.as_mut().unwrap();
+            t.current = [((a * 100.0) as f64 * 100.0).round() / 100.0, ((b * 100.0) as f64 * 100.0).round() / 100.0];
+            (a > b, if a > b { -(300f32).min((a / b.max(1.0) - 1.0) * 300.0) } else { (300f32).min((b / a.max(1.0) - 1.0) * 300.0) })
+        } else {
+            let (a, b) = (total(1), total(2));
+            self.team.as_mut().unwrap().current = [a as f64, b as f64];
+            let blue = (a > b && !failed_blue) || failed_red;
+            (blue, if blue { -(300f32).min((a as f32 / b.max(1) as f32 - 1.0) * 100.0) } else { (300f32).min((b as f32 / a.max(1) as f32 - 1.0) * 100.0) })
+        };
+        let t = self.team.as_mut().unwrap();
+        t.metre.to(off, now, 1000.0, true);
+        if t.last_blue != Some(blue_in_front) {
+            t.last_blue = Some(blue_in_front);
+            let name = if self.team_winner() == 1 { "Blue" } else { "Red" };
+            if let Some(vs) = &mut self.vs { vs.text = name.into() }
+        }
+    }
+
+    /// The play closed (`TeamplayOverlay.Hide`): the team displays and every row vanish, the crown rises 20 over 1000 ms (ease out), the
+    /// team names jump 20 up.
+    pub fn team_hide(&mut self, now: f64) {
+        let Some(t) = &mut self.team else { return };
+        t.hidden.get_or_insert(now);
+        t.metre = Tween::fixed(t.metre.at(now));
+        for e in &mut self.entries { e.alpha = Tween::fixed(0.0) }
     }
 
     /// `HandlePlayerFailed`: the row stops passing.
@@ -320,7 +391,8 @@ impl Scoreboard {
         let k = 0.62 * 0.625;
         let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * k, bg.img.h as f32 / bg.scale as f32 * k);
         let vw = crate::width_scaled(vw);
-        self.entries.iter().rev().filter(|e| e.visible).find(|e| {
+        // (a row faded out, as team VS's are on its results, takes no clicks)
+        self.entries.iter().rev().filter(|e| e.visible && e.alpha.at(now) > 0.0).find(|e| {
             let p = e.pos.at(now);
             let x0 = if e.vs.as_ref().is_some_and(|v| v.team == 2) { vw - p.0 } else { p.0 } - 26.0 * k;
             m.0 >= x0 && m.0 < x0 + bw && m.1 >= p.1 - 20.0 * k && m.1 < p.1 - 20.0 * k + bh
@@ -347,6 +419,9 @@ impl Scoreboard {
     }
 
     /// The rows' (slot, total score) in board order.
+    /// Every row's (slot, team, name, total score).
+    pub fn vs_rows(&self) -> Vec<(u8, u8, String, i32)> { self.entries.iter().filter_map(|e| e.vs.as_ref().map(|v| (v.slot, v.team, e.name.clone(), e.score))).collect() }
+
     pub fn vs_order(&self) -> Vec<(u8, i32)> { self.entries.iter().filter_map(|e| e.vs.as_ref().map(|v| (v.slot, e.score))).collect() }
 
     /// The own row's slot and its total score.
@@ -367,9 +442,24 @@ impl Scoreboard {
 
     /// One frame of a match's board (`PlayerVs.UpdateScoreboard`): the layer fades ±0.04 per 60 Hz tick (out once passed / failed, or
     /// outside breaks unless always visible); with a frame waiting and 1 s since the last, re-sort, but only from 10 s past the first
-    /// object's end (until then the text says "..."). `team_text`: team VS's winning team instead of the own place.
+    /// object's end (until then the text says "..."; a team match's names the team in front instead of the own place).
     #[allow(clippy::too_many_arguments)]
-    pub fn update_versus(&mut self, now: f64, audio_t: i32, first_end: i32, in_break: bool, over: bool, team_text: Option<String>, h: f32) {
+    pub fn update_versus(&mut self, now: f64, audio_t: i32, first_end: i32, in_break: bool, over: bool, h: f32) {
+        // the team displays roll toward their values (`ScoreDisplay.Update`): score by 0.75, accuracy by 0.5 per 60 Hz frame
+        let frames = (now - self.last_now).max(0.0) / (1000.0 / 60.0);
+        let accuracy = self.vs.as_ref().is_some_and(|v| v.opts.scoring == 1);
+        if let (Some(t), true) = (&mut self.team, frames > 0.0) {
+            for i in 0..2 {
+                if t.shown[i] == t.current[i] { continue }
+                if accuracy {
+                    t.shown[i] = if (t.shown[i] - t.current[i]).abs() < 0.005 { t.current[i] } else { t.current[i] + (t.shown[i] - t.current[i]) * 0.5f64.powf(frames) };
+                    t.text[i] = format!("{:05.2}%", t.shown[i]);
+                } else {
+                    t.shown[i] = if (t.shown[i] - t.current[i]).abs() < 0.5 { t.current[i] } else { t.current[i] + (t.shown[i] - t.current[i]) * 0.75f64.powf(frames) };
+                    t.text[i] = format!("{:08}", t.shown[i].round() as i64);
+                }
+            }
+        }
         self.tick_acc += (now - self.last_now).max(0.0);
         self.last_now = now;
         let hide = over || (!in_break && !self.always_visible);
@@ -383,9 +473,10 @@ impl Scoreboard {
         vs.last = now;
         let moved = self.reorder(now, h);
         let place = self.vs_place();
+        let team = self.team.is_some().then(|| if self.team_winner() == 1 { "Blue" } else { "Red" });
         let vs = self.vs.as_mut().unwrap();
         if moved || vs.text == "..." {
-            match team_text { Some(t) => vs.text = t, None => vs.text = format!("#{place}") }
+            vs.text = team.map_or_else(|| format!("#{place}"), Into::into);
         }
         vs.pending = false;
     }
@@ -518,6 +609,38 @@ impl Scoreboard {
             if shown && !e.name_fixed { cut_name(e, self.width, &self.fonts[0], h) }
             e.visible = shown;
             if shown { if on_right { right += 1 } else { left += 1 } }
+        }
+    }
+
+    /// The team overlay: the displays (score font, constant spacing, scale 0.7: blue TopLeft at (0, 120), red TopRight at (W, 120);
+    /// accuracy 3 lower in a new-layout skin), the crown (`lobby-crown`, yellow, scale 1.2, centred at (W/2 + offset, 90)) with an additive
+    /// copy pulsing 1.2 → 1.3 (ease in) → 1.2 (ease out) every 2 s, then "Blue Team" / "Red Team" (16 pt bold, shadowed) at y 100.
+    fn draw_team(&self, cv: &mut Canvas, sp: &Sprites, t: &TeamOverlay, vw: f32, now: f64) {
+        let (h, r, la) = (cv.h as f32, cv.h as f32 / 480.0, self.alpha);
+        let accuracy = self.vs.as_ref().is_some_and(|v| v.opts.scoring == 1);
+        if t.hidden.is_none() {
+            let y = if accuracy && sp.new_style() { 123.0 } else { 120.0 };
+            let overlap = sp.ini.overlap("ScoreOverlap") as f32;
+            for (i, x) in [(0, 0.0), (1, vw)] {
+                let l = text_layout(&sp.font, &t.text[i], true, overlap);
+                crate::skinned::hud_text_l(cv, &l, x * r, y * r, r, 0.7 * 0.625, i == 1, (255, 255, 255), la);
+            }
+        }
+        let rise = t.hidden.map_or(0.0, |at| 20.0 * ease_out(((now - at) / 1000.0).clamp(0.0, 1.0) as f32));
+        if let Some(c) = &t.crown {
+            let (x, y) = (vw / 2.0 + t.metre.at(now), 90.0 - rise);
+            let phase = ((now - t.t0).max(0.0) % 2000.0 / 1000.0) as f32;
+            let pulse = if phase < 1.0 { 1.2 + 0.1 * phase * phase } else { 1.3 - 0.1 * ease_out(phase - 1.0) };
+            sprite(cv, c, x * r, y * r, r, 1.2 * 0.625, 0.0, (255, 255, 0), la, false);
+            sprite(cv, c, x * r, y * r, r, pulse * 0.625, 0.0, (255, 255, 0), la, true);
+        }
+        let y = if t.hidden.is_some() { 80.0 } else { 100.0 };
+        for (s, x, right) in [("Blue Team", 0.0, false), ("Red Team", vw, true)] {
+            if let Some(img) = self.text_img(s, 16.0, true, h) {
+                let (iw, ih) = (img.w as f32, img.h as f32);
+                let cx = (x * r).round() + if right { -iw / 2.0 } else { iw / 2.0 };
+                cv.cmds.push(Cmd::Sprite { img, cx, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: la, additive: false });
+            }
         }
     }
 
@@ -676,6 +799,7 @@ impl Scoreboard {
                 cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx, cy: y * r, w, h: hh, ang: 0.0, uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: a, additive: true });
             }
         }
+        if let Some(t) = &self.team { self.draw_team(cv, sp, t, vw, now) }
         if let Some((s, t0)) = &self.status {
             let a = (1.0 - (now - t0) as f32 / 6000.0).max(0.0) * la;
             if let Some(img) = self.text_img(s, 12.0, true, h).filter(|_| a > 0.0) {
@@ -719,15 +843,15 @@ mod tests {
     #[test]
     fn match_board_sorts_by_passing_and_waits_before_ranking() {
         let rows = (0..3).map(|i| VsRow { slot: i, name: format!("p{i}"), team: 0, mods: 0 }).collect();
-        let mut b = Scoreboard::versus(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &[], rows, 1, 3, VsOpts { scoring: 0, mode: 0 }, (0.0, 150.0), true, 0.0, 480.0).unwrap();
+        let mut b = Scoreboard::versus(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &[], rows, 1, 3, VsOpts { scoring: 0, mode: 0, team: false }, (0.0, 150.0), true, 0.0, 480.0).unwrap();
         let f = |score: i32, pass: bool| osm_db::ScoreFrame { score, pass, hp: 200, n300: 1, combo: 1, ..Default::default() };
         b.vs_frame(0, &f(500, true), 0.0);
         b.vs_frame(1, &f(300, true), 0.0);
         b.vs_frame(2, &f(900, false), 0.0);
         // before 10 s past the first object: "..." and no re-sort
-        b.update_versus(16.7, 5000, 1000, false, false, None, 480.0);
+        b.update_versus(16.7, 5000, 1000, false, false, 480.0);
         assert_eq!(b.vs.as_ref().unwrap().text, "...");
-        b.update_versus(2000.0, 12000, 1000, false, false, None, 480.0);
+        b.update_versus(2000.0, 12000, 1000, false, false, 480.0);
         let order: Vec<_> = b.entries.iter().map(|e| e.name.clone()).collect();
         // the failed player sorts last despite the best score
         assert_eq!(order, ["p0", "p1", "p2"]);
@@ -737,8 +861,32 @@ mod tests {
         assert_eq!(b.entries[0].colour.to[..3], [0.0, 20.0, 200.0]);
         // ties share a place
         b.vs_frame(1, &f(500, true), 2100.0);
-        b.update_versus(3200.0, 13000, 1000, false, false, None, 480.0);
+        b.update_versus(3200.0, 13000, 1000, false, false, 480.0);
         assert_eq!(b.vs_place(), 1);
+    }
+
+    #[test]
+    fn team_overlay_follows_the_team_in_front() {
+        let rows = [(0, 1), (1, 1), (2, 2)].into_iter().map(|(i, team)| VsRow { slot: i, name: format!("p{i}"), team, mods: 0 }).collect();
+        let mut b = Scoreboard::versus(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &[], rows, 0, 3, VsOpts { scoring: 0, mode: 0, team: true }, (0.0, 150.0), true, 0.0, 480.0).unwrap();
+        let f = |score: i32, pass: bool| osm_db::ScoreFrame { score, pass, hp: 200, n300: 1, combo: 1, ..Default::default() };
+        b.vs_frame(0, &f(300, true), 0.0);
+        b.vs_frame(1, &f(300, true), 0.0);
+        b.vs_frame(2, &f(500, true), 0.0);
+        // blue 600 vs red 500: blue in front, the crown 20 left; the text names the team at once
+        assert_eq!(b.team_winner(), 1);
+        assert!((b.team.as_ref().unwrap().metre.to + 20.0).abs() < 1e-3);
+        assert_eq!(b.vs.as_ref().unwrap().text, "Blue");
+        // a row not passing counts for nothing: red in front
+        b.vs_frame(1, &f(300, false), 10.0);
+        assert_eq!(b.team_winner(), 2);
+        assert_eq!(b.vs.as_ref().unwrap().text, "Red");
+        assert!(!b.team_failed(1) && !b.team_failed(2));
+        b.vs_failed(0, 20.0);
+        assert!(b.team_failed(1));
+        // the displays roll toward the totals
+        b.update_versus(1000.0, 0, 0, false, false, 480.0);
+        assert_eq!(b.team.as_ref().unwrap().text[1], "00000500");
     }
 
     #[test]

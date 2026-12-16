@@ -18,7 +18,7 @@ fn main() {
     let mut presses = 0;
     let inputs: Vec<_> = osm_beatmap::judge::auto_inputs(&bm, 0, 0).into_iter().map(|mut i| { if i.keys != 0 { presses += 1; if presses % every == 0 { i.keys = 0 } } i }).collect();
     let j = osm_beatmap::judge::judge(&bm, 0, &inputs);
-    let mut s = Score::from_judged(&j, ranking::map_max_combo(&bm), 0);
+    let mut s = rk_score(&j, &bm);
     // OSM_CATCH=1: the counts as a catch play's (its layout)
     if std::env::var_os("OSM_CATCH").is_some() { (s.catch, s.katu) = (true, s.n50 + 3) }
     let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
@@ -34,6 +34,21 @@ fn main() {
         logged_in: true, retrieval: true, done: None, favourite: Some(false), title: "Artist - Title [Diff]".into(), creator: "Mapper".into(),
         title_full: "Artist - Title [Diff]".into(), mode: 0, own_mode: true, ranked: true }) });
     let body = "beatmapId:1|beatmapSetId:2|beatmapPlaycount:120|beatmapPasscount:45|approvedDate:2021-03-04 00:00:00|\n|chartId:beatmap|chartUrl:https://x/s/2|chartName:Beatmap Ranking|rankBefore:12|rankAfter:3|rankedScoreBefore:900|rankedScoreAfter:1000|totalScoreBefore:900|totalScoreAfter:1000|maxComboBefore:40|maxComboAfter:50|accuracyBefore:97.1|accuracyAfter:98.5|ppBefore:10.2|ppAfter:12.3|onlineScoreId:77|\n|chartId:overall|chartUrl:https://x/u/1|chartName:Overall Ranking|rankBefore:10|rankAfter:8|rankedScoreBefore:100|rankedScoreAfter:1100|totalScoreBefore:100|totalScoreAfter:1100|maxComboBefore:40|maxComboAfter:50|accuracyBefore:90|accuracyAfter:91|ppBefore:5|ppAfter:17|achievements-new:osu-skill-pass-1+Rising Star+Can't go forward without the first steps.";
+    // OSM_TEAM=1: as team VS's results (two players a team, scores from the play's counts)
+    if std::env::var_os("OSM_TEAM").is_some() {
+        use osm_render::scoreboard::{Scoreboard, VsOpts, VsRow};
+        let rows = [(0u8, 1u8, "BluePlayer"), (1, 2, "RedPlayer"), (2, 1, "AVeryLongPlayerName"), (3, 2, "Someone")].map(|(slot, team, n)| VsRow { slot, name: n.into(), team, mods: 0 }).into_iter().collect();
+        let mut board = Scoreboard::versus(&skin, &b, rows, 0, 4, VsOpts { scoring: 0, mode: 0, team: true }, (0.0, 150.0), true, 0.0, h as f32).unwrap();
+        let mut scores = std::collections::HashMap::new();
+        for slot in 0..4u8 {
+            let mut sc = rk_score(&j, &bm);
+            sc.score = 400_000 + slot as i32 * 50_000;
+            sc.hp = (0..50).map(|i| (i as f32 * 1000.0, 0.5 + 0.5 * ((i as f32 + slot as f32) / 5.0).sin())).collect();
+            board.vs_frame(slot, &osm_db::ScoreFrame { score: sc.score, pass: true, hp: 200, n300: sc.n300 as u16, n100: sc.n100 as u16, miss: sc.miss as u16, combo: 5, max_combo: sc.max_combo as u16, ..Default::default() }, 0.0);
+            scores.insert(slot, (sc, true));
+        }
+        rk = rk.into_versus(ranking::VsResults { board, scores, match_mods: 0, played_at: "23/11/14 10:13:20".into(), team_mode: true, tag_team: false }, &skin, &b, 0.0, (w, h));
+    }
     let online = std::env::var_os("OSM_ONLINE").is_some();
     let notches: f32 = std::env::var("OSM_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     // frames up to `t` so the background darkness eases like on screen
@@ -47,3 +62,5 @@ fn main() {
     let cv = rk.draw(t, (w, h));
     std::fs::write(&a[3], osm_render::to_ppm(&cv.raster(), w, h)).unwrap();
 }
+
+fn rk_score(j: &osm_beatmap::judge::Judged, bm: &osm_beatmap::Beatmap) -> Score { Score::from_judged(j, ranking::map_max_combo(bm), 0) }

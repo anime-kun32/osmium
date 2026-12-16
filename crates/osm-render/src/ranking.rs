@@ -40,6 +40,7 @@ use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
 
 mod online;
+mod team;
 pub use online::{net_float, OnlineSetup, Out as OnlineOut};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Judged;
@@ -298,11 +299,11 @@ pub struct Ranking {
 
 /// What the versus results show: the match's board (moved from the play), each player's score (by slot; passed or not), the match's
 /// mods, when the match was played ("yy/MM/dd hh:mm:ss"), team mode (no winner banner).
-pub struct VsResults { pub board: crate::scoreboard::Scoreboard, pub scores: HashMap<u8, (Score, bool)>, pub match_mods: i32, pub played_at: String, pub team_mode: bool }
+pub struct VsResults { pub board: crate::scoreboard::Scoreboard, pub scores: HashMap<u8, (Score, bool)>, pub match_mods: i32, pub played_at: String, pub team_mode: bool, pub tag_team: bool }
 
 /// The versus results' own parts: the results, the shown player's slot and whether that score passed, the winner banner and avatar,
 /// the mod icons of the shown score (from when), the hint line.
-struct VsView { r: VsResults, shown: u8, pass: bool, winner: Option<(Option<Sp>, Option<Arc<Image>>)>, mods: Vec<Option<Sp>>, mods_at: f64, hint: Option<Arc<Image>> }
+struct VsView { r: VsResults, shown: u8, pass: bool, winner: Option<(Option<Sp>, Option<Arc<Image>>)>, mods: Vec<Option<Sp>>, mods_at: f64, hint: Option<Arc<Image>>, team: Option<team::TeamView> }
 
 
 /// the guest name box's length limit
@@ -454,13 +455,19 @@ impl Ranking {
     /// ranking dialog): the board moves to the right, the own row is clicked, the winner (head-to-head, a clear first place) drops in.
     pub fn into_versus(mut self, mut r: VsResults, skin: &SkinLookup, res: &[&Resources], now: f64, (w, h): (usize, usize)) -> Self {
         let vw = w as f32 / (h as f32 / 480.0);
+        // team VS: the play hid the rows and the team displays (`TeamplayOverlay.Hide`); its own results (`RankingTeamVs`)
+        let team = r.team_mode.then(|| {
+            r.board.team_hide(now);
+            let (failed, winner) = ([r.board.team_failed(1), r.board.team_failed(2)], r.board.team_winner());
+            team::TeamView::new(&r.board.vs_rows(), &r.scores, failed, winner, r.tag_team, skin, self.bold.as_ref(), now, h as f32)
+        });
         r.board.to_results(vw, now, h as f32);
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let order = r.board.vs_order();
         let winner = (!r.team_mode && order.len() > 1 && order[0].1 != order[1].1).then(|| (get("ranking-winner"), r.board.vs_avatar_of(order[0].0)));
         let own = r.board.vs_own().map_or(0, |o| o.0);
         let hint = self.bold.as_ref().and_then(|f| crate::select::text_image(f, "Click a player tab to view their score! Hit F2 to export your replay.", 14.0 * h as f32 / 768.0 * 4.0 / 3.0)).map(Arc::new);
-        self.vs = Some(VsView { r, shown: own, pass: true, winner, mods: vec![], mods_at: now, hint });
+        self.vs = Some(VsView { r, shown: own, pass: true, winner, mods: vec![], mods_at: now, hint, team });
         self.show_player(own, skin, res, now, h as f32);
         self
     }
@@ -469,6 +476,8 @@ impl Ranking {
     pub fn show_player(&mut self, slot: u8, skin: &SkinLookup, res: &[&Resources], now: f64, h: f32) {
         let Some(v) = self.vs.as_mut() else { return };
         v.r.board.select_row(slot, now, h);
+        // (team VS's results load no score for a row)
+        if v.team.is_some() { return }
         let Some((mut sc, pass)) = v.r.scores.get(&slot).cloned() else { return };
         sc.mods |= v.r.match_mods;
         (sc.title, sc.creator) = (self.s.title.clone(), self.s.creator.clone());
@@ -580,6 +589,9 @@ impl Ranking {
             let row = (!taken && !self.leaving).then(|| v.r.board.row_at(m, vw, now)).flatten();
             v.r.board.hover_row(row, now);
             if let (true, Some(slot)) = (press && buttons & 1 != 0, row) { return (vec!["click-short-confirm"], Action::ShowPlayer(slot)) }
+            if let Some(t) = v.team.as_mut() {
+                if t.update((m.0, m.1 + self.scroll.pos), press && buttons & 1 != 0, !taken && !self.leaving, vw, now, &mut sounds) { crate::click::landed(); return (sounds, Action::None) }
+            }
         }
         // wheel (input types 0 / 1): ±100 from where the scroll would come to rest, dropping velocity the other way
         // (also with nothing to scroll (no dialog): it overscrolls and springs back, as stable's)
@@ -874,9 +886,12 @@ impl Ranking {
         }
         // the scroll container's manager, by depth (ties in creation order)
         let mut out: Vec<(f32, Cmd)> = vec![];
-        if let Some(p) = &self.panel { out.push((0.2, sprite(p, (0.0, 64.0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
-        if let Some(g) = &self.graph { out.push((0.8, sprite(g, (160.0, 380.0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
-        for it in &self.items {
+        // team VS's results have no panel, counts, score, grade or graph of the own score, but the teams' (`draw_team`)
+        let team = self.vs.as_ref().is_some_and(|v| v.team.is_some());
+        if let Some(v) = &self.vs { if let Some(t) = &v.team { self.draw_team(t, &mut out, now, vw, r) } }
+        if let Some(p) = self.panel.as_ref().filter(|_| !team) { out.push((0.2, sprite(p, (0.0, 64.0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
+        if let Some(g) = self.graph.as_ref().filter(|_| !team) { out.push((0.8, sprite(g, (160.0, 380.0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
+        for it in self.items.iter().filter(|_| !team) {
             if let Some(sp) = &it.sp {
                 let p = ease_in(self.tf(now, it.at, 300.0));
                 out.push((it.depth, sprite(sp, it.pos, false, it.origin, it.scale.0 + (it.scale.1 - it.scale.0) * p, it.rot, it.tint, p, false)));
@@ -894,10 +909,10 @@ impl Ranking {
         let digits: String = real.chars().enumerate().map(|(i, c)| if (i as i64) < shown { c } else {
             char::from(b'0' + osm_beatmap::random::shared().next_range(0, 9) as u8)
         }).collect();
-        self.score_text(&mut out, 0.8, &digits, (220.0, 94.0), (0.5, 0.5), 0.625 * 1.3, -2.0, true, 1.0, r);
+        if !team { self.score_text(&mut out, 0.8, &digits, (220.0, 94.0), (0.5, 0.5), 0.625 * 1.3, -2.0, true, 1.0, r) }
         // the versus results' grade (`RankingVs.LoadRanking`): on the left at (180, 250), 1.4 → 1 and to 0.4 alpha over 1000 ms (ease in);
         // better than B also a copy at (180, 270) growing 1 → 2 and fading 0.4 → 0 over the next 400 (ease out); none for a fail
-        if let Some(v) = &self.vs {
+        if let Some(v) = self.vs.as_ref().filter(|_| !team) {
             if let (Some(g), true) = (&self.grade, v.pass && self.s.grade() != "F") {
                 let p = ease_in(self.tf(now, self.grade_at, 1000.0));
                 out.push((0.3, sprite(g, (180.0, 250.0), false, (0.5, 0.5), 1.4 - 0.4 * p, 0.0, [255.0; 3], 0.4 * p, false)));
@@ -921,7 +936,7 @@ impl Ranking {
                     out.push((0.41, Cmd::Sprite { img: img.clone(), cx: 457.5 * r, cy: (89.0 + dy) * r, w: img.w as f32 * k, h: img.h as f32 * k, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }));
                 }
             }
-        } else if let Some(g) = &self.grade {
+        } else if let Some(g) = self.grade.as_ref().filter(|_| !team) {
             let p = ease_in(self.tf(now, self.grade_at, 1000.0));
             out.push((0.9, sprite(g, (120.0, 200.0), true, (0.5, 0.5), 2.0 - p, 0.0, [255.0; 3], p, false)));
             if matches!(self.s.grade(), "XH" | "SH" | "X" | "S" | "A" | "B") {
@@ -945,7 +960,7 @@ impl Ranking {
         let total: f32 = self.segs.iter().map(|s| seg_len(s.0, s.1)).sum();
         let mut left = total * ((now - self.t0) / 4000.0).min(1.0) as f32;
         let mut drawn = vec![];
-        for &(a, b, green) in &self.segs {
+        for &(a, b, green) in self.segs.iter().filter(|_| !team) {
             let l = seg_len(a, b);
             let end = if l < left { b } else { let k = left / l.max(1e-6); (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k) };
             drawn.push((a, end, if green { GREEN } else { RED }));
@@ -990,7 +1005,7 @@ impl Ranking {
         // the last manager: back button, Online Ranking button, then the white flash (removed by a skip)
         if !self.no_back { self.back.draw(&mut cv, now, 1.0) }
         if self.dialog.is_some() { self.draw_online_button(&mut cv, now, vw, r) }
-        if !self.skipped && now >= self.grade_at + 1000.0 {
+        if !self.skipped && now >= self.grade_at + 1000.0 && !team {
             cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], 0.5 * (1.0 - prog(now, self.grade_at + 1000.0, 1400.0)), true);
         }
         self.medals_draw(&mut cv, now, vw);

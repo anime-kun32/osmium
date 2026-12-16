@@ -269,7 +269,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         _ => Default::default(),
     };
     let versus_me = versus_ids.iter().find(|r| r.1 == me_id).map_or(0, |r| r.0);
-    let versus_shape = ctx.multi.borrow().current.as_ref().map(|m| (m.used(), osm_render::scoreboard::VsOpts { scoring: m.scoring, mode: m.mode }));
+    let versus_teams: std::collections::HashMap<u8, u8> = versus_rows.iter().map(|r| (r.slot, r.team)).collect();
+    let versus_team = versus.is_some() && ctx.multi.borrow().current.as_ref().is_some_and(|m| m.team_mode());
+    let versus_shape = ctx.multi.borrow().current.as_ref().map(|m| (m.used(), osm_render::scoreboard::VsOpts { scoring: m.scoring, mode: m.mode, team: m.team_mode() }));
     let mut versus_rows = Some(versus_rows);
     // the end of the first object: the match board waits 10 s past it before it re-sorts
     let first_end = bm.hit_objects.first().map_or(0, |o| match o.kind {
@@ -1369,7 +1371,19 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                         if f.time < last_end { versus_hp.entry(slot).or_default().push((f.time as f32, (f.hp as f32 / 200.0).min(1.0))) }
                         b.vs_frame(slot, &f, now)
                     }
-                    (I::PlayerFailed(i), Some(b)) => if let Some(s) = slot_of(i) { b.vs_failed(s, now) },
+                    (I::PlayerFailed(i), Some(b)) => if let Some(s) = slot_of(i) {
+                        b.vs_failed(s, now);
+                        // team VS: a whole team failed (ours: the play fails for real; theirs: it ends to the results)
+                        let team = versus_teams.get(&s).copied().unwrap_or(0);
+                        if versus_team && b.team_failed(team) && !to_rank {
+                            let ours = versus_teams.get(&versus_me) == Some(&team);
+                            match v.whole_team_failed(ours, mods & osm_render::modselect::NF != 0, now, &mut versus_fx) {
+                                Some(true) => { to_rank = true; ctx.fade_out(true) }
+                                Some(false) => if session.failed().is_none() { session.force_fail(t) },
+                                None => {}
+                            }
+                        }
+                    }
                     (I::PlayerSkipped(i), Some(b)) => if let Some(s) = slot_of(i) { b.vs_skipped(s, now) },
                     (I::PlayerLeft(i), Some(b)) => b.vs_left(i, now),
                     (I::Abort, _) if !to_rank && !ctx.fading_out() => { to_rank = true; ctx.fade_out(true) }
@@ -1653,7 +1667,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if versus_on {
                 // (the own row follows the server's echo of the own frames, as the others')
                 if done && fail.is_none() && !std::mem::replace(&mut versus_completed, true) { b.vs_completed(now) }
-                b.update_versus(now, t, first_end, break_mode, done, None, h as f32);
+                b.update_versus(now, t, first_end, break_mode, done, h as f32);
             } else {
                 b.update(now, ev.last().map_or(0, |e| e.score), max_combo, break_mode, done, h as f32);
             }
@@ -1912,6 +1926,14 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 engine.loops(vec![]);
                 ctx.fade_out(true);
             } else if session.failed().is_some() && fail.is_none() && mods & osm_render::modselect::PF == 0 {
+                // team VS: the own team failed, the play ends to the results as it fails (`OnFail`)
+                if let (Some(v), false) = (versus.as_ref().filter(|v| v.team_out), to_rank) {
+                    let mut fx = vec![];
+                    v.failed_out(&mut fx);
+                    ctx.multi_apply(fx, h as f32);
+                    to_rank = true;
+                    ctx.fade_out(true);
+                }
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
                 let (tempo, freq) = music_speed();
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
@@ -2179,7 +2201,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let auto = auto_render.then(|| auto_osr(map_path, mode_n, mods));
         // a match: its board and every player's score from their last frame go to the versus results
         let vs = versus_on.then(|| board.take()).flatten().map(|b| {
-            let mm = ctx.multi.borrow().current.as_ref().map_or((0, false), |m| (m.mods as i32, m.team_mode()));
+            let mm = ctx.multi.borrow().current.as_ref().map_or((0, false, false), |m| (m.mods as i32, m.team_mode(), m.team_type == osm_render::multi::team_type::TAG_TEAM_VS));
             let date = osm_render::ranking::match_date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
             let mods_of = |slot: u8| ctx.multi.borrow().current.as_ref().map_or(0, |m| m.slot_mods[slot as usize & 15] as i32);
             let scores = b.vs_standings().into_iter().filter_map(|(slot, _, _, _, f)| {
@@ -2190,7 +2212,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 let pass = if slot == versus_me { !versus_failed_once } else { f.pass };
                 Some((slot, (sc, pass)))
             }).collect();
-            osm_render::ranking::VsResults { board: b, scores, match_mods: mm.0, played_at: date, team_mode: mm.1 }
+            osm_render::ranking::VsResults { board: b, scores, match_mods: mm.0, played_at: date, team_mode: mm.1, tag_team: mm.2 }
         });
         match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), auto.as_deref(), &engine, &rec, skip_boundary, vs) {
             Action::Retry => return true,

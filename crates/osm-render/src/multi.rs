@@ -287,6 +287,8 @@ pub struct Versus {
     /// passed, waiting for the others (`MultiPass`)
     pub pass: bool,
     complete_sent: bool, started: bool,
+    /// team VS: the own team has all failed (the play then fails for real: stable's `ContinuousPlay` off)
+    pub team_out: bool,
     /// the latest score frame not sent yet, and when one last went (game ms)
     pending: Option<ScoreFrame>, last_send: f64,
 }
@@ -356,6 +358,23 @@ impl Versus {
         }
         false
     }
+
+    /// Team VS, a player failed and with them their whole team (`MultiRulesetTeamVs.HandlePlayerFailed`). The own team (`ours`): unless
+    /// No Fail, FAILED and the completion go out and the play is to fail for real (`OnFailableHp`), returns Some(false). The other team:
+    /// the completion goes out and the play ends to the results, Some(true).
+    pub fn whole_team_failed(&mut self, ours: bool, no_fail: bool, now: f64, fx: &mut Vec<Effect>) -> Option<bool> {
+        if !ours {
+            fx.push(Effect::Send(out::COMPLETE, vec![]));
+            return Some(true);
+        }
+        if no_fail || std::mem::replace(&mut self.team_out, true) { return None }
+        fx.push(Effect::Send(out::FAILED, vec![]));
+        self.complete(now, fx);
+        Some(false)
+    }
+
+    /// The play failed for real (team VS's `OnFail`): the completion goes out (again) and the play ends to the results.
+    pub fn failed_out(&self, fx: &mut Vec<Effect>) { fx.push(Effect::Send(out::COMPLETE, vec![])) }
 
     /// A skip the server granted since the last update (stable's queued skip runs on the next update).
     pub fn granted(&self, s: &Session) -> bool { s.skips > self.skips_used }
