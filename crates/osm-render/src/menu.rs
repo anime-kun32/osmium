@@ -1589,8 +1589,10 @@ impl Menu {
         let layer = cv.cmds.len();
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
-        cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
-        cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
+        // (NXUX: they collapse into the screen's edges as far as they've faded, in and out)
+        let bh = 54.0 * ratio * if crate::nxux::on() { (bar_a / 0.4 * self.ui_a).clamp(0.0, 1.0) } else { 1.0 };
+        cv.rect(0.0, 0.0, bw, bh, [0.0; 3], bar_a, false);
+        cv.rect(0.0, h as f32 - bh, bw, h as f32, [0.0; 3], bar_a, false);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         // (not over lazer's Triangles intro, which shows nothing else)
         if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none() || dropping || self.welcome_intro.is_some()) {
