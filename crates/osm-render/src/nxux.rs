@@ -47,7 +47,9 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
     // behind it, the screen's background image (all of the screen when the screen doesn't mark one) blurred a lot and darkened
     let bg = cv.backdrop;
     cv.cmds.push(Cmd::Keep { clear: bg > 0 });
-    let under = cv.cmds[..bg].to_vec();
+    // at full brightness: the screen's own darkening (the title screen's, deeper while its menu is open) left out, so it doesn't change
+    let mut under = cv.cmds[..bg].to_vec();
+    for c in &mut under { if let Cmd::Sprite { tint, .. } = c { *tint = [1.0; 3] } }
     cv.cmds.extend(under);
     cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(30.0 * unit * open)]);
     // darkened the whole time, not fading with the swing
