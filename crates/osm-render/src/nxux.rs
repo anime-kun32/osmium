@@ -51,19 +51,15 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
     let mut under = cv.cmds[..bg].to_vec();
     for c in &mut under { if let Cmd::Sprite { tint, .. } = c { *tint = [1.0; 3] } }
     cv.cmds.extend(under);
-    cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(30.0 * unit * open)]);
+    // a drop shadow: the screen's shape, a little lower, blurred with the backdrop so its edge is soft
+    let drop = |(x, y): (f32, f32)| (x, y + 10.0 * unit * open);
+    let [a, b, c, d] = quad.map(drop);
+    cv.cmds.push(Cmd::Clip(None));
+    cv.cmds.push(Cmd::Tris { pts: vec![a, b, c, a, c, d], rgb: [0.0; 3], alpha: 0.8 * open, additive: false });
+    cv.cmds.push(Cmd::Blur(30.0 * unit * open));
     // darkened the whole time, not fading with the swing
     cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.8, false);
     let screen = cv.cmds.len();
     cv.cmds.push(Cmd::Warp { quad });
-    // a soft drop shadow: rings from the screen's edge out to its corners pushed out and down, stacked so it fades outward
-    let sign = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-    for i in 1..=10 {
-        let d = 2.5 * i as f32 * unit;
-        let out: [(f32, f32); 4] = std::array::from_fn(|c| (quad[c].0 + sign[c].0 * d, quad[c].1 + sign[c].1 * d + 0.6 * d));
-        let mut pts = vec![];
-        for c in 0..4 { let n = (c + 1) % 4; pts.extend([quad[c], out[c], out[n], quad[c], out[n], quad[n]]) }
-        cv.cmds.push(Cmd::Tris { pts, rgb: [0.0; 3], alpha: 0.07 * open, additive: false });
-    }
     Some(screen)
 }
