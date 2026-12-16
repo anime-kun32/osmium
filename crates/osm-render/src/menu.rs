@@ -448,12 +448,20 @@ struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, d
     /// behind the logo instead (`turn`)
     elastic: bool }
 
-/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on to flat, on OutBack (an
-/// overshoot that settles back) over 350 ms; buttons appearing together start this far apart, in order.
-const NXUX_MOVE_MS: f32 = 350.0;
+/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on (90°) to flat: a quick swing
+/// (OutCubic over `NXUX_SWING_MS`) to a little past flat, then a slow settle back (InOutSine over `NXUX_SETTLE_MS`).
+const NXUX_SWING_MS: f64 = 250.0;
+const NXUX_SETTLE_MS: f64 = 600.0;
+/// How far past flat the swing goes, as a share of the 90° turn (8%, about 7°).
+const NXUX_OVERSHOOT: f32 = 0.08;
 
-/// NXUX: the buttons' turn curve, OutBack with a larger overshoot (2.6, ~20% past flat, so the far end clearly swings out at you).
-fn nxux_back(x: f32) -> f32 { let (s, x) = (2.6, x.clamp(0.0, 1.0) - 1.0); x * x * ((s + 1.0) * x + s) + 1.0 }
+/// NXUX: the share of the turn done `t` ms after a button starts turning in (0 edge-on, 1 flat, above 1 past flat).
+fn nxux_turn_progress(t: f64) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    if t < NXUX_SWING_MS { return (1.0 + NXUX_OVERSHOOT) * (1.0 - (1.0 - (t / NXUX_SWING_MS) as f32).powi(3)) }
+    let x = ((t - NXUX_SWING_MS) / NXUX_SETTLE_MS).min(1.0) as f32;
+    1.0 + NXUX_OVERSHOOT * (1.0 + (x * std::f32::consts::PI).cos()) / 2.0
+}
 const NXUX_STAGGER_MS: f64 = 60.0;
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
@@ -1077,7 +1085,7 @@ impl Menu {
     fn turn(&self, i: usize, now: f64) -> f32 {
         let b = &self.btn[i];
         if !b.elastic || !b.vis { return 0.0 }
-        std::f32::consts::FRAC_PI_2 * (1.0 - nxux_back(((now - b.since) / NXUX_MOVE_MS as f64) as f32))
+        std::f32::consts::FRAC_PI_2 * (1.0 - nxux_turn_progress(now - b.since))
     }
 
     /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
@@ -1935,6 +1943,16 @@ fn flash_alpha((t0, lvl, dur): (f64, f32, f64), now: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// NXUX: the buttons' turn starts edge-on, peaks just past flat at the end of the swing, eases back with no jump, ends flat.
+    #[test]
+    fn nxux_turn_swings_past_flat_then_settles() {
+        use super::*;
+        assert_eq!(nxux_turn_progress(0.0), 0.0);
+        assert!((nxux_turn_progress(NXUX_SWING_MS) - (1.0 + NXUX_OVERSHOOT)).abs() < 1e-5);
+        assert!((nxux_turn_progress(NXUX_SWING_MS - 0.01) - nxux_turn_progress(NXUX_SWING_MS + 0.01)).abs() < 1e-3);
+        assert_eq!(nxux_turn_progress(NXUX_SWING_MS + NXUX_SETTLE_MS + 100.0), 1.0);
+    }
+
     #[test]
     fn intro_drop_is_the_kiai_start_nearest_the_preview() {
         let p = |time: f64, kiai: bool| osm_beatmap::TimingPoint { time, beat_length: 500.0, meter: 4, sample_set: 0, sample_index: 0, volume: 100, uninherited: true, effects: kiai as i32 };
