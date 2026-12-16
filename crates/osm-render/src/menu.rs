@@ -1589,38 +1589,8 @@ impl Menu {
         let layer = cv.cmds.len();
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
-        // (NXUX: they collapse into the screen's edges as far as they've faded, in and out)
-        // (NXUX: 60 high, a little taller than stable's 54)
-        let full = if crate::nxux::on() { 60.0 } else { 54.0 } * ratio;
-        let bh = full * if crate::nxux::on() { (bar_a / 0.4 * self.ui_a).clamp(0.0, 1.0) } else { 1.0 };
-        if crate::nxux::on() {
-            // NXUX: each bar is two overlapping ones tilted -2° and 2°, their inner edges crossing at the screen's centre and reaching
-            // the bar's height at the sides, so together they cover as deep as the bar did. One lies over the other (top bar: the one
-            // deepest on the left; bottom bar: the one deepest on the right), so only its edge shows across the other: it's drawn whole at
-            // the shade of the two stacked, the one under it only where it sticks out (a wedge at the far side), at its own.
-            let (cx, slope, hb) = (w as f32 / 2.0, 2f32.to_radians().tan(), h as f32);
-            let cross = bh - cx * slope;
-            // (each layer at half the bar's alpha)
-            let under_a = bar_a / 2.0;
-            let over_a = 1.0 - (1.0 - under_a) * (1.0 - under_a);
-            // the over bar's lower edge at the screen's left / right, and the under one's at the right
-            let (left, right, under_right) = (cross + cx * slope, cross - (bw - cx) * slope, cross + (bw - cx) * slope);
-            for flip in [false, true] {
-                // (the bottom bar: the top one turned half a circle, so its over bar is the one deepest on the right)
-                let p = |x: f32, y: f32| if flip { (bw - x, hb - y) } else { (x, y) };
-                let far = -hb;
-                let over = vec![p(0.0, far), p(bw, far), p(bw, right), p(0.0, far), p(bw, right), p(0.0, left)];
-                let wedge = vec![p(cx, cross), p(bw, right), p(bw, under_right)];
-                cv.cmds.push(Cmd::Tris { pts: wedge, rgb: [0.0; 3], alpha: under_a, additive: false });
-                cv.cmds.push(Cmd::Tris { pts: over, rgb: [0.0; 3], alpha: over_a, additive: false });
-            }
-        } else {
-            cv.rect(0.0, 0.0, bw, bh, [0.0; 3], bar_a, false);
-            cv.rect(0.0, h as f32 - bh, bw, h as f32, [0.0; 3], bar_a, false);
-        }
-        // (and what's in them goes with them: the top bar's things up, the bottom bar's down, by as much as the bar has collapsed)
-        let gone = full - bh;
-        let bottom_from = cv.cmds.len();
+        cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
+        cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         // (not over lazer's Triangles intro, which shows nothing else)
         if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none() || dropping || self.welcome_intro.is_some()) {
@@ -1640,7 +1610,6 @@ impl Menu {
                 cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x, cy: y, w: sp.img.w as f32 * k, h: sp.img.h as f32 * k, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
             }
         }
-        crate::draw::shift_from(&mut cv, bottom_from, (0.0, gone));
         if let Some((bg, over)) = &self.sp.direct {
             let (a, oa) = self.direct_alpha(now);
             for (s, a) in [(bg, a), (over, oa)] {
@@ -1648,15 +1617,11 @@ impl Menu {
                 if a > 0.0 { cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: w as f32 - tw / 2.0, cy: h as f32 / 2.0, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }) }
             }
         }
-        let tip_from = cv.cmds.len();
         self.draw_tip(&mut cv, now, (w, h), ratio);
         // online menu images (depth 0.99, over the tip), their click flashes (depth 1) on top
         for b in &self.banners { draw_banner(&mut cv, b, now, (w, h), false) }
         for b in &self.banner_flashes { draw_banner(&mut cv, b, now, (w, h), true) }
-        crate::draw::shift_from(&mut cv, tip_from, (0.0, gone));
-        let info_from = cv.cmds.len();
         self.draw_info(&mut cv, now, ratio);
-        crate::draw::shift_from(&mut cv, info_from, (0.0, -gone));
         fade_from(&mut cv, layer, self.ui_a);
         // (the music controls and user panel stay out until the cover lifts, except with the Welcome intro, where they fade in over it)
         if it.is_some_and(|t| t < self.reveal_ms()) && self.welcome_intro.is_none() { if appear < 1.0 { fade_from(&mut cv, over_cover, appear) } return cv }
@@ -1666,7 +1631,6 @@ impl Menu {
         self.sp.user.draw(&mut cv, now, ratio);
         if !self.music_over_dialog { crate::draw::fade_from_range(&mut cv, layer, user, self.ui_a) }
         fade_from(&mut cv, user, self.ui_a);
-        crate::draw::shift_from(&mut cv, layer, (0.0, -gone));
         if let Some(f) = self.flake() { self.snow.draw(&mut cv, f, ratio, now) }
         if appear < 1.0 { fade_from(&mut cv, over_cover, appear) }
         // Triangles Reloaded: the flash over the whole menu, behind the cookie
