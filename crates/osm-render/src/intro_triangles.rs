@@ -131,11 +131,11 @@ pub struct Triangles {
     pub voice: bool,
     /// "Triangles Reloaded": its text instead
     pub reloaded: Option<Reloaded>,
-    /// With an intro song: (wall ms, intro ms) knots putting each scene change on the song's beat (empty: the intro's own timing).
+    /// With an intro track: (wall ms, intro ms) knots putting each scene change on the song's beat (empty: the intro's own timing).
     pub beats: Vec<(f64, f64)>,
     /// How long after the intro's clock the song is heard, ms (measured while it plays; the knots assume 30).
     pub late: f64,
-    /// With an intro song: a quarter-beat line (ms on the intro's clock, for `late` = 30) and the gap between lines; the glitching
+    /// With an intro track: a quarter-beat line (ms on the intro's clock, for `late` = 30) and the gap between lines; the glitching
     /// triangles come in bursts on them.
     grid: Option<(f64, f64)>,
     last_burst: Option<i64>,
@@ -399,7 +399,7 @@ impl Triangles {
         let wall = t;
         let t = self.on_beat(t);
         if !(TRIANGLES_START..1450.0).contains(&t) { self.tris.clear(); return }
-        // an intro song: a burst on every quarter beat (as many as the steady stream makes in that time), each fading over half a beat
+        // an intro track: a burst on every quarter beat (as many as the steady stream makes in that time), each fading over half a beat
         if let Some((line, step)) = self.grid {
             self.tris.retain(|tri| wall - tri.t0 < step * 2.0);
             let n = ((wall - line - (self.late - 30.0)) / step).floor() as i64;
@@ -422,7 +422,7 @@ impl Triangles {
         }
     }
 
-    /// Move the scene changes onto the beats of an intro song started `from` ms into it (osmium's "Intro song"). The cuts, in order,
+    /// Move the scene changes onto the beats of an intro track started `from` ms into it (osmium's "Intro track"). The cuts, in order,
     /// each take a line of the song's quarter-beat grid: as near their own time as it goes, the hard cuts (the cut in closer, the
     /// close-ups, the big logo, the whole logo) on whole beats before the typed words, half beats before quarters. The drop stays.
     ///

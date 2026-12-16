@@ -685,12 +685,12 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     // osmium's own: osu!(lazer)'s Welcome or Triangles intro (or osmium's take on the latter) instead of stable's (its files are fetched from osu-resources when chosen)
     if crate::extras::enabled() { t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]) }
     // and a beatmap's song for the Triangles ones instead of their own track
-    // (cfg IntroSong: picked in a Jump To window the game opens over the panel); only with a Triangles intro, the ones that use it
+    // (cfg IntroTrack: picked in a Jump To window the game opens over the panel); only with a Triangles intro, the ones that use it
     if crate::extras::enabled() && matches!(cfg.str("IntroSequence"), Some("Triangles" | "Triangles Reloaded")) {
         // the button is named after the picked song: its folder without the set's number
         // shortcut: a long name is cut by its letters (34), not by its width; measure it if one still overflows the button
-        let song = cfg.str("IntroSong").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().to_string()).filter(|s| !s.is_empty());
-        let label = song.map_or("Select intro song...".to_string(), |s| if s.chars().count() > 34 { format!("{}...", s.chars().take(34).collect::<String>().trim_end()) } else { s });
+        let song = cfg.str("IntroTrack").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().to_string()).filter(|s| !s.is_empty());
+        let label = song.map_or("Select intro track...".to_string(), |s| if s.chars().count() > 34 { format!("{}...", s.chars().take(34).collect::<String>().trim_end()) } else { s });
         t.push(Kind::Button { colour: BLUE }, label, vec!["intro:song".into()]);
     }
     let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
@@ -1437,7 +1437,7 @@ impl Options {
                         if key.is_empty() { self.resolution = Some(opts[k].1.clone()) } else if *key == ACCOUNT { self.account_pick = Some(opts[k].1.clone()) } else {
                             let (k2, v) = (*key, opts[k].1.clone());
                             self.cfg.set(k2, v);
-                            // (the intro song button comes and goes with the intro)
+                            // (the intro track button comes and goes with the intro)
                             if k2 == "IntroSequence" { self.close_drop(now); self.rebuild() }
                         }
                     }
@@ -2275,9 +2275,9 @@ mod tests {
         assert!(!o.is_open());
     }
 
-    /// The intro song button is only there with a Triangles intro (osmium's own; none with LEGACY).
+    /// The intro track button is only there with a Triangles intro (osmium's own; none with LEGACY).
     #[test]
-    fn intro_song_button_comes_with_a_triangles_intro() {
+    fn intro_track_button_comes_with_a_triangles_intro() {
         let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
         let res: Vec<Resources> = osm_assets::builtin();

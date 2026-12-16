@@ -50,7 +50,7 @@
 //! - the Options skin preview showing a skin's first animation frame (`hit50-0`) when it has one: the static image only (`options::Preview::load`)
 //! - the "Intro sequence" option (cfg IntroSequence, Circles by default) playing osu!(lazer)'s Welcome or Triangles intro, or Triangles Reloaded (`intro_welcome`,
 //!   `intro_triangles`, files fetched from ppy's osu-resources into `Data/lazer`): hidden, stable's intro (game binary, `lazer_intro`)
-//! - the "Select intro song..." button, named after the song once one is picked (cfg IntroSong, none by default; picked in a Jump To window over the options, whose "Reset" button beside the collection dropdown clears it): a beatmap's song as the Triangles intros' track, its kiai start nearest the preview
+//! - the "Select intro track..." button, named after the song once one is picked (cfg IntroTrack, none by default; picked in a Jump To window over the options, whose "Reset" button beside the collection dropdown clears it): a beatmap's song as the Triangles intros' track, its kiai start nearest the preview
 //!   point on the moment the menu appears (`menu::intro_drop_ms`): hidden with the option above
 //! - the Lazer mod (osu!(lazer)'s gameplay rules for osu! plays, `osm_beatmap::judge::lazer`): no mod slot, the bit dropped from the mods
 //!   (`modselect::normalize_in`, `set_mode`)

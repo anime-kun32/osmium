@@ -10,9 +10,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     let cur = loader.want.clone().or_else(|| track.as_ref().map(|t| t.path.clone()));
     // random: any set, any of its difficulties; its preview replaces the menu music
     // stable keeps the playing beatmap and picks at random only when it isn't a Songs/ map (circles! after the intro)
-    // (osmium's intro song still playing: a random map too)
-    let intro_song = ctx.intro_song.take();
-    let playing = cur.as_ref().filter(|c| intro_song.as_ref() != Some(*c)).and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())));
+    // (osmium's intro track still playing: a random map too)
+    let intro_track = ctx.intro_track.take();
+    let playing = cur.as_ref().filter(|c| intro_track.as_ref() != Some(*c)).and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())));
     // over every difficulty, like stable's beatmap list
     let pick = (random && playing.is_none() && !sets.is_empty()).then(|| {
         let mut k = random_song(sets.iter().map(Vec::len).sum(), |_| false);

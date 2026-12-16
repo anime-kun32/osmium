@@ -40,10 +40,10 @@ pub(crate) fn wanted(ctx: &Ctx) -> Option<Kind> {
     }
 }
 
-/// The "Intro song" option's beatmap for the Triangles intros: the first .osu (by name) of the chosen song folder.
+/// The "Intro track" option's beatmap for the Triangles intros: the first .osu (by name) of the chosen song folder.
 pub(crate) fn song(ctx: &Ctx) -> Option<PathBuf> {
     if wanted(ctx)? != Kind::Triangles { return None }
-    let dir = ctx.inst.join("Songs").join(ctx.opts.borrow().cfg.str("IntroSong").filter(|s| !s.is_empty())?);
+    let dir = ctx.inst.join("Songs").join(ctx.opts.borrow().cfg.str("IntroTrack").filter(|s| !s.is_empty())?);
     song_in(&dir)
 }
 

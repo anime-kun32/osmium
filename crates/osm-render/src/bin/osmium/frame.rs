@@ -1,9 +1,9 @@
 use super::*;
 
-/// The preview slot's id for the intro song window's preview (beatmap set ids are far below it).
+/// The preview slot's id for the intro track window's preview (beatmap set ids are far below it).
 const INTRO_PREVIEW: u32 = u32::MAX;
 
-/// A song's folder name (what the IntroSong setting holds).
+/// A song's folder name (what the IntroTrack setting holds).
 fn folder(p: &Path) -> String { p.parent().and_then(|d| d.file_name()).map_or(String::new(), |f| f.to_string_lossy().into_owned()) }
 
 impl Ctx<'_> {
@@ -93,7 +93,7 @@ impl Ctx<'_> {
             let ki = osm_render::keybinds::In { mouse, left: buttons & 3 != 0, wheel, key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
-        // osmium's "Select intro song": the Jump To window over the panel; a row picked there is the option's song
+        // osmium's "Select intro track": the Jump To window over the panel; a row picked there is the option's song
         let mut ip = self.intro_pick.borrow_mut();
         let ip_open = ip.0.taking_input();
         if ip.0.active() {
@@ -103,14 +103,14 @@ impl Ctx<'_> {
             for n in ip.0.update(now, &ji, cur, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
             for e in ip.0.take_events() {
                 if e == osm_render::jump_to::Event::Reset {
-                    o.cfg.set("IntroSong", String::new()); ip.2 = None; o.rebuild();
-                    self.notice.borrow_mut().show("Intro song reset.", 1000.0, now, win.get_size().1 as f32);
+                    o.cfg.set("IntroTrack", String::new()); ip.2 = None; o.rebuild();
+                    self.notice.borrow_mut().show("Intro track reset.", 1000.0, now, win.get_size().1 as f32);
                     // the intro's own track plays, as a picked song would
                     if mode == volume::Mode::Menu { self.stop_preview(); *self.intro_play.borrow_mut() = Some((None, 0.0)) }
                     else if let Some(t) = super::lazer_intro::triangles_track(self.inst) { self.start_preview(INTRO_PREVIEW, t.music.clone(), 0.0, t.music.len_ms(), false) }
                 }
                 if let osm_render::jump_to::Event::Select { map, play } = e { if let Some(path) = ip.1.get(map).cloned().filter(|_| play) {
-                    o.cfg.set("IntroSong", folder(&path)); ip.2 = Some(map); o.rebuild();
+                    o.cfg.set("IntroTrack", folder(&path)); ip.2 = Some(map); o.rebuild();
                     // from where the intro starts the song, on past the slam to the song's end
                     // (timed from the same difficulty of the set as the intro)
                     if let Some((song, t)) = path.parent().and_then(super::lazer_intro::song_in).and_then(|p| Some((p.clone(), menu::load_track(&p)?))) {
@@ -186,9 +186,9 @@ impl Ctx<'_> {
                 file: e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), md5: String::new(), last_played: 0 }).collect();
             let mut ip = self.intro_pick.borrow_mut();
             ip.1 = maps.iter().map(|e| e.path.clone()).collect();
-            ip.2 = o.cfg.str("IntroSong").filter(|s| !s.is_empty()).and_then(|s| ip.1.iter().position(|p| folder(p) == s));
+            ip.2 = o.cfg.str("IntroTrack").filter(|s| !s.is_empty()).and_then(|s| ip.1.iter().position(|p| folder(p) == s));
             let mut loc = o.strings().clone();
-            loc.insert("JumpToDialog_Title".into(), "Intro song".into());
+            loc.insert("JumpToDialog_Title".into(), "Intro track".into());
             let ((w, h), cur) = (win.get_size(), ip.2);
             ip.0.show(now, list, vec![], cur, w as f32 / (h as f32 / 480.0), &loc);
         }

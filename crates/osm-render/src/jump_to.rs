@@ -89,7 +89,7 @@ pub struct JumpTo {
     /// row under a press waiting for its release, and the press point (virtual)
     pressed: Option<(usize, (f32, f32))>, prev_buttons: i32, vw: f32, last: f64,
     events: Vec<Event>,
-    /// osmium's own use of the window as a picker (the intro song): the picked row stays lit when the mouse leaves it, and a row that
+    /// osmium's own use of the window as a picker (the intro track): the picked row stays lit when the mouse leaves it, and a row that
     /// stops being the pick always loses its colour (the Jump To window itself, like stable's, leaves an unlit one blue for its next hover)
     pub picker: bool,
     /// the picker's reset button (beside the collection dropdown): its sprites, label, hover (on, since), click flash, press held on it

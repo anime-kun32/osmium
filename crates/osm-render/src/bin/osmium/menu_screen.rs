@@ -127,14 +127,16 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     // (osmium's "Intro sequence" on Triangles: lazer's intro and its track, once its files are in)
     // lazer plays its track with MenuMusic off too when there is no beatmap to play instead
     let themed_wanted = menu_music || maps.is_empty();
-    // (osmium's "Intro song": a beatmap's song instead of Triangles' own track; no welcome voice with it)
+    // (osmium's "Intro track": a beatmap's song instead of Triangles' own track; no welcome voice with it)
     let custom = if intro && back_to.is_none() && themed_wanted { super::lazer_intro::song(ctx).and_then(|p| menu::load_track(&p)) } else { None };
     let mut lazer = if intro && back_to.is_none() { super::lazer_intro::load(ctx, &mut m, !themed_wanted, win.get_size()) } else { None };
     // where in the song the intro's music starts (before 0: silence first)
     let mut intro_from = 0.0;
-    // (the same with an intro song, kept to measure how late the song is really heard)
-    let mut intro_song_from = None::<f64>;
+    // (the same with an intro track, kept to measure how late the song is really heard)
+    let mut intro_track_from = None::<f64>;
     let mut intro_heard = 30.0;
+    // (when the intro track's short fade-in started)
+    let mut song_fade = None::<f64>;
     let circles = if !(intro && back_to.is_none()) { None } else {
         let custom = custom.filter(|_| lazer.is_some());
         // its kiai start comes as the menu appears (30 ms before, for the sound to come out)
@@ -144,8 +146,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             // (beats are heard the track's clock offset after their time)
             // (the objects of the set's easiest difficulty, whose few objects mark the main beats)
             if let Some(tr) = m.triangles.as_mut() { tr.sync_to_beats(&t.bm.timing_points, intro_from - t.offset, &lazer_intro::set_objects(ctx, &t.path)) }
-            intro_song_from = Some(intro_from);
-            *ctx.intro_song.borrow_mut() = Some(t.path.clone());
+            intro_track_from = Some(intro_from);
+            *ctx.intro_track.borrow_mut() = Some(t.path.clone());
         }
         let themed = custom.or_else(|| lazer.as_ref().filter(|_| themed_wanted).and_then(|(_, d)| menu::lazer_track(d)));
         if themed_wanted && themed.is_none() { (lazer, m.triangles, m.welcome_intro) = (None, None, None) }
@@ -225,15 +227,17 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         if theme_at.is_some_and(|at| now >= at) { (theme_at, music_due) = (None, true) }
         if std::mem::take(&mut music_due) {
-            // an intro song: started ahead by how late it will really be heard (this late start + the output's delay, measured on the
+            // an intro track: started ahead by how late it will really be heard (this late start + the output's delay, measured on the
             // menu's own sound stream; 30 ms was assumed), so the drop and every cut land on what is heard
-            if let Some(from) = intro_song_from.as_mut() {
+            if let Some(from) = intro_track_from.as_mut() {
                 let lag = sfx.output_lag();
                 intro_heard = m.intro_t(now).unwrap_or(0.0) + if lag.is_nan() { 40.0 } else { lag };
                 *from += intro_heard - 30.0;
                 intro_from = *from;
             }
-            engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), std::mem::take(&mut intro_from)))
+            engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), std::mem::take(&mut intro_from)));
+            // (an intro track comes in mid-song, so it fades in quickly instead of starting with a click)
+            if intro_track_from.is_some() && engine.is_some() { song_fade = Some(now) }
         }
         if let Some(at) = intro_check.filter(|&at| now >= at) {
             if ctx.frames.get() >= 5 { intro_check = None; if welcome_theme { theme_at = Some(now + osm_render::intro_welcome::LIFT_MS) } else { music_due = true } start_transition(&mut m, &track, &mut first_track_at, now) } else { intro_check = Some(at + 50.0) }
@@ -444,7 +448,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if let Some(e) = maps.get(idx) { loader.request(&e.path, false) }
             (paused, user_stopped) = (false, false);
         }
-        // an intro song picked in the options: played as a Jump To pick, from where the intro starts it
+        // an intro track picked in the options: played as a Jump To pick, from where the intro starts it
         let intro_pick = ctx.intro_play.take();
         match intro_pick {
             Some((Some(song), at)) => {
@@ -564,8 +568,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         }
         if let Some(t) = &track { ctx.np_listening(&t.path, || ctx.np_of(&t.path, &t.bm)) }
         ctx.music_level(engine.as_ref());
-        // the intro song's scene changes follow the song as heard (its start delay and the output's), smoothed
-        if let (Some(e), Some(from), Some(it)) = (&engine, intro_song_from, m.intro_t(now)) {
+        // the intro track's scene changes follow the song as heard (its start delay and the output's), smoothed
+        if let (Some(e), Some(from), Some(it)) = (&engine, intro_track_from, m.intro_t(now)) {
             let lift = m.lift_ms();
             if let Some(tr) = m.triangles.as_mut().filter(|_| it < lift && !e.output_lag().is_nan()) { tr.late += ((it - (e.song_time() - from) - (intro_heard - 30.0)).clamp(-100.0, 250.0) - tr.late) * 0.2 }
         }
@@ -574,6 +578,11 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             let k = ((now - f) / 2600.0).clamp(0.0, 1.0);
             e.music_volume((ctx.music_k.get() / 100.0 * k.powi(3)) as f32);
             if k >= 1.0 { lazer_fade = None }
+        }
+        if let (Some(e), Some(f)) = (&engine, song_fade) {
+            let k = ((now - f) / 100.0).clamp(0.0, 1.0);
+            e.music_volume((ctx.music_k.get() / 100.0 * k) as f32);
+            if k >= 1.0 { song_fade = None }
         }
         ctx.preview_hold(engine.as_ref());
         // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)
