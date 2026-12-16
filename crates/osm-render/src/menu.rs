@@ -491,7 +491,9 @@ impl Hover {
     fn over_a(&self, now: f64) -> f32 {
         if let Some(f) = self.frozen { return f.1 }
         let t = (now - self.since) as f32;
-        if self.on { self.a0 + (1.0 - self.a0) * (t / 30.0).clamp(0.0, 1.0) } else { self.a0 * (1.0 - (t / 500.0).clamp(0.0, 1.0)) }
+        if self.on { self.a0 + (1.0 - self.a0) * (t / 30.0).clamp(0.0, 1.0) }
+        // (NXUX: on the slide back's OutQuint, so the glow drops off as the button settles)
+        else if crate::nxux::on() { self.a0 * (1.0 - out_quint(t / 500.0)) } else { self.a0 * (1.0 - (t / 500.0).clamp(0.0, 1.0)) }
     }
     fn set(&mut self, on: bool, now: f64) { if on != self.on && self.frozen.is_none() { *self = Hover { on, since: now, x0: self.dx(now), a0: self.over_a(now), frozen: None } } }
 }
