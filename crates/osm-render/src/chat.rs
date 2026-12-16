@@ -298,6 +298,8 @@ pub enum Out {
     MarkRead(String),
     /// the window flashes (and "match-start" plays with ChatAudibleHighlight)
     Flash,
+    /// stable's `JoinGame(id, password)`: an invite / osu://mp link (the id as written; one that isn't a number is ignored)
+    JoinGame(String, String),
 }
 
 /// One frame's results.
@@ -360,6 +362,8 @@ pub struct Chat {
     /// the hovered message line link or name: (message index, link or usize::MAX for the name)
     hov_line: Option<(usize, usize)>,
     l: HashMap<String, String>, inst: std::path::PathBuf,
+    /// in a multiplayer match (`/invite` sends then)
+    pub in_match: bool,
     /// window height (text sizes), the built-in resources, requests made outside `update`, a channel to remember as the last one
     h: f32, res: &'static [&'static Resources], pending: Vec<Out>, last_channel: Option<String>, me_id: i32,
     /// what `/np` reports (the game sets it per screen), and the last title it sent with when (game ms)
@@ -413,7 +417,7 @@ impl Chat {
             sort, filter, search: String::new(), search_edit: TextEdit::default(), search_focus: false, modes: [true; 4], mode_tint: [Fader::new(WHITE); 4], mode_hov: [false; 4],
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
             users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: Default::default(), users_scrolled: -1.0, users_thumb_vis: Fade::new(false), users_thumb_drawn: None, users_thumb_hov: (false, false), users_a: 0.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
-            mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(),
+            mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(), in_match: false,
             h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, np: None, np_last: (String::new(), f64::NEG_INFINITY), seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(), wants: vec![],
         };
         c.load_settings(cfg);
@@ -1003,8 +1007,15 @@ impl Chat {
                     Some((id, n)) => self.toggle_friend(id, &n, false),
                     None => not_online(self),
                 },
-                // shortcut: no multiplayer match to invite to
-                "invite" => if arg.as_deref().and_then(|a| self.user_by_name(a)).is_none_or(|u| !u.is_osu) { not_online(self) },
+                // (outside a match nothing happens)
+                "invite" => match arg.as_deref().and_then(|a| self.user_by_name(a)).filter(|u| u.is_osu).map(|u| (u.id, u.name.clone())) {
+                    None => not_online(self),
+                    Some((id, name)) => if self.in_match {
+                        self.send(crate::multi::out::INVITE, id.to_le_bytes().to_vec());
+                        let t = self.l("ChatEngine_UserInvited").replace("{0}", &name);
+                        self.push_active(Msg::notice(t, YELLOW_GREEN));
+                    },
+                },
                 "chat" | "query" | "msg" => {
                     let who = match arg.filter(|a| !a.is_empty()) { Some(a) => a, None => match self.last_private.clone() { Some(p) => p, None => return } };
                     let name = self.user_by_name(&who).map_or(who.clone(), |u| u.name.clone());
@@ -1121,6 +1132,11 @@ impl Chat {
                 "uprof-chat" => self.start_chat(&name, cfg, now),
                 "uprof-friend" => self.toggle_friend(id, &name, !friend),
                 "uprof-ignore" => if self.ignored(&name) { self.unignore_user(&name, cfg) } else { self.ignore_user(&name, "cp", cfg) },
+                "uprof-invite" => {
+                    self.send(crate::multi::out::INVITE, id.to_le_bytes().to_vec());
+                    let t = self.l("ChatEngine_UserInvited").replace("{0}", &name);
+                    self.pending.push(Out::Massive(t, 5000.0));
+                }
                 _ => {}
             }
         }
@@ -1683,11 +1699,16 @@ impl Chat {
             match parts[0] {
                 "chan" => if let Some(c) = parts.get(1) { if let Some(i) = self.add_channel(c, false, true, cfg, now) { self.swap_channel(i, cfg, now) } },
                 "edit" => f.out.push(Out::Massive(self.l("ChatEngine_MustBeEditMode"), 2000.0)),
-                // shortcut: osu://b, s, dl, mp, spectate need osu!direct pickups / multiplayer / spectating; opened as web pages where they have one
+                "mp" => if let Some(id) = parts.get(1) { f.out.push(Out::JoinGame(id.to_string(), parts.get(2).map_or(String::new(), |p| p.to_string()))) },
+                // shortcut: osu://b, s, dl, spectate need osu!direct pickups / spectating; opened as web pages where they have one
                 "b" | "s" | "dl" => if let Some(id) = parts.get(1) { f.out.push(Out::Url(format!("{}/{}/{id}", bancho::web("osu"), if parts[0] == "b" { "b" } else { "s" }))) },
                 _ => {}
             }
             return;
+        }
+        // an invite's link ("osump://<id>/<password>")
+        if let Some((id, pw)) = url.strip_prefix("osump://").and_then(|r| r.split_once('/')) {
+            if id.bytes().all(|b| b.is_ascii_digit()) { return f.out.push(Out::JoinGame(id.to_string(), pw.to_string())) }
         }
         let link = if url.starts_with("http://") || url.starts_with("https://") { url.to_string() } else { format!("http://{url}") };
         f.out.push(Out::Url(link));
@@ -2681,6 +2702,26 @@ mod tests {
         i.logged_in = false;
         let f = c.update(96.0, &i, &mut cfg);
         assert!(!c.visible() && f.out.contains(&Out::ShowLogin));
+    }
+
+    #[test]
+    fn invites_and_match_links() {
+        let (mut c, mut cfg) = chat();
+        c.incoming(Incoming::PresenceIds(vec![5]), 0.0, 0.0);
+        c.update(0.0, &input(Keys { toggle: true, ..Default::default() }), &mut cfg);
+        c.presence(Presence { user_id: 5, name: "five".into(), is_osu: true, ..Default::default() }, &cfg, 0.0);
+        let send = |c: &mut Chat, cfg: &mut Cfg, t: &str| { c.text = t.into(); c.update(16.0, &input(Keys { enter: true, ..Default::default() }), cfg) };
+        // outside a match nothing goes; in one, 87 with the user id and a yellow-green line
+        assert!(!send(&mut c, &mut cfg, "/invite five").out.iter().any(|o| matches!(o, Out::Packet(id, _) if *id == crate::multi::out::INVITE)));
+        c.in_match = true;
+        let f = send(&mut c, &mut cfg, "/invite five");
+        assert!(f.out.contains(&Out::Packet(crate::multi::out::INVITE, 5i32.to_le_bytes().to_vec())));
+        assert!(c.channels[c.active].buffer.iter().any(|m| m.colour == YELLOW_GREEN));
+        // osu://mp/<id>/<password> and an invite's osump://<id>/<password> join
+        let mut f = Frame::default();
+        c.handle_link("osu://mp/12/pw", &mut cfg, 0.0, &mut f);
+        c.handle_link("osump://13/", &mut cfg, 0.0, &mut f);
+        assert_eq!(f.out, vec![Out::JoinGame("12".into(), "pw".into()), Out::JoinGame("13".into(), String::new())]);
     }
 
     #[test]

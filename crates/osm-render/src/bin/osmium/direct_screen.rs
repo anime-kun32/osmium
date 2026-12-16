@@ -96,7 +96,7 @@ pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sf
         for (set, ev) in ctx.dl_events.borrow_mut().drain(..) { match ev { None => d.download_started(now, set), Some(ok) => d.download_done(now, set, ok) } }
         d.set_responding(ctx.dl_panel.borrow().responding());
         // "Go to map": song select with that map
-        if ctx.goto_set.get().is_some() && !leaving { leaving = true; ctx.fade_out(false) }
+        if (ctx.goto_set.get().is_some() || ctx.multi_join.get()) && !leaving { leaving = true; ctx.fade_out(false) }
         for e in d.take_events() {
             let tx = tx.clone();
             match e {

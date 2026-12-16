@@ -30,7 +30,8 @@ impl Ctx<'_> {
                 Effect::SyncMods => self.multi_sync_mods(),
                 Effect::ClearMods => self.mods.set(0),
                 Effect::AskPassword(m) => *self.multi_ask.borrow_mut() = Some(m),
-                Effect::ToSetup => self.multi_goto.set(Some(MultiGoto::Setup)),
+                // (joined from elsewhere: stable's forced mode change to match setup)
+                Effect::ToSetup => if self.screen.get() == Screen::Multi { self.multi_goto.set(Some(MultiGoto::Setup)) } else { self.multi_join.set(true) },
                 Effect::ToLobby => self.multi_goto.set(Some(MultiGoto::Lobby)),
                 Effect::ToMenu => self.multi_goto.set(Some(MultiGoto::Menu)),
                 Effect::StartPlay => self.multi_goto.set(Some(MultiGoto::Play)),
@@ -55,6 +56,16 @@ impl Ctx<'_> {
         Some((super::library::display_title(d), super::library::map_md5(d), d.ids[0], d.path.clone()))
     }
 
+    /// stable's `ChatEngine.JoinGame`: an invite / osu://mp link / Discord join asks for the match by id.
+    pub(crate) fn join_game(&self, id: &str, password: &str, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        if self.multi.borrow().current.is_some() { let t = self.opts.borrow().l("ChatEngine_AlreadyInMatch"); return self.notes.borrow_mut().show_default(&t, now, h) }
+        if self.mode.get() == volume::Mode::Edit { return self.notes.borrow_mut().show_default("Please exit the editor before trying to join a multiplayer game", now, h) }
+        let Ok(id) = id.parse::<i32>() else { return };
+        let fx = self.multi.borrow_mut().join_id(id, password);
+        self.multi_apply(fx, h);
+    }
+
     /// A user for the multiplayer screens; unknown ones are asked for (their presence and avatar).
     pub(crate) fn multi_user(&self, id: i32) -> Option<osm_render::lobby::UserInfo> {
         let u = self.chat.borrow().user_info(id);
@@ -74,7 +85,9 @@ impl Ctx<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_multi(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32),
     track: &mut Option<menu::Track>, engine: &mut Option<osm_audio::Engine>) {
-    let mut next = MultiGoto::Lobby;
+    // (a match joined from elsewhere starts at its setup)
+    ctx.multi_join.set(false);
+    let mut next = if ctx.multi.borrow().status == Status::Setup { MultiGoto::Setup } else { MultiGoto::Lobby };
     while win.is_open() && !ctx.exiting.get() {
         next = match next {
             MultiGoto::Lobby => run_lobby(win, ctx, play, sfx, bank, bg.clone()),
@@ -197,7 +210,8 @@ pub(crate) fn run_lobby(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
         let mut cv = osm_render::draw::Canvas::new(w, hh, 0);
         draw_menu_bg(&mut cv, &bg.0, dark, parallax.then(|| win.get_mouse_pos()));
         let users = |id| ctx.multi_user(id);
-        lobby.draw(&mut cv, now, &matches, &users, dark);
+        let blackness = if ctx.multi.borrow().status != Status::Lobby { 0.6 } else { 0.0 };
+        lobby.draw(&mut cv, now, &matches, &users, blackness);
         ctx.present(win, cv);
         ctx.limit(win);
     }

@@ -499,6 +499,13 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if seasonal_mode() != last_seasonal { last_seasonal = seasonal_mode(); next_bg(&mut m, now) }
         // the beatmap dialog's "Go to map" (the dialog outlives osu!direct): song select with that map
         if ctx.goto_set.get().is_some() && !ctx.fading_out() && !direct_next { ctx.fade_out(false) }
+        // a match joined from outside multiplayer (an invite, Discord): its setup
+        if ctx.multi_join.get() && !ctx.fading_out() && !multi_next {
+            multi_next = true;
+            ctx.multi_chat_open.set(ctx.chat.borrow().visible());
+            *ctx.multi_map.borrow_mut() = track.as_ref().map(|t| t.path.clone());
+            ctx.fade_out(false);
+        }
         let mut reenter = false;
         if ctx.faded() && std::mem::take(&mut wizard_next) {
             if let Some(t) = &track { run_offset_wizard(win, ctx, t, &mut engine, false, track_offsets.as_ref().map_or(0, |c| c.1), Some(m.bg())) }

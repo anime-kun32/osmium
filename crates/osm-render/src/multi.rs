@@ -564,6 +564,14 @@ impl Session {
         fx
     }
 
+    /// stable's `Lobby.JoinMatch(id, password)` (an invite link, Discord): the server is asked for the match by id.
+    pub fn join_id(&mut self, id: i32, password: &str) -> Vec<Effect> {
+        if self.status == Status::Joining { return vec![] }
+        self.pending_password = Some(password.to_string());
+        self.status = Status::Joining;
+        vec![Effect::Massive(Text::Key("Lobby_Join"), 1500.0), Effect::Send(out::JOIN, join(id, password))]
+    }
+
     /// The create dialog's Start Game: the new match goes to the server (id −1) and becomes the current one. A game without a
     /// password still sends an empty one, as stable's does (`null + ""`); a private history adds "//private".
     pub fn create(&mut self, mut m: Match, public_history: bool) -> Vec<Effect> {
@@ -773,6 +781,16 @@ mod tests {
         m.id = id;
         for (i, &u) in users.iter().enumerate() { m.status[i] = slot::NOT_READY; m.user[i] = u }
         m
+    }
+
+    #[test]
+    fn joining_by_id_keeps_the_password() {
+        let mut s = Session::default();
+        let fx = s.join_id(9, "pw");
+        assert!(fx.contains(&Effect::Send(out::JOIN, join(9, "pw"))));
+        assert!(s.join_id(9, "pw").is_empty());
+        assert!(s.incoming(Incoming::JoinSuccess(listed(9, &[3, 1])), false, 1).contains(&Effect::ToSetup));
+        assert_eq!((s.status, s.current.as_ref().and_then(|m| m.password.clone())), (Status::Setup, Some("pw".into())));
     }
 
     #[test]

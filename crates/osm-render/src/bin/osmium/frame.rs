@@ -75,6 +75,7 @@ impl Ctx<'_> {
         self.poll_downloads(win);
         self.poll_online(win, mode);
         self.poll_discord(mode);
+        self.discord_events(win.get_size().1 as f32);
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         drop(dlg);
@@ -264,6 +265,7 @@ impl Ctx<'_> {
         let (act, on_note) = self.notes.borrow_mut().update(now, if over_high { (-1e4, -1e4) } else { mouse }, !over_high && buttons & 3 != 0, win.get_size(), blocked, quiet, self.playing.get());
         // Music / master back to their defaults if 0
         if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
+        if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("discord-accept:")) { self.discord.borrow().accept(u.to_string()) }
         // shortcut: opens the file's folder (stable on Windows also selects the file in Explorer)
         if let Some(f) = act.as_deref().and_then(|a| a.strip_prefix("file:")) { if let Some(d) = Path::new(f).parent() { open_url(&d.to_string_lossy()) } }
         if let Some(c) = act.as_deref().and_then(|a| a.strip_prefix("chatclick:")) {

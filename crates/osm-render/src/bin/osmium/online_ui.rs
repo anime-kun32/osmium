@@ -86,6 +86,7 @@ impl Ctx<'_> {
         let ci = osm_render::chat::In { mouse, buttons: if blocked { 0 } else { win.mouse_buttons() }, wheel: if blocked || to_volume { 0.0 } else { win.wheel() }, edits: if blocked { &[] } else { win.edits() },
             keys, size: win.get_size(), connected, logged_in: o.has_login(), me: &me, me_id, screen, dialog: blocked || self.dialogs.borrow().active(), options_open: o.is_open(),
             active: win.focused(), idle_ms: now - self.last_input.get(), mouse_taken: blocked };
+        self.chat.borrow_mut().in_match = self.multi.borrow().current.is_some();
         let f = self.chat.borrow_mut().update(now, &ci, &mut o.cfg);
         self.online.borrow().net.set_chat_open(self.chat.borrow().visible());
         self.online.borrow().net.set_in_play(self.screen.get() == Screen::Play);
@@ -112,6 +113,7 @@ impl Ctx<'_> {
                 Out::Massive(t, ms) => self.notice.borrow_mut().show(&t, ms, now, h),
                 Out::Url(u) => open_url(&u),
                 Out::Profile(id, extras) => { drop(ui); self.profile_for(id, extras, o) }
+                Out::JoinGame(id, pw) => { drop(ui); self.join_game(&id, &pw, h) }
                 Out::ShowLogin => o.open_login(now),
                 Out::CloseOptions => if o.is_open() { o.set_open(false, now) },
                 Out::MarkRead(c) => {
@@ -133,9 +135,11 @@ impl Ctx<'_> {
         let chat = self.chat.borrow();
         let Some(u) = chat.users.get(&id) else { return };
         self.profile_user.set(id);
-        // shortcut: no Start / Stop Spectating (spectating isn't ported), no Report User (its dialog isn't), no invite (no multiplayer)
-        let mut d = Dialog::new("").with_panel(id).overlay().opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("uprof-view")).opt(o.l("UserProfile_StartChat"), [147, 112, 219], Some("uprof-chat"))
-            .opt(o.l(if u.friend { "UserProfile_CancelFriendship" } else { "UserProfile_AddFriend" }), [255, 192, 203], Some("uprof-friend"));
+        // shortcut: no Start / Stop Spectating (spectating isn't ported), no Report User (its dialog isn't)
+        let mut d = Dialog::new("").with_panel(id).overlay().opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("uprof-view")).opt(o.l("UserProfile_StartChat"), [147, 112, 219], Some("uprof-chat"));
+        // in a match: Invite to Game (yellow)
+        if u.is_osu && self.multi.borrow().current.is_some() { d = d.opt(o.l("UserProfile_Invitetogame"), [255, 255, 0], Some("uprof-invite")) }
+        d = d.opt(o.l(if u.friend { "UserProfile_CancelFriendship" } else { "UserProfile_AddFriend" }), [255, 192, 203], Some("uprof-friend"));
         if extras && id > 0 { d = d.opt(o.l(if chat.ignored(&u.name) { "UserProfile_UnignoreUser" } else { "UserProfile_IgnoreUser" }), [128, 128, 128], Some("uprof-ignore")) }
         d = d.opt(o.l("General_Close"), [169, 169, 169], None);
         drop(chat);
@@ -396,7 +400,28 @@ impl Ctx<'_> {
         // offline: the cfg name, "Guest" without one (stable's user panel)
         let name = me.map_or(if cfg_name.is_empty() { "Guest" } else { &cfg_name }, |m| m.name.as_str());
         let rank = me.and_then(|m| m.stats.as_ref()).map_or(0, |s| s.rank);
-        d.update(discord::activity(&st, &title, &discord::Player { name, rank, id: me.map(|m| m.id) }));
+        let m = self.multi.borrow().current.clone();
+        let party = m.as_ref().map(|m| discord::Party { id: m.id, name: &m.name, beatmap: &m.beatmap_name, used: m.used(), open: m.open(), password: m.password.as_deref().unwrap_or("") });
+        d.update(discord::activity(&st, &title, &discord::Player { name, rank, id: me.map(|m| m.id) }, party.as_ref()));
+    }
+
+    /// Per frame: Discord's joins (once Bancho is up, as stable retries them) and join requests (a notification that lets them in).
+    pub(crate) fn discord_events(&self, h: f32) {
+        let mut d = self.discord.borrow_mut();
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        for e in d.events() {
+            match e {
+                discord::Event::Join(secret) => if let [id, pw, ..] = secret.split('|').collect::<Vec<_>>()[..] { d.pending_join = Some((id.to_string(), pw.to_string(), now + 25000.0)) },
+                discord::Event::JoinRequest(user) => self.notes.borrow_mut().show("One of your Discord friends has requested to join your game. Click here to let them in, or check your discord window for more details!",
+                    [255, 215, 0], 10000.0, Some(format!("discord-accept:{user}")), now, h),
+            }
+        }
+        if d.pending_join.as_ref().is_some_and(|p| now > p.2) { d.pending_join = None }
+        let joinable = self.online.borrow().connected && osm_render::bancho::ME.read().unwrap().is_some();
+        if let Some((id, pw, _)) = d.pending_join.take_if(|_| joinable) {
+            drop(d);
+            self.join_game(&id, &pw, h);
+        }
     }
 
     /// The user panel was clicked (stable's `ShowLocalUserOptions`): signed out, the sign-in panel; signed in, the profile dialog

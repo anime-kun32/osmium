@@ -351,10 +351,12 @@ impl Lobby {
         (sounds, act)
     }
 
-    pub fn draw(&mut self, cv: &mut Canvas, now: f64, matches: &[Listed], user: &dyn Fn(i32) -> Option<UserInfo>, dark: f32) {
+    /// `blackness`: the screen's own sprites darken toward black by this much (stable's 0.6 while joining / creating a game); the
+    /// match list, the filters and the dialogs keep their colours.
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64, matches: &[Listed], user: &dyn Fn(i32) -> Option<UserInfo>, blackness: f32) {
         let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
         let vw = crate::width_scaled(cv.w as f32 / r);
-        // (stable darkens the lobby by 0.6 while joining / creating)
+        let first = cv.cmds.len();
         let a = 1.0;
         if let Some(img) = self.texts.img(&self.l["Lobby_Header"], 24.0, 0, true, h) { put(cv, &img, (0.0, 0.0), (0.0, 0.0), WHITE, a) }
         if let Some(img) = self.texts.img(&self.header2, 12.0, 0, true, h) { put(cv, &img, (170.0, 8.0), (0.0, 0.0), WHITE, a) }
@@ -380,6 +382,11 @@ impl Lobby {
         for b in &self.buttons { b.draw(cv, &self.caps, &mut self.texts, now, a) }
         let na = self.no_matches.at(now);
         if na > 0.0 { if let Some(img) = self.texts.img_wrapped(&self.no_matches_text, 18.0, 1, false, h, Some(400.0)) { put(cv, &img, (vw / 2.0, 180.0), (0.5, 0.5), WHITE, na) } }
+        if blackness > 0.0 {
+            for c in &mut cv.cmds[first..] {
+                match c { Cmd::Sprite { tint: t, .. } => *t = t.map(|v| v * (1.0 - blackness)), Cmd::Tris { rgb, .. } => *rgb = rgb.map(|v| v * (1.0 - blackness)), _ => {} }
+            }
+        }
         // the rows, clipped to the list
         cv.cmds.push(Cmd::Clip(Some([0.0, 75.0 * r, vw * r, 291.0 * r])));
         let rows: Vec<usize> = (0..self.rows.len()).collect();
@@ -393,7 +400,6 @@ impl Lobby {
             self.draw_row(cv, k, &mm, (3.0, y), vw, al, user, now);
         }
         cv.cmds.push(Cmd::Clip(None));
-        let _ = dark;
         // the dialogs over everything
         self.forms.draw(cv, now);
     }

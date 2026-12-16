@@ -134,6 +134,8 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         // the offset wizard: out of song select, which comes back afterwards (stable's callback mode)
         // the beatmap dialog's "Go to map": song select again, on that set (stable forces the mode change)
         if ctx.goto_set.get().is_some() && leaving.is_none() { ctx.reimport.set(true); leaving = Some(None); ctx.fade_out(false) }
+        // a match joined from here (an invite): out to match setup, by way of the menu
+        if ctx.multi_join.get() && leaving.is_none() { leaving = Some(None); ctx.fade_out(false) }
         if ctx.offset_wizard.take() && leaving.is_none() && wizard_ready(ctx, track.as_ref(), h as f32) { wizard = true; leaving = Some(None); ctx.fade_out(false) }
         // a skin preview's play: a plain fade, not song select's play outro
         if leaving.is_none() { if let Some(p) = ctx.preview_play.take() { previewing = true; leaving = Some(Some(p)); ctx.fade_out(false) } }
