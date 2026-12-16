@@ -1045,7 +1045,8 @@ impl Menu {
             for i in 0..self.btn.len() {
                 if self.sp.buttons[i].1 != self.tier { continue }
                 let a0 = self.btn_vis(i, now).0;
-                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: 350.0, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::nxux::on() };
+                // (NXUX: a faster fade, 100 ms)
+                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::nxux::on() { 100.0 } else { 350.0 }, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::nxux::on() };
             }
         }
     }
