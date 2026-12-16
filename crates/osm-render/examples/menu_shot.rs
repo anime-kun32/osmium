@@ -1,4 +1,4 @@
-// dev aid: render the main menu headless. usage: menu_shot <install (unused: assets are built in)> <w> <h> <out.ppm> [ms]
+// dev aid: render the main menu headless. usage: menu_shot <install (unused: assets are built in)> <w> <h> <out.ppm> [ms] (OSM_CLICK_AT below)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{menu::{Audio, Menu, MenuSprites}, skinned::Sprites};
 fn main() {
@@ -38,7 +38,14 @@ fn main() {
     // OSM_BANNER=<file.png>: an online menu image (a hi-res `@2x` one at half scale), loaded at 0 ms
     if let Some(img) = std::env::var_os("OSM_BANNER").and_then(|f| osm_assets::decode_any(&std::fs::read(f).ok()?)) { m.banner_in(std::sync::Arc::new(img), if h >= 800 { 0.5 } else { 1.0 }, None, 0.0) }
     let mut t = 0.0;
-    while t < ms { m.update(t, (40.0, 40.0), 0, &[], (w, h), &audio, false); t += 16.0 }
+    // OSM_CLICK_AT=<ms>: the cookie clicked (a frame's press at the screen's centre) then
+    let click: f64 = std::env::var("OSM_CLICK_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::INFINITY);
+    while t < ms {
+        let press = t >= click && t < click + 16.0;
+        let at = if t >= click { (w as f32 / 2.0, h as f32 / 2.0) } else { (40.0, 40.0) };
+        m.update(t, at, press as i32, &[], (w, h), &audio, false);
+        t += 16.0
+    }
     let mut cv = m.draw(t, (w, h), &sprites);
     // (the game draws this over its overlays)
     if let (Some(_), Some(ms)) = (std::env::var_os("OSM_RELOADED"), m.reveal_since(t)) {

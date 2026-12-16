@@ -444,11 +444,12 @@ impl UserPanel {
 /// Fade from `a0` to 1 (visible) or 0 (hidden) over `fade`, slide from `dx0` to `dx1` over `slide`; like pSprite's FadeIn/FadeOut
 /// and MoveTo, both start from wherever the button was when the change happened. The fade starts `lead` ms (one frame) early.
 #[derive(Clone, Copy, Default)]
-struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, dx0: f32, dx1: f32, /// NXUX: the slide is the hover's OutElastic 580 ms
+struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, dx0: f32, dx1: f32, /// NXUX: no slide; it turns in from
+    /// behind the logo instead (`turn`)
     elastic: bool }
 
-/// NXUX: the hover's move (OutElastic over 580 ms) used for button appearances too; buttons appearing together start this far apart,
-/// in order.
+/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on to flat, on the hover's move (OutElastic
+/// over 580 ms); buttons appearing together start this far apart, in order.
 const NXUX_MOVE_MS: f32 = 580.0;
 const NXUX_STAGGER_MS: f64 = 60.0;
 
@@ -1065,8 +1066,15 @@ impl Menu {
         let to = if b.vis { 1.0 } else { 0.0 };
         // a zero-length fade sets the alpha at once
         let p = if b.fade == 0.0 { 1.0 } else { ((t + b.lead) / (b.fade + b.lead)).clamp(0.0, 1.0) as f32 };
-        let dx = if b.elastic { b.dx0 + (b.dx1 - b.dx0) * out_elastic(t as f32 / NXUX_MOVE_MS) } else { tw(b.dx0, b.dx1, b.since, b.slide, now) };
+        let dx = if b.elastic { b.dx1 } else { tw(b.dx0, b.dx1, b.since, b.slide, now) };
         (b.a0 + (to - b.a0) * p, dx)
+    }
+
+    /// NXUX: how far button `i` is still turned away (rad about its left edge; 0 flat, π/2 edge-on; past 0 on the elastic's overshoot).
+    fn turn(&self, i: usize, now: f64) -> f32 {
+        let b = &self.btn[i];
+        if !b.elastic || !b.vis { return 0.0 }
+        std::f32::consts::FRAC_PI_2 * (1.0 - out_elastic((now - b.since) as f32 / NXUX_MOVE_MS))
     }
 
     /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
@@ -1849,6 +1857,11 @@ impl Menu {
             let (bw, bh) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio, s.img.h as f32 / s.scale as f32 * 0.625 * ratio);
             let x0 = cx + (-100.0 + ox + hov.dx(now)) * ratio;
             let (px, py) = (x0 + bw / 2.0, cy + y * ratio + bh / 2.0);
+            let turn = if self.collapse.is_some() { 0.0 } else { self.turn(i, now) };
+            if turn != 0.0 {
+                for (sp, k) in [(s, a), (over, a * hov.over_a(now))] { turned(cv, sp, x0, py, ratio, turn, k) }
+                continue;
+            }
             // the `-over` sprite (depth 0.81) is drawn over the normal one, which stays at full alpha
             blit(cv, s, px, py, ratio, 0.625, (255, 255, 255), a);
             blit(cv, over, px, py, ratio, 0.625, (255, 255, 255), a * hov.over_a(now));
@@ -1871,6 +1884,24 @@ impl Menu {
         if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::intro_triangles::FLASH_MS) {
             crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, self.rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
         }
+    }
+}
+
+/// NXUX: `sp` (a menu button, its left edge at `x0`, centred on `py`) turned `ang` rad about its left edge, away from the viewer, in
+/// perspective: drawn as thin upright slices, each as tall as its depth makes it (close enough to a true perspective quad at this size).
+fn turned(cv: &mut Canvas, sp: &Sp, x0: f32, py: f32, ratio: f32, ang: f32, alpha: f32) {
+    const SLICES: usize = 32;
+    if alpha <= 0.0 { return }
+    let (bw, bh) = (sp.img.w as f32 / sp.scale as f32 * 0.625 * ratio, sp.img.h as f32 / sp.scale as f32 * 0.625 * ratio);
+    // the eye 600 units in front of the screen
+    let focal = 600.0 * ratio;
+    let (sin, cos) = ang.sin_cos();
+    let at = |u: f32| { let k = focal / (focal + u * bw * sin).max(1.0); (x0 + u * bw * cos * k, k) };
+    for j in 0..SLICES {
+        let (u0, u1) = (j as f32 / SLICES as f32, (j + 1) as f32 / SLICES as f32);
+        let ((sx0, _), (sx1, _), (_, k)) = (at(u0), at(u1), at((u0 + u1) / 2.0));
+        if sx1 - sx0 < 0.01 { continue }
+        cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: (sx0 + sx1) / 2.0, cy: py, w: sx1 - sx0, h: bh * k, ang: 0.0, uv: [u0, 0.0, u1, 1.0], tint: [1.0; 3], alpha, additive: false });
     }
 }
 
