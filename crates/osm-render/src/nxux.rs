@@ -28,7 +28,7 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     if !on() || open <= 0.0 { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
-    let eye = 2.0 * h;
+    let (eye, eye_y) = (2.0 * h, 0.25 * h);
     let unit = h / 480.0;
     let (side, tall, left) = (30.0 * unit * open, 85.0 * unit * open, left + 30.0 * unit * open);
     // pushed back until the right edge is `tall` short of the top and bottom
@@ -36,9 +36,12 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
     let corners = |ang: f32| {
         let (sin, cos) = ang.sin_cos();
-        let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
-        let shift = w - side - at(w, 0.0).0;
-        [at(0.0, 0.0), at(w, 0.0), at(w, h), at(0.0, h)].map(|(x, y)| (x + shift, y))
+        // (seen from level with a point high on the screen, so its top edge runs flatter than its bottom)
+        let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, eye_y + (y - eye_y) * k) };
+        // then moved right to leave `side`, and up or down to centre the right edge again
+        let (tr, br) = (at(w, 0.0), at(w, h));
+        let (sx, sy) = (w - side - tr.0, h / 2.0 - (tr.1 + br.1) / 2.0);
+        [at(0.0, 0.0), tr, br, at(0.0, h)].map(|(x, y)| (x + sx, y + sy))
     };
     // the turn that puts the left edge at `left` (the further it turns, the further right that edge goes)
     let (mut lo, mut hi) = (0.0f32, 80f32.to_radians());
