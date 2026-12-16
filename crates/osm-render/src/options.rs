@@ -25,6 +25,8 @@ const COL: f32 = 274.0;
 const ELEM: f32 = 244.0;
 /// width of an add-on row's settings button, at the row's right end (osmium's own)
 const GEAR_W: f32 = 20.0;
+/// width of NXUX's reset button at a slider's / dropdown's right end (osmium's own)
+const RESET_W: f32 = 16.0;
 
 /// Lighten a colour by `f`.
 fn lighten(c: [u8; 3], f: f32) -> [u8; 3] { let f = f * 0.5; c.map(|v| (v as f32 * (1.0 + 0.5 * f) + 255.0 * f).min(255.0) as u8) }
@@ -1410,20 +1412,25 @@ impl Options {
     }
 
     /// Whether virtual x `mx` is on item `j`'s settings button.
+    /// NXUX's reset button: on sliders and dropdowns that can be reset (not checkboxes, which have only the two values)
+    fn has_reset(&self, j: usize) -> bool { crate::nxux::on() && matches!(&self.items[j].kind, Kind::Slider { .. } | Kind::Drop { reset: true, .. }) && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. }) }
+    fn reset_w(&self, j: usize) -> f32 { if self.has_reset(j) { RESET_W } else { 0.0 } }
+    fn on_reset(&self, j: usize, mx: f32) -> bool { self.has_reset(j) && mx >= 40.0 + self.items[j].x + ELEM - RESET_W }
+
     fn on_gear(&self, j: usize, mx: f32) -> bool { self.items[j].gear.is_some() && mx >= 40.0 + self.items[j].x + ELEM - GEAR_W }
 
     /// slider bar start x and width (virtual)
     fn bar_geom(&mut self, j: usize, h: f32) -> (f32, f32) {
         let label = self.items[j].label.clone();
         let lw = self.tsize(Face::Light, &label, 12.0, h, None).0 + self.star_w(j);
-        (40.0 + self.items[j].x + lw + 5.0, ELEM - lw - 5.0)
+        (40.0 + self.items[j].x + lw + 5.0, ELEM - lw - 5.0 - self.reset_w(j))
     }
 
     /// dropdown box x, top (content coordinates), width
     fn drop_geom(&mut self, j: usize, h: f32) -> (f32, f32, f32) {
         let label = self.items[j].label.clone();
         let lw = self.tsize(Face::Light, &label, 12.0, h, None).0 + self.star_w(j);
-        (40.0 + self.items[j].x + lw + 5.0, self.items[j].y, ELEM - lw - 5.0)
+        (40.0 + self.items[j].x + lw + 5.0, self.items[j].y, ELEM - lw - 5.0 - self.reset_w(j))
     }
 
     /// Option `k` of `n` of the dropdown `d` at `now`: (offset below the header top, alpha), or None when not shown.
@@ -1472,6 +1479,10 @@ impl Options {
             Press::Row(j) => j,
         };
         if mx < 40.0 + self.items[j].x { if !self.is_default(j) { self.reset(j) } return }
+        if self.on_reset(j, mx) {
+            if !self.is_default(j) { self.close_drop(now); self.reset(j); self.items[j].t_click = now; sounds.push(("!click-short-confirm", 1.0)) }
+            return;
+        }
         // an add-on row's settings button (greyed out: does nothing, and doesn't toggle the add-on either)
         if self.on_gear(j, mx) {
             if let Some(Some(sub)) = self.items[j].gear { sounds.push(("!click-short-confirm", 1.0)); self.open_view(sub, now) }
@@ -1830,6 +1841,18 @@ impl Options {
             let alphas = [255u8, 160, 120, 80, 40, 5];
             let img = Arc::new(Image { w: 6, h: 1, rgba: alphas.iter().flat_map(|&al| [255, 186, 0, al]).collect() });
             cv.cmds.push(Cmd::Sprite { img, cx: (x - 5.0 + 6.0) * r, cy: (y - 5.0 + (ih + 10.0) / 2.0) * r, w: 12.0 * r, h: (ih + 10.0) * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: true });
+        }
+        // NXUX's reset button: an undo arrow at the row's right end, dim while the value is the default, pink while hovered
+        if self.has_reset(j) {
+            let changed = !self.is_default(j);
+            let lit = changed && self.hover == Some(j) && self.on_reset(j, self.prev_mouse.0 / r);
+            let cy = if matches!(self.items[j].kind, Kind::Drop { .. }) { y + 7.5 } else { y + ih / 2.0 };
+            if let Some(img) = self.text(Face::Awesome, "\u{f0e2}", 12.0, h, None) {
+                let (iw, gh) = (img.w as f32 / r, img.h as f32 / r);
+                let fl = ((now - self.items[j].t_click) / 400.0).clamp(0.0, 1.0) as f32;
+                let col = if lit { PINK } else { WHITE };
+                self.put(cv, img, x + ELEM - RESET_W / 2.0 - iw / 2.0, cy - gh / 2.0, 0.0, col, if changed { a } else { (0.25 + 0.75 * (1.0 - fl)) * a }, r)
+            }
         }
         match &self.items[j].kind {
             Kind::Section { .. } => {

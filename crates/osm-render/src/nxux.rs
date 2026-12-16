@@ -1,5 +1,5 @@
 //! NXUX, osmium's interface refresh (Options > Special > Graphics > "NXUX", cfg Nxux, off by default; never with `LEGACY=1`).
-//! So far: panels (Options, chat) blur what's behind them.
+//! So far: panels (Options, chat) blur what's behind them; Options' sliders and dropdowns get a reset button at their right end (`options.rs`).
 use crate::draw::{Canvas, Cmd};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 

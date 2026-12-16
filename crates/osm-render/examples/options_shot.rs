@@ -23,6 +23,7 @@ fn main() {
     let mut cv = Canvas::new(w, h, 0x406080);
     if std::env::var_os("OSM_NXUX").is_some() {
         osm_render::nxux::set(true);
+        o.cfg.set("VolumeMusic", "50".into());
         for k in (0..w).step_by(40) { cv.rect(k as f32, 0.0, k as f32 + 20.0, h as f32, [255.0, 200.0, 60.0], 1.0, false) }
     }
     o.draw(&mut cv, t);
