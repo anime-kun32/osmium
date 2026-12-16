@@ -1014,6 +1014,12 @@ impl Scene {
     }
 
     pub(crate) fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) {
+        // (a tag play: another player's objects grey, the own ones in the match's tag colour)
+        if let Some(g) = &self.tag {
+            let from = self.objs.partition_point(|x| x.start < o.start);
+            let ix = (from..self.objs.len()).find(|&i| std::ptr::eq(&self.objs[i], o));
+            if let Some(c) = ix.and_then(|i| g.colours.get(i).copied().flatten()) { return c }
+        }
         crate::combo_colour(if self.beatmap_skin { o.combo_ix } else { o.combo_ix_plain }, self.beatmap_skin && self.bm_colours, &self.bm_combo, sp)
     }
 
@@ -1025,15 +1031,20 @@ impl Scene {
 
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
         let (inp, t, frac) = self.cursor_inputs(t);
-        draw_cursor_frac(cv, sp, &inp, t, frac, self.cursor_smooth, ratio, at, 1.0, f64::NEG_INFINITY..f64::INFINITY)
+        let grey = self.tag.as_ref().zip(self.clock.as_ref()).map_or(0, |(g, c)| g.cursor(c.1).to_bits());
+        CURSOR_GREY.store(grey, std::sync::atomic::Ordering::Relaxed);
+        draw_cursor_frac(cv, sp, &inp, t, frac, self.cursor_smooth, ratio, at, 1.0, f64::NEG_INFINITY..f64::INFINITY);
+        CURSOR_GREY.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The cursor's recent frames and the time to draw them at on the game clock (stable fades the trail and runs the expand on game
     /// time, so DT / HT don't speed them up or slow them down); song time without a clock.
     /// The third value: the clock's fraction of a ms past that time, with `cursor_sub_ms` (else 0: whole ms, as stable's clock).
     fn cursor_inputs(&self, t: i32) -> (std::borrow::Cow<'_, [judge::Input]>, i32, f32) {
-        let inp = &self.judged.inputs;
-        let Some((gc, now)) = &self.clock else { return (inp.into(), t, 0.0) };
+        // (a tag play's cursor is the mouse's, also while the Autoplay stream plays)
+        let mouse = self.tag.as_ref().map(|g| g.live.lock().unwrap().cursor.clone());
+        let Some((gc, now)) = &self.clock else { return (mouse.map_or_else(|| (&self.judged.inputs[..]).into(), Into::into), t, 0.0) };
+        let inp = mouse.as_deref().unwrap_or(&self.judged.inputs);
         // the trail's 500 ms and the expand's look-back (1000 + 200 ms) of game time, and the frame before
         let from = inp.partition_point(|i| i.t < gc.song_at(now - 1500.0)).saturating_sub(1);
         // (and the next one: a replay's cursor is between two frames; a smoothed path needs the one after too)
@@ -1935,7 +1946,9 @@ impl Scene {
         let w = cv.w;
         // HUD score + accuracy, eased toward the real values (`score_display_at`): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
         // constant spacing on, FontScoreOverlap (0 by default)
-        let score = self.judged.score_display_at(t).round() as i64;
+        // (a tag play shows the team's combined score)
+        let tag = self.tag.as_ref().map(|g| g.score(t));
+        let score = tag.map_or_else(|| self.judged.score_display_at(t), |s| s.0).round() as i64;
         let vw = w as f32 / ratio;
         let fixed = |s: &str| text_layout(&sp.font, s, true, sp.ini.overlap("ScoreOverlap") as f32);
         // score, accuracy, combo, mod icons, the bar / pie and the break rank letter are in the Player's interface layer, which fades
@@ -1946,7 +1959,7 @@ impl Scene {
         let lazer_score = self.places(sp, Hud::Score).iter().any(|p| matches!(p, Place::At(_)));
         let score_text = if lazer_score { format!("{score:06}") } else { format!("{score:08}") };
         for (kind, text, y, mult, margin) in [(Hud::Score, score_text, 0.0, 0.96 * 0.625, [10.0, 0.0, 10.0, 0.0]),
-            (Hud::Accuracy, format!("{:05.2}%", self.judged.accuracy_display_at(t)), acc_y, 0.96 * 0.6 * 0.625, [17.0, 9.0, 17.0, 9.0])] {
+            (Hud::Accuracy, format!("{:05.2}%", tag.map_or_else(|| self.judged.accuracy_display_at(t), |s| s.1)), acc_y, 0.96 * 0.6 * 0.625, [17.0, 9.0, 17.0, 9.0])] {
             let (l, from) = (fixed(&text), cv.cmds.len());
             hud_text_l(cv, &l, (vw - 6.0) * ratio, y * ratio, ratio, mult, true, (255, 255, 255), layer_a);
             let k = mult * ratio;
@@ -2586,7 +2599,11 @@ fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32,
     if let Some(k) = object_boost() { cv.cmds.insert(from, Cmd::Boost(k)) }
     let brighten_cursor = |cv: &mut Canvas| { let k = object_dim(); if k != 1.0 { let n = cv.cmds.len(); brighten(cv, from..n, k) } if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) } };
     if a <= 0.001 { return brighten_cursor(cv) }
+    let n0 = cv.cmds.len();
     cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t) * size, cursor_angle(sp, t, 0), a);
+    // (a tag play greys the cursor while the others play)
+    let grey = CURSOR_GREY.load(std::sync::atomic::Ordering::Relaxed);
+    if grey != 0 { let k = f32::from_bits(grey); for c in &mut cv.cmds[n0..] { if let Cmd::Sprite { tint, .. } = c { *tint = tint.map(|v| v * k) } } }
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, size, 0.0, a) }
     brighten_cursor(cv)
 }
@@ -2753,6 +2770,8 @@ static CURSOR_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 pub fn set_cursor_size(v: f32) { CURSOR_SIZE.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed) }
 fn cursor_size() -> f32 { f32::from_bits(CURSOR_SIZE.load(std::sync::atomic::Ordering::Relaxed)) }
 /// The cursor's trail is drawn (osmium's "Cursor trail" option, cfg CursorTrail; stable always draws it): on by default.
+/// the play cursor's colour factor while it's drawn (f32 bits; 0: white)
+static CURSOR_GREY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static CURSOR_TRAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Turns the cursor trail on / off (osmium's option; with `extras` off it stays on, as in stable).
 pub fn set_cursor_trail(on: bool) { CURSOR_TRAIL.store(on || !crate::extras::enabled(), std::sync::atomic::Ordering::Relaxed) }

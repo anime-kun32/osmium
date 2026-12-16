@@ -249,6 +249,7 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
     let t0 = Instant::now();
     let me = || osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
     let mut ms = MatchSetup::new(&ctx.skin(), ctx.builtin, |k| ctx.opts.borrow().l(k));
+    ms.set_tag_colour(ctx.multi.borrow().tag_colour);
     {
         let mut s = ctx.multi.borrow_mut();
         if s.status == Status::Playing { s.status = Status::Setup }
@@ -465,6 +466,7 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
                 }
                 // (stable's `pause`: the message says what the click is about to do)
                 Act::User => { drop(s); ctx.user_panel(false); s = ctx.multi.borrow_mut(); vec![] }
+                Act::TagColour(c) => { s.tag_colour = c; vec![] }
                 Act::Pause => {
                     music_paused = !music_paused;
                     if let Some(e) = engine.as_ref() { e.pause(music_paused) }

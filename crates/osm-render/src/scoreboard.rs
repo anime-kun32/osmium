@@ -94,7 +94,15 @@ struct TeamOverlay {
 
 /// The match board's own state: the options, an update waiting (a frame came in), the last re-sort, the "#n" text (and when it faded
 /// out), the hit icons that were replaced, the hit icon sprites.
-struct Vs { opts: VsOpts, pending: bool, last: f64, text: String, text_gone: Option<f64>, old_hits: Vec<Hit>, hits: HashMap<String, Sp>, skip: Option<Sp> }
+struct Vs { opts: VsOpts, pending: bool, last: f64, text: String, text_gone: Option<f64>, old_hits: Vec<Hit>, hits: HashMap<String, Sp>, skip: Option<Sp>, tag: Option<TagBoard> }
+
+/// A tag match's board (stable's tag scoreboard): rows keep their order and show no place; the playing row is bright green, the rest
+/// dark, and an arrow (`arrow-generic`, else `play-warningarrow`, half size, swinging 150 ↔ 170 right of the corner) points at it.
+/// `red`: the own team is red (the arrow on the right, unflipped); the arrow's y and alpha; when its swing started.
+struct TagBoard { arrow: Option<Sp>, red: bool, y: Tween<f32>, alpha: Tween<f32>, t0: f64 }
+
+const TAG_ACTIVE: [f32; 4] = [163.0, 222.0, 69.0, 160.0];
+const TAG_INACTIVE: [f32; 4] = [89.0, 122.0, 36.0, 160.0];
 
 impl Entry {
     fn new(name: &str, score: i32, combo: i32, rank: i32, tracking: bool, order: usize) -> Self {
@@ -240,11 +248,42 @@ impl Scoreboard {
             let zero = if opts.scoring == 1 { "00.00%" } else { "00000000" };
             b.team = Some(TeamOverlay { current: [0.0; 2], shown: [0.0; 2], text: [zero.into(), zero.into()], metre: Tween::fixed(0.0), t0: now, last_blue: None, hidden: None, crown });
         }
-        b.vs = Some(Vs { opts, pending: false, last: f64::MIN, text: String::new(), text_gone: None, old_hits: vec![], hits, skip: find("multi-skipped") });
+        b.vs = Some(Vs { opts, pending: false, last: f64::MIN, text: String::new(), text_gone: None, old_hits: vec![], hits, skip: find("multi-skipped"), tag: None });
         (b.rows, b.input_count, b.last_tracking_pos) = (shown.max(1), input_count, 0);
         b.reorder(now, h);
         Some(b)
     }
+
+    /// Makes a match's board a tag match's (`red`: the own team is red); no row is playing yet.
+    pub fn into_tag(&mut self, skin: &SkinLookup, red: bool, now: f64, h: f32) {
+        let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let Some(vs) = &mut self.vs else { return };
+        vs.tag = Some(TagBoard { arrow: builtin("arrow-generic").or_else(|| builtin("play-warningarrow")), red, y: Tween::fixed(-100.0), alpha: Tween::fixed(1.0), t0: now });
+        self.reposition(now, h);
+        self.tag_active(None, now);
+    }
+
+    /// The row playing now (`SetActivePlayer`; None: nobody): its background bright, the others dark (70 ms), the arrow moving to it
+    /// over 100 ms and fading in over 50 (with nobody it fades out over 500).
+    pub fn tag_active(&mut self, slot: Option<u8>, now: f64) {
+        let mut y = None;
+        for e in &mut self.entries {
+            let on = slot.is_some() && e.vs.as_ref().map(|v| v.slot) == slot;
+            if on { y = Some(e.pos.to.1) }
+            e.colour.to(if on { TAG_ACTIVE } else { TAG_INACTIVE }, now, 70.0, false);
+        }
+        let Some(t) = self.vs.as_mut().and_then(|v| v.tag.as_mut()) else { return };
+        match y {
+            Some(y) => { t.y.to(y + SPACING / 2.0 - 6.0, now, 100.0, true); t.alpha.to(1.0, now, 50.0, false) }
+            None => t.alpha.to(0.0, now, 500.0, false),
+        }
+    }
+
+    /// Everyone plays (a spinner, `SetActiveAll`): every row bright.
+    pub fn tag_active_all(&mut self, now: f64) { for e in &mut self.entries { e.colour.to(TAG_ACTIVE, now, 70.0, false) } }
+
+    /// The "#n" text's place shows this instead (a tag match: the playing player's name).
+    pub fn vs_set_text(&mut self, s: String) { if let Some(vs) = &mut self.vs { vs.text = s } }
 
     fn vs_row(&mut self, slot: u8) -> Option<&mut Entry> { self.entries.iter_mut().find(|e| e.vs.as_ref().is_some_and(|v| v.slot == slot)) }
 
@@ -269,7 +308,7 @@ impl Scoreboard {
         (e.score, e.combo) = (f.score, f.combo as i32);
         let a = e.colour.to[3];
         let colour = if !f.pass { Some([80.0, 80.0, 80.0, a]) } else if f.hp > 0 { Some([(200i32 - f.hp as i32) as u8 as f32, 20.0, f.hp as f32, a]) } else { None };
-        if let Some(c) = colour { e.colour.to(c, now, 50.0, false) }
+        if let (Some(c), false) = (colour, self.vs.as_ref().is_some_and(|v| v.tag.is_some())) { e.colour.to(c, now, 50.0, false) }
         set_passing(v, f.pass, now);
         let Some(p) = prev else { return };
         let total = |f: &osm_db::ScoreFrame| f.n300 as i32 + f.n100 as i32 + f.n50 as i32 + f.miss as i32 + match mode { 2 => f.katu as i32, 3 => f.geki as i32 + f.katu as i32, _ => 0 };
@@ -385,6 +424,15 @@ impl Scoreboard {
         self.reposition(now, h);
     }
 
+    /// To the tag results screen (`RankingTagCoop.InitializeSpecifics`): the corner moves to (515, 120) (centred on a wide screen), the
+    /// arrow goes, every row shows, the layer at full alpha.
+    pub fn to_tag_results(&mut self, vw: f32, now: f64, h: f32) {
+        self.to_results(vw, now, h);
+        self.top_left = (515.0 + (crate::width_scaled(vw) - 640.0) / 2.0, 120.0);
+        self.reposition(now, h);
+        for e in &mut self.entries { e.pos = Tween::fixed(e.pos.to); e.alpha = Tween::fixed(e.alpha.to) }
+    }
+
     /// The row (slot) under the mouse (virtual), its background's box with origin (26, 20).
     pub fn row_at(&self, m: (f32, f32), vw: f32, now: f64) -> Option<u8> {
         let bg = self.bg.as_ref()?;
@@ -444,7 +492,7 @@ impl Scoreboard {
     /// outside breaks unless always visible); with a frame waiting and 1 s since the last, re-sort, but only from 10 s past the first
     /// object's end (until then the text says "..."; a team match's names the team in front instead of the own place).
     #[allow(clippy::too_many_arguments)]
-    pub fn update_versus(&mut self, now: f64, audio_t: i32, first_end: i32, in_break: bool, over: bool, h: f32) {
+    pub fn update_versus(&mut self, now: f64, audio_t: i32, first_end: i32, in_break: bool, over: bool, tag_text: Option<String>, h: f32) {
         // the team displays roll toward their values (`ScoreDisplay.Update`): score by 0.75, accuracy by 0.5 per 60 Hz frame
         let frames = (now - self.last_now).max(0.0) / (1000.0 / 60.0);
         let accuracy = self.vs.as_ref().is_some_and(|v| v.opts.scoring == 1);
@@ -476,7 +524,8 @@ impl Scoreboard {
         let team = self.team.is_some().then(|| if self.team_winner() == 1 { "Blue" } else { "Red" });
         let vs = self.vs.as_mut().unwrap();
         if moved || vs.text == "..." {
-            vs.text = team.map_or_else(|| format!("#{place}"), Into::into);
+            // (a tag match names the playing player, team VS the team in front, else the own place)
+            vs.text = tag_text.or_else(|| team.map(Into::into)).unwrap_or_else(|| format!("#{place}"));
         }
         vs.pending = false;
     }
@@ -536,6 +585,8 @@ impl Scoreboard {
     /// `Reorder`: sort (score down, then name, then creation; a match's rows: team, passing first, the win condition), a burst + white
     /// flash when the player moved up, then `Reposition`. True when the player's place changed.
     fn reorder(&mut self, now: f64, h: f32) -> bool {
+        // (a tag board keeps its order)
+        if self.vs.as_ref().is_some_and(|v| v.tag.is_some()) { return false }
         let scoring = self.vs.as_ref().map(|v| v.opts.scoring);
         self.entries.sort_by(|a, b| {
             let by_win = match (&a.vs, &b.vs) {
@@ -596,13 +647,14 @@ impl Scoreboard {
     fn reposition_vs(&mut self, now: f64, h: f32) {
         let me = self.entries.iter().position(|e| e.tracking).unwrap_or(0);
         let first = me.saturating_sub(self.rows - 1);
+        let tag = self.vs.as_ref().is_some_and(|v| v.tag.is_some());
         let (mut left, mut right) = (0, 0);
         for i in 0..self.entries.len() {
             let on_right = self.entries[i].vs.as_ref().is_some_and(|v| v.team == 2);
             let slot = if on_right { right } else { left };
             let shown = i >= first && slot < self.rows;
             let e = &mut self.entries[i];
-            if e.vs.as_ref().is_some_and(|v| v.passing) { e.rank = i as i32 + 1 }
+            if e.vs.as_ref().is_some_and(|v| v.passing) { e.rank = if tag { 0 } else { i as i32 + 1 } }
             let dest = (self.top_left.0 + VS_OFFSET, self.top_left.1 + SPACING * slot as f32);
             if e.visible != shown { e.alpha.to(if shown { 1.0 } else { 0.0 }, now, 600.0, false) }
             e.pos.to(dest, now, 600.0, true);
@@ -800,6 +852,16 @@ impl Scoreboard {
             }
         }
         if let Some(t) = &self.team { self.draw_team(cv, sp, t, vw, now) }
+        // the tag arrow (yellow-green), swinging 170 → 150 (ease in) and back (ease out) every 600 ms
+        if let Some((t, Some(sp))) = self.vs.as_ref().and_then(|v| v.tag.as_ref()).filter(|_| !self.results).map(|t| (t, t.arrow.as_ref())) {
+            let a = t.alpha.at(now) * la;
+            let p = ((now - t.t0).max(0.0) % 600.0) as f32;
+            let x = self.top_left.0 + if p < 300.0 { 170.0 - 20.0 * (p / 300.0).powi(2) } else { 150.0 + 20.0 * ease_out((p - 300.0) / 300.0) };
+            let x = if t.red { vw - x } else { x };
+            let n = cv.cmds.len();
+            if a > 0.0 { sprite(cv, sp, x * r, t.y.at(now) * r, r, 0.625 * 0.5, 0.0, (154, 205, 50), a, false) }
+            if let (false, Some(Cmd::Sprite { uv, .. })) = (t.red, cv.cmds.get_mut(n)) { *uv = [uv[2], uv[1], uv[0], uv[3]] }
+        }
         if let Some((s, t0)) = &self.status {
             let a = (1.0 - (now - t0) as f32 / 6000.0).max(0.0) * la;
             if let Some(img) = self.text_img(s, 12.0, true, h).filter(|_| a > 0.0) {
@@ -849,9 +911,9 @@ mod tests {
         b.vs_frame(1, &f(300, true), 0.0);
         b.vs_frame(2, &f(900, false), 0.0);
         // before 10 s past the first object: "..." and no re-sort
-        b.update_versus(16.7, 5000, 1000, false, false, 480.0);
+        b.update_versus(16.7, 5000, 1000, false, false, None, 480.0);
         assert_eq!(b.vs.as_ref().unwrap().text, "...");
-        b.update_versus(2000.0, 12000, 1000, false, false, 480.0);
+        b.update_versus(2000.0, 12000, 1000, false, false, None, 480.0);
         let order: Vec<_> = b.entries.iter().map(|e| e.name.clone()).collect();
         // the failed player sorts last despite the best score
         assert_eq!(order, ["p0", "p1", "p2"]);
@@ -861,7 +923,7 @@ mod tests {
         assert_eq!(b.entries[0].colour.to[..3], [0.0, 20.0, 200.0]);
         // ties share a place
         b.vs_frame(1, &f(500, true), 2100.0);
-        b.update_versus(3200.0, 13000, 1000, false, false, 480.0);
+        b.update_versus(3200.0, 13000, 1000, false, false, None, 480.0);
         assert_eq!(b.vs_place(), 1);
     }
 
@@ -885,8 +947,27 @@ mod tests {
         b.vs_failed(0, 20.0);
         assert!(b.team_failed(1));
         // the displays roll toward the totals
-        b.update_versus(1000.0, 0, 0, false, false, 480.0);
+        b.update_versus(1000.0, 0, 0, false, false, None, 480.0);
         assert_eq!(b.team.as_ref().unwrap().text[1], "00000500");
+    }
+
+    #[test]
+    fn tag_board_keeps_its_order_and_marks_the_playing_row() {
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false };
+        let rows = (0..3).map(|i| VsRow { slot: i, name: format!("p{i}"), team: 0, mods: 0 }).collect();
+        let mut b = Scoreboard::versus(&skin, &[], rows, 1, 3, VsOpts { scoring: 0, mode: 0, team: false }, (0.0, 150.0), true, 0.0, 480.0).unwrap();
+        b.into_tag(&skin, false, 0.0, 480.0);
+        let f = |score: i32| osm_db::ScoreFrame { score, pass: true, hp: 200, n300: 1, combo: 1, ..Default::default() };
+        b.vs_frame(2, &f(900), 0.0);
+        // (within 10 s of the first object's end the text waits as "...", then names the playing player)
+        b.update_versus(5000.0, 5000, 0, false, false, Some("p2".into()), 480.0);
+        b.update_versus(20000.0, 20000, 0, false, false, Some("p2".into()), 480.0);
+        assert_eq!(b.vs_order().iter().map(|o| o.0).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!(b.entries.iter().all(|e| e.rank == 0));
+        assert_eq!(b.vs.as_ref().unwrap().text, "p2");
+        b.tag_active(Some(2), 100.0);
+        assert_eq!(b.entries[2].colour.at(1000.0), TAG_ACTIVE);
+        assert_eq!(b.entries[0].colour.at(1000.0), TAG_INACTIVE);
     }
 
     #[test]

@@ -103,7 +103,7 @@ impl Recorder {
             if self.ghosts.last().is_none_or(|g| t > g.time) {
                 let n = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
                 self.ghosts.push(last.map_or(ScoreFrame { time: t, pass: !failed, v2, ..Default::default() }, |e| ScoreFrame { time: t, n300: n(e.n300), n100: n(e.n100), n50: n(e.n50),
-                    geki: n(e.geki), katu: n(e.katu), miss: n(e.miss), score: e.score, max_combo: n(self.max_combo), combo: n(e.combo), perfect: false, hp: e.hp.clamp(0.0, 255.0) as u8, pass: !failed, v2 }));
+                    geki: n(e.geki), katu: n(e.katu), miss: n(e.miss), score: e.score, max_combo: n(self.max_combo), combo: n(e.combo), perfect: false, hp: e.hp.clamp(0.0, 255.0) as u8, pass: !failed, v2, tag: 0 }));
             }
         }
         if failed { return changed }

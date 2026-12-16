@@ -47,7 +47,7 @@ fn main() {
             board.vs_frame(slot, &osm_db::ScoreFrame { score: sc.score, pass: true, hp: 200, n300: sc.n300 as u16, n100: sc.n100 as u16, miss: sc.miss as u16, combo: 5, max_combo: sc.max_combo as u16, ..Default::default() }, 0.0);
             scores.insert(slot, (sc, true));
         }
-        rk = rk.into_versus(ranking::VsResults { board, scores, match_mods: 0, played_at: "23/11/14 10:13:20".into(), team_mode: true, tag_team: false }, &skin, &b, 0.0, (w, h));
+        rk = rk.into_versus(ranking::VsResults { board, scores, match_mods: 0, played_at: "23/11/14 10:13:20".into(), team_mode: true, tag_team: false, tag: false }, &skin, &b, 0.0, (w, h));
     }
     let online = std::env::var_os("OSM_ONLINE").is_some();
     let notches: f32 = std::env::var("OSM_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);

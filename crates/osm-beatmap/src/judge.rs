@@ -462,6 +462,9 @@ pub struct CatchOpts { pub combo_colours: usize }
 /// K1 held (stable's left button, which the dash key also presses). A catch replay's frames hold the catcher's x and the buttons.
 pub const CATCH_LEFT: i32 = 1 << 20;
 pub const CATCH_RIGHT: i32 = 1 << 21;
+/// A tag play's input bit (`Input::keys`): this frame comes from the Autoplay stream that plays the other players' objects (stable's
+/// replay mode during a tag match), so a click may hit any object, not only the scorable ones.
+pub const TAG_AUTO: i32 = 1 << 22;
 
 /// How a mania play is set up: the relative scroll speed (`mania::relative_speed`) and the skin's hit position set how early notes come
 /// into range; the stage split and special style shape the columns; `seed` drives the Random mod.
@@ -522,9 +525,14 @@ struct Run {
     target: Option<TargetRun>, aim: Option<(f32, f32)>,
     /// osu!(lazer)'s rules in place of stable's (the Lazer mod)
     lazer: Option<Box<lazer::Lazer>>,
+    /// a tag play's objects that belong to another player (their results add no score or counts; empty: all scorable), and whether
+    /// this step's input is the Autoplay stream (`TAG_AUTO`)
+    unscorable: Vec<bool>, auto: bool,
 }
 
 impl Run {
+    fn scorable(&self, oi: usize) -> bool { !self.unscorable.get(oi).copied().unwrap_or(false) }
+
     fn relax(&self) -> bool { self.mods & score::Mods::RELAX != 0 }
     fn autopilot(&self) -> bool { self.mods & score::Mods::RELAX2 != 0 }
 
@@ -547,7 +555,10 @@ impl Run {
         };
         let mut pts = base_points(code);
         if hit_family { pts = score::hit_score(pts, self.combo, self.dm, self.mm); }
-        self.score += pts;
+        // another tag player's object: combo and HP as usual, its score and counts don't add up
+        let scorable = self.scorable(oi);
+        let counts = counts && scorable;
+        if scorable { self.score += pts }
         let mut sd_fail = false;
         if flag3 {
             if code > 0 { self.combo += 1 } else { self.combo = 0; sd_fail = self.mods & 0x20 != 0 }
@@ -574,7 +585,7 @@ impl Run {
                 _ => {}
             }
         }
-        if let Some(v) = self.v2.as_mut() { v.add(code, flag3) }
+        if let Some(v) = self.v2.as_mut().filter(|_| scorable) { v.add(code, flag3) }
         let score = self.v2.as_ref().map_or(self.score, |v| v.total(self.n));
         let o = &self.objs[oi];
         // a slider's result sits at its end position; its head / ticks / repeats / end at the ball sprite (stable pans their sounds by the
@@ -656,7 +667,7 @@ impl Run {
         let hi = self.objs.partition_point(|o| o.start - self.preempt <= t);
         let Some(i) = (0..hi).find(|&i| {
             let o = &self.objs[i];
-            !o.spinner && !o.judged && t <= o.start + self.w[2] && (p.0 - o.pos.0).powi(2) + (p.1 - o.pos.1).powi(2) <= r2
+            !o.spinner && !o.judged && t <= o.start + self.w[2] && (p.0 - o.pos.0).powi(2) + (p.1 - o.pos.1).powi(2) <= r2 && (self.auto || self.scorable(i))
         }) else { return };
         // gating
         if self.objs[i].slider.is_none() && i > 0 {
@@ -1216,7 +1227,7 @@ impl Session {
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: Default::default(), spins: vec![], shakes: Default::default(), tracking: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
-            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay_to_end: opts.replay_to_end, test: opts.test, continuous: opts.continuous, emptied: None, lazer: lz };
+            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay_to_end: opts.replay_to_end, test: opts.test, continuous: opts.continuous, emptied: None, lazer: lz, unscorable: vec![], auto: false };
         let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default(), shared_lazer: Default::default(), lazer_frames: false };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
@@ -1329,6 +1340,12 @@ impl Session {
     }
     /// The song was seeked from `from` to `to` (intro skip): the HP display's intro fill takes the whole jump in one frame.
     pub fn skip(&mut self, from: i32, to: i32) { self.skips.push((from, to)) }
+    /// A tag play: the objects (by index) other players play; their results don't count towards the score.
+    pub fn set_unscorable(&mut self, v: Vec<bool>) { self.r.unscorable = v }
+    /// The osu! hit windows (300, 100, 50) in ms.
+    pub fn hit_windows(&self) -> [i32; 3] { self.r.w }
+    /// An osu! object was judged (a slider: at its end; stable's `IsHit`).
+    pub fn judged(&self, oi: usize) -> bool { self.r.objs.get(oi).is_some_and(|o| o.judged) }
     pub fn events(&self) -> &[Event] { if let Some(c) = &self.catch { return &c.j.events } if let Some(c) = &self.taiko { return &c.j.events } self.mania.as_ref().map_or(&self.r.events, |m| &m.j.events) }
     /// ScoreV2's (combo portion, bonus portion) so far (stable's `ScoreProcessor.ComboPortion` / `BonusPortion`; mania has no bonus);
     /// None with classic scoring.
@@ -1477,6 +1494,7 @@ impl Session {
             if r.lnew || r.rnew { r.held = true } else if btn == 0 { r.held = false }
             r.prev_btn = btn;
             (r.replay, r.frame, r.sixty) = (self.replay, frame_pos.is_some(), live_sixty.unwrap_or(sixty));
+            r.auto = self.replay || self.prev_keys & TAG_AUTO != 0;
             if self.k >= inputs.len() { r.replay_to_end = true }
             r.update += 1;
             if r.lazer.is_some() {
@@ -1836,6 +1854,26 @@ mod tests {
                 assert!(whole.disp.ends_with(&full.disp) && (full.disp.len() >= 60 || full.disp.len() == whole.disp.len()), "at {t}");
             }
             assert!(s.events().iter().any(|e| e.code == MISS) && s.events().len() >= 60);
+        }
+    }
+
+    #[test]
+    fn tag_objects_of_others_add_combo_but_no_score() {
+        // two circles, the second another tag player's: a live click can't hit it, the Autoplay stream's can (combo, no score / counts)
+        let bm = crate::parse("osu file format v14\n[General]\nAudioLeadIn: 0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,192,2000,1,0\n400,192,3000,5,0\n");
+        for auto in [false, true] {
+            let mut s = Session::new(&bm, 0, Opts::default());
+            s.set_unscorable(vec![false, true]);
+            let k = if auto { TAG_AUTO } else { 0 };
+            for i in [Input { t: 1990, x: 100.0, y: 192.0, keys: 1 }, Input { t: 2010, x: 100.0, y: 192.0, keys: 0 }, Input { t: 2990, x: 400.0, y: 192.0, keys: 1 | k }, Input { t: 3010, x: 400.0, y: 192.0, keys: k }] {
+                s.push(i);
+                s.advance_to(i.t + 1);
+            }
+            s.advance_to(s.t_end);
+            let e = s.events().to_vec();
+            let last = e.last().unwrap();
+            assert_eq!((last.n300, last.miss, last.score), (1, 0, 300), "auto {auto}");
+            assert_eq!(last.combo, if auto { 2 } else { 0 });
         }
     }
 

@@ -94,6 +94,7 @@ pub mod replay_overlay;
 pub mod select;
 pub mod skinned;
 pub mod skip;
+pub mod tag;
 pub mod starcalc;
 pub mod sparkles;
 pub mod slider_body;
@@ -225,7 +226,9 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// an osu!catch play's playfield (None: osu!)
     catch: Option<catch::CatchScene>,
     /// an osu!taiko play's playfield (None: osu!)
-    taiko: Option<taiko::TaikoScene> }
+    taiko: Option<taiko::TaikoScene>,
+    /// a tag match's play: the objects' colours, the cursor's grey, the team's score on the HUD
+    pub tag: Option<std::sync::Arc<tag::Look>> }
 
 /// `Scene::object_info`: per object (start, end, slider, spinner) and its colour indices; the beatmap's combo colours.
 #[derive(Clone, Default)]
@@ -382,7 +385,7 @@ impl Scene {
         let target = bm.target.as_ref().map(|_| objs.iter().map(|o| osm_beatmap::slider::beat_length_at(&bm.timing_points, o.start as f64, false) as i32).collect());
         let mut scene = Self { objs, judged, smoke_last, follow_ix, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, snaking_out: false, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, cursor_sub_ms: false, cursor_smooth: false, ruleset_hud_off: false, interface: true, break_interface: vec![], lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, mod_half: 0, flashlight: None, knob_scale: None, completed: None, frozen: None, draws: Default::default(), mania: None, catch: None, taiko: None,
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, mod_half: 0, flashlight: None, knob_scale: None, completed: None, frozen: None, draws: Default::default(), mania: None, catch: None, taiko: None, tag: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() };
         scene.ev = scene.event_cache();
@@ -555,6 +558,8 @@ impl Scene {
     /// first object, not failed, with more than 5 results judged; the grade as of the break start by the normal rule (never F there). None with
     /// Cinema or on the tutorial.
     /// Warning arrows shown at `t` (100 ms on / 100 off per blink).
+    /// The warning arrows' flashes (start, blinks) replaced (a tag play's turns).
+    pub fn set_warnings(&mut self, v: Vec<(i32, i32)>) { self.warnings = v }
     pub fn warning_on(&self, t: i32) -> bool { self.warnings.iter().any(|&(s, n)| t >= s && (t - s) / 200 < n && (t - s) % 200 < 100) }
 
     /// This frame's interface toggle at song `t`: breaks that have begun keep the value they began with.

@@ -86,7 +86,9 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     });
     // (the match's own score: passed unless the bar ever emptied)
     let vs_pass = vs.as_ref().and_then(|v| v.board.vs_own().and_then(|(slot, _)| v.scores.get(&slot)).map(|x| x.1)).unwrap_or(true);
-    let vs_log = vs.as_ref().map(|v| (v.board.vs_place(), v.board.vs_order().len()));
+    // (the tag results neither log the place nor keep the score: stable's tag play isn't submitted)
+    let vs_tag = vs.as_ref().is_some_and(|v| v.tag);
+    let vs_log = vs.as_ref().filter(|v| !v.tag).map(|v| (v.board.vs_place(), v.board.vs_order().len()));
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying || vs_on, !j.inputs.is_empty() && !vs_on, bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup.filter(|_| !vs_on) });
     if let Some(v) = vs { rk = rk.into_versus(v, &ctx.skin(), ctx.builtin, now, { let (w, h) = win.get_size(); (w, h) }) }
     rk.shared_dark = true;
@@ -103,7 +105,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, false, h) } else if let Some(b) = auto_osr { ctx.start_render(b, &s_title, "osu!", false, h) };
     let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, &render, false, None, net.filter(|_| !vs_on));
     // a match's own score is kept at once (`loadLocalUserScore` without the dialog), unless the bar ever emptied
-    if vs_on && vs_pass && local_rank > -1 { if let Some(p) = &local { if let Err(e) = scores::save_local(ctx.inst, p) { eprintln!("osmium: couldn't save the score: {e}") } } }
+    if vs_on && vs_pass && !vs_tag && local_rank > -1 { if let Some(p) = &local { if let Err(e) = scores::save_local(ctx.inst, p) { eprintln!("osmium: couldn't save the score: {e}") } } }
     // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
     // online favourite is added when ticked, and the score kept under the name in its box, exported too when "Save replay" is ticked
     if rk.medals_seen() {

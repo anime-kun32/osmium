@@ -298,8 +298,9 @@ pub struct Ranking {
 }
 
 /// What the versus results show: the match's board (moved from the play), each player's score (by slot; passed or not), the match's
-/// mods, when the match was played ("yy/MM/dd hh:mm:ss"), team mode (no winner banner).
-pub struct VsResults { pub board: crate::scoreboard::Scoreboard, pub scores: HashMap<u8, (Score, bool)>, pub match_mods: i32, pub played_at: String, pub team_mode: bool, pub tag_team: bool }
+/// mods, when the match was played ("yy/MM/dd hh:mm:ss"), team mode (no winner banner), tag team VS, a tag match (stable's tag results: only the
+/// own score, the board at (515, 120) and not clickable, the solo grade, the mods along the bottom).
+pub struct VsResults { pub board: crate::scoreboard::Scoreboard, pub scores: HashMap<u8, (Score, bool)>, pub match_mods: i32, pub played_at: String, pub team_mode: bool, pub tag_team: bool, pub tag: bool }
 
 /// The versus results' own parts: the results, the shown player's slot and whether that score passed, the winner banner and avatar,
 /// the mod icons of the shown score (from when), the hint line.
@@ -461,12 +462,12 @@ impl Ranking {
             let (failed, winner) = ([r.board.team_failed(1), r.board.team_failed(2)], r.board.team_winner());
             team::TeamView::new(&r.board.vs_rows(), &r.scores, failed, winner, r.tag_team, skin, self.bold.as_ref(), now, h as f32)
         });
-        r.board.to_results(vw, now, h as f32);
+        if r.tag { r.board.to_tag_results(vw, now, h as f32) } else { r.board.to_results(vw, now, h as f32) }
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let order = r.board.vs_order();
-        let winner = (!r.team_mode && order.len() > 1 && order[0].1 != order[1].1).then(|| (get("ranking-winner"), r.board.vs_avatar_of(order[0].0)));
+        let winner = (!r.team_mode && !r.tag && order.len() > 1 && order[0].1 != order[1].1).then(|| (get("ranking-winner"), r.board.vs_avatar_of(order[0].0)));
         let own = r.board.vs_own().map_or(0, |o| o.0);
-        let hint = self.bold.as_ref().and_then(|f| crate::select::text_image(f, "Click a player tab to view their score! Hit F2 to export your replay.", 14.0 * h as f32 / 768.0 * 4.0 / 3.0)).map(Arc::new);
+        let hint = self.bold.as_ref().filter(|_| !r.tag).and_then(|f| crate::select::text_image(f, "Click a player tab to view their score! Hit F2 to export your replay.", 14.0 * h as f32 / 768.0 * 4.0 / 3.0)).map(Arc::new);
         self.vs = Some(VsView { r, shown: own, pass: true, winner, mods: vec![], mods_at: now, hint, team });
         self.show_player(own, skin, res, now, h as f32);
         self
@@ -475,14 +476,18 @@ impl Ranking {
     /// `LoadScore` for a player's row: their score (the match's mods added) takes the panel; the rows snap back, theirs slides out.
     pub fn show_player(&mut self, slot: u8, skin: &SkinLookup, res: &[&Resources], now: f64, h: f32) {
         let Some(v) = self.vs.as_mut() else { return };
-        v.r.board.select_row(slot, now, h);
+        // (the tag results' rows don't move: the own score shows)
+        if !v.r.tag { v.r.board.select_row(slot, now, h) }
         // (team VS's results load no score for a row)
         if v.team.is_some() { return }
         let Some((mut sc, pass)) = v.r.scores.get(&slot).cloned() else { return };
         sc.mods |= v.r.match_mods;
         (sc.title, sc.creator) = (self.s.title.clone(), self.s.creator.clone());
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        v.mods = mod_slots(sc.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).collect();
+        // (the tag results list the mods in their bit order)
+        let mut names = mod_slots(sc.mods);
+        if v.r.tag { names.sort_by_key(|n| MODS.iter().find(|m| m.1 == *n).map_or(0, |m| m.0)) }
+        v.mods = names.iter().map(|n| get(&format!("selection-mod-{n}"))).collect();
         (v.shown, v.pass, v.mods_at) = (slot, pass, now);
         let loc = HashMap::new();
         let f = Self::new(sc, skin, res, self.t0 - 300.0, true, false, None, 0.0, DialogText { local_rank: -1, name: "", loc: &loc, online: None });
@@ -588,7 +593,7 @@ impl Ranking {
         if let Some(v) = self.vs.as_mut() {
             let row = (!taken && !self.leaving).then(|| v.r.board.row_at(m, vw, now)).flatten();
             v.r.board.hover_row(row, now);
-            if let (true, Some(slot)) = (press && buttons & 1 != 0, row) { return (vec!["click-short-confirm"], Action::ShowPlayer(slot)) }
+            if let (true, Some(slot)) = (press && buttons & 1 != 0 && !v.r.tag, row) { return (vec!["click-short-confirm"], Action::ShowPlayer(slot)) }
             if let Some(t) = v.team.as_mut() {
                 if t.update((m.0, m.1 + self.scroll.pos), press && buttons & 1 != 0, !taken && !self.leaving, vw, now, &mut sounds) { crate::click::landed(); return (sounds, Action::None) }
             }
@@ -912,7 +917,15 @@ impl Ranking {
         if !team { self.score_text(&mut out, 0.8, &digits, (220.0, 94.0), (0.5, 0.5), 0.625 * 1.3, -2.0, true, 1.0, r) }
         // the versus results' grade (`RankingVs.LoadRanking`): on the left at (180, 250), 1.4 → 1 and to 0.4 alpha over 1000 ms (ease in);
         // better than B also a copy at (180, 270) growing 1 → 2 and fading 0.4 → 0 over the next 400 (ease out); none for a fail
-        if let Some(v) = self.vs.as_ref().filter(|_| !team) {
+        if let Some(v) = self.vs.as_ref().filter(|v| v.r.tag) {
+            // the tag results' mods (`LoadMods`): from (360, 440) leftwards 20 apart, 2 → 1 and fading in over 400 ms (ease out), 500 apart
+            for (i, m) in v.mods.iter().enumerate() {
+                let Some(m) = m else { continue };
+                let p = ease_out(((now - v.mods_at - 500.0 * i as f64) / 400.0).clamp(0.0, 1.0) as f32);
+                out.push((0.92 + 1e-5 * i as f32, sprite(m, (360.0 - 20.0 * i as f32, 440.0), false, (0.5, 0.5), 2.0 - p, 0.0, [255.0; 3], p, false)));
+            }
+        }
+        if let Some(v) = self.vs.as_ref().filter(|v| !team && !v.r.tag) {
             if let (Some(g), true) = (&self.grade, v.pass && self.s.grade() != "F") {
                 let p = ease_in(self.tf(now, self.grade_at, 1000.0));
                 out.push((0.3, sprite(g, (180.0, 250.0), false, (0.5, 0.5), 1.4 - 0.4 * p, 0.0, [255.0; 3], 0.4 * p, false)));
@@ -973,7 +986,9 @@ impl Ranking {
         let bw = crate::width_scaled(vw) * r;
         out.push((0.99, Cmd::Tris { pts: vec![(0.0, 0.0), (bw, 0.0), (bw, 60.0 * r), (0.0, 0.0), (bw, 60.0 * r), (0.0, 60.0 * r)], rgb: [0.0; 3], alpha: 0.8, additive: false }));
         let third = match &self.vs { Some(v) => format!("Match played at {}", v.r.played_at), None => format!("Played by {} on {}.", self.s.player, self.s.date) };
-        for (s, size, pos) in [(self.s.title.clone(), 22.0, (0.0, 0.0)), (format!("Beatmap by {}", self.s.creator), 16.0, (1.0, 20.0)), (third, 16.0, (1.0, 34.0))] {
+        let tag = self.vs.as_ref().is_some_and(|v| v.r.tag);
+        let (first, second) = if tag { ("Multiplayer Results".to_string(), format!("Beatmap: {}", self.s.title)) } else { (self.s.title.clone(), format!("Beatmap by {}", self.s.creator)) };
+        for (s, size, pos) in [(first, 22.0, (0.0, 0.0)), (second, 16.0, (1.0, 20.0)), (third, 16.0, (1.0, 34.0))] {
             if let Some(img) = self.text_img(&s, size, h as f32) {
                 let (iw, ih) = (img.w as f32, img.h as f32);
                 out.push((0.991, Cmd::Sprite { img, cx: (pos.0 * r).round() + iw / 2.0, cy: (pos.1 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false }));

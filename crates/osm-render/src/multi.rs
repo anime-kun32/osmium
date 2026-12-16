@@ -186,10 +186,10 @@ pub fn read_score_frame(r: &mut Reader) -> Option<(u8, ScoreFrame)> {
     let mut c = [0u16; 6];
     for v in &mut c { *v = r.u16()? }
     let (score, max_combo, combo, perfect, hp) = (r.i32()?, r.u16()?, r.u16()?, r.u8()? != 0, r.u8()?);
-    let _tag = r.u8()?;
+    let tag = r.u8()?;
     let v2 = if r.u8()? != 0 { Some((r.f64()?, r.f64()?)) } else { None };
     Some((id, ScoreFrame { time, n300: c[0], n100: c[1], n50: c[2], geki: c[3], katu: c[4], miss: c[5], score, max_combo, combo, perfect,
-        hp: if hp == 254 { 0 } else { hp }, pass: hp != 254, v2 }))
+        hp: if hp == 254 { 0 } else { hp }, pass: hp != 254, v2, tag }))
 }
 
 pub fn write_score_frame(id: u8, f: &ScoreFrame) -> Vec<u8> {
@@ -447,6 +447,8 @@ pub struct Session {
     pub all_loaded: bool, pub all_completed: bool, pub skips: u32, pub play_events: Vec<Incoming>,
     /// the match ruleset's random seed (stable's `Player.Seed`)
     pub seed: i32,
+    /// the own objects' colour in a tag match (match setup's combo colour; None: the usual combo colours); kept for the session
+    pub tag_colour: Option<[u8; 3]>,
 }
 
 impl Session {

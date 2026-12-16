@@ -1,4 +1,6 @@
 use super::*;
+#[path = "tag_play.rs"]
+mod tag_play;
 
 /// stable's fail animation clock: each 60 Hz tick while the BASS frequency is above 101 it is applied to the music
 /// and lowered by 300 (pitch and speed drop together); then the fail menu opens. It starts from the file's own frequency (`initial`),
@@ -291,6 +293,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         _ => o.time,
     }).max().unwrap_or(0);
     let versus_on = versus.is_some();
+    // a tag match: no continuous play (stable's tag ruleset)
+    let tag_match = versus_on && ctx.multi.borrow().current.as_ref().is_some_and(|m| matches!(m.team_type, osm_render::multi::team_type::TAG_COOP | osm_render::multi::team_type::TAG_TEAM_VS));
     // osmium's add-ons may change the map (their mods' and "beatmap" handlers), not for the editor's test play. A watched replay runs
     // the add-on mods its .osr recorded, with their settings (none: no add-on mod), instead of the player's
     let replay_addons = replay.as_ref().and(ctx.watch_osr.borrow().as_deref()).and_then(|b| osm_db::parse_osr(b).ok())
@@ -369,7 +373,11 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let catch_colours: Vec<(u8, u8, u8)> = if !vs.skin_off && bm.has_colours { (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect() }
         else { Some(ctx.sprites().ini.combo_colours()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)]) };
     let catch_opts = catch.then(|| osm_beatmap::judge::CatchOpts { combo_colours: catch_colours.len() });
-    let mut session = Session::new(&bm, mods, Opts { version: lazer_version, window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, test: test.is_some(), continuous: versus.is_some(), ..Opts::default() });
+    let mut session = Session::new(&bm, mods, Opts { version: lazer_version, window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, test: test.is_some(), continuous: versus.is_some() && !tag_match, ..Opts::default() });
+    // a tag match's turns (others' objects worth nothing, played by Autoplay)
+    let mut tag_play = versus.as_ref().and(ctx.multi.borrow().current.as_ref()).filter(|_| tag_match).and_then(|m| tag_play::TagPlay::new(m, me_id, &bm, mods, start_at, session.hit_windows(),
+        ctx.multi.borrow().tag_colour, |id| ctx.multi_user(id).map_or_else(|| format!("#{id}"), |u| u.name)));
+    if let Some(tp) = &tag_play { session.set_unscorable(tp.tag.unscorable()) }
     // stable's mania converter throws on some maps (a slider without repeats), its catch converter on sliders over a minute: the map can't load
     if let Some(e) = session.mania_load_error().or(session.catch_load_error()) {
         eprintln!("map not loaded: {e}");
@@ -405,6 +413,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let mut music_load = Some({ let p = bm.general.get("AudioFilename").map(|f| folder.join(f)); std::thread::spawn(move || p.and_then(|p| osm_audio::Music::open(&p))) });
     let mut music = None;
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
+    if let Some(tp) = &tag_play { scene.tag = Some(tp.look.clone()); scene.set_warnings(tp.warnings()) }
     // input frames the render thread's scene has: each snapshot posted to it carries only the ones after
     let mut frames_sent = session.input_count();
     scene_options(&mut scene, &ctx.opts.borrow().cfg);
@@ -706,7 +715,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // a match's board (`MultiRuleset.CreateScoreboard`): from y 150 with a row per slot in use (taiko: from 265, 6 rows)
         if let (Some(rows), Some((used, opts))) = (versus_rows.take(), versus_shape) {
             let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-            let visible = ctx.opts.borrow().cfg.bool("ScoreboardVisible", true);
+            // (a tag match's board always starts visible)
+            let visible = ctx.opts.borrow().cfg.bool("ScoreboardVisible", true) || tag_match;
             let (at, shown) = if taiko { ((0.0, 265.0), 6) } else { ((0.0, 150.0), used) };
             return osm_render::scoreboard::Scoreboard::versus(&skin, ctx.builtin, rows, versus_me, shown, opts, at, visible, now, h);
         }
@@ -1355,7 +1365,13 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let all_loaded = versus.as_mut().is_none_or(|v| v.update(&ctx.multi.borrow(), now, &mut versus_fx));
         if let Some(v) = versus.as_mut() {
             // the latest score frame, the bar emptying (the play goes on), the other players' frames on the board
-            if rec.ghosts.len() > versus_ghosts { versus_ghosts = rec.ghosts.len(); v.score(rec.ghosts.last().unwrap().clone(), now, &mut versus_fx) }
+            // (with the type of the object that changed it; none while a tag match's Autoplay stream has the input)
+            if rec.ghosts.len() > versus_ghosts {
+                versus_ghosts = rec.ghosts.len();
+                let mut f = rec.ghosts.last().unwrap().clone();
+                f.tag = session.events().last().filter(|_| !mania && !catch && !taiko).and_then(|e| bm.hit_objects.get(e.obj)).map_or(1, osm_render::tag::type_bits);
+                if tag_play.as_ref().is_none_or(|tp| !tp.tag.auto) { v.score(f, now, &mut versus_fx) }
+            }
             let emptied = session.emptied();
             let was_failed = v.failed;
             v.hp(emptied.is_some() && std::mem::replace(&mut versus_emptied, emptied) != emptied, session.hp(), &mut versus_fx);
@@ -1369,18 +1385,30 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 match (e, board.as_mut()) {
                     (I::Score(slot, f), Some(b)) => {
                         if f.time < last_end { versus_hp.entry(slot).or_default().push((f.time as f32, (f.hp as f32 / 200.0).min(1.0))) }
-                        b.vs_frame(slot, &f, now)
+                        b.vs_frame(slot, &f, now);
+                        if let Some(tp) = tag_play.as_mut() { tp.frame(b, slot, &f, &session, t, break_mode || passed || fail.is_some()) }
                     }
-                    (I::PlayerFailed(i), Some(b)) => if let Some(s) = slot_of(i) {
-                        b.vs_failed(s, now);
-                        // team VS: a whole team failed (ours: the play fails for real; theirs: it ends to the results)
-                        let team = versus_teams.get(&s).copied().unwrap_or(0);
-                        if versus_team && b.team_failed(team) && !to_rank {
-                            let ours = versus_teams.get(&versus_me) == Some(&team);
-                            match v.whole_team_failed(ours, mods & osm_render::modselect::NF != 0, now, &mut versus_fx) {
-                                Some(true) => { to_rank = true; ctx.fade_out(true) }
-                                Some(false) => if session.failed().is_none() { session.force_fail(t) },
-                                None => {}
+                    (I::PlayerFailed(i), Some(b)) => {
+                        if let Some(s) = slot_of(i) { b.vs_failed(s, now) }
+                        // a tag match (`HandlePlayerFailed`): in a team mode the play ends on the team results; otherwise the own bar
+                        // empties too (a fail, unless No Fail)
+                        if let (Some(tp), None, None) = (tag_play.as_mut(), fail.as_ref(), session.failed()) {
+                            if tp.team_mode {
+                                tp.tag_results = false;
+                                if !to_rank && !ctx.fading_out() { to_rank = true; ctx.fade_out(true) }
+                                v.complete(now, &mut versus_fx);
+                                versus_fx.push(osm_render::multi::Effect::ClearMassive);
+                            } else if mods & osm_render::modselect::NF == 0 { session.force_fail(t) }
+                        } else if let (None, Some(s)) = (tag_play.as_ref(), slot_of(i)) {
+                            // team VS: a whole team failed (ours: the play fails for real; theirs: it ends to the results)
+                            let team = versus_teams.get(&s).copied().unwrap_or(0);
+                            if versus_team && b.team_failed(team) && !to_rank {
+                                let ours = versus_teams.get(&versus_me) == Some(&team);
+                                match v.whole_team_failed(ours, mods & osm_render::modselect::NF != 0, now, &mut versus_fx) {
+                                    Some(true) => { to_rank = true; ctx.fade_out(true) }
+                                    Some(false) => if session.failed().is_none() { session.force_fail(t) },
+                                    None => {}
+                                }
                             }
                         }
                     }
@@ -1667,7 +1695,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if versus_on {
                 // (the own row follows the server's echo of the own frames, as the others')
                 if done && fail.is_none() && !std::mem::replace(&mut versus_completed, true) { b.vs_completed(now) }
-                b.update_versus(now, t, first_end, break_mode, done, h as f32);
+                if let Some(tp) = tag_play.as_mut() { tp.board(b, &ctx.skin(), now, h as f32) }
+                b.update_versus(now, t, first_end, break_mode, done, tag_play.as_ref().map(|tp| tp.text.clone()), h as f32);
             } else {
                 b.update(now, ev.last().map_or(0, |e| e.score), max_combo, break_mode, done, h as f32);
             }
@@ -1774,7 +1803,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             }
         }
         // still recorded after a fail or the end (judging stopped there) so the key overlay follows the keys like stable's, which polls the live input
-        if started && auto.is_none() && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
+        // a tag match: the turns switch the input between the player and the Autoplay stream
+        let streamed = started && tag_play.as_mut().is_some_and(|tp| tp.update(&mut session, board.as_mut(), t, now, break_mode, break_mode || passed || fail.is_some() || paused_at.is_some(), passed, Input { t: t.max(last_in.3), x, y, keys }, &mut last_in));
+        if started && auto.is_none() && !streamed && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
             session.push(Input { t: t.max(last_in.3), x, y, keys });
             last_in = (x, y, keys, t.max(last_in.3));
         }
@@ -1937,6 +1968,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
                 let (tempo, freq) = music_speed();
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
+                if let (Some(tp), Some(v)) = (tag_play.as_mut(), versus.as_mut()) { let mut fx = vec![]; tp.failed(v, now, &mut fx); ctx.multi_apply(fx, h as f32) }
                 if !mania && !catch && !(replaying || generated) { rec.fail(t, if taiko { taiko_frame_pos(keys) } else { (x, y) }) }
                 engine.loops(vec![]);
                 // stable stops its sample events (storyboard samples, countdown) on a fail
@@ -1989,7 +2021,14 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             }
         }
         if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
-            if f.advance(now, |r| engine.music_rate(r)) {
+            let menu = f.advance(now, |r| engine.music_rate(r));
+            if let (true, Some(tp)) = (menu, tag_play.as_mut()) {
+                // a tag match's fail (`OnFail`): to match setup, or in a team mode the team results
+                if !ctx.fading_out() {
+                    if tp.team_mode { tp.tag_results = false; to_rank = true; ctx.multi_apply(vec![osm_render::multi::Effect::ClearMassive], h as f32) } else { ctx.multi_goto.set(Some(super::multi::MultiGoto::Setup)) }
+                    ctx.fade_out(true);
+                }
+            } else if menu {
                 // the fail menu: music paused, `pause-loop`
                 paused_at = Some(f.song_at(now));
                 engine.stop();
@@ -2204,7 +2243,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             let mm = ctx.multi.borrow().current.as_ref().map_or((0, false, false), |m| (m.mods as i32, m.team_mode(), m.team_type == osm_render::multi::team_type::TAG_TEAM_VS));
             let date = osm_render::ranking::match_date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
             let mods_of = |slot: u8| ctx.multi.borrow().current.as_ref().map_or(0, |m| m.slot_mods[slot as usize & 15] as i32);
-            let scores = b.vs_standings().into_iter().filter_map(|(slot, _, _, _, f)| {
+            // (the tag results show the own score as played here, passed: `InitializeLocalScore`)
+            let tag_results = tag_play.as_ref().is_some_and(|tp| tp.tag_results);
+            let own = rec.ghosts.last().cloned().filter(|_| tag_results);
+            let mut scores: std::collections::HashMap<u8, (osm_render::ranking::Score, bool)> = b.vs_standings().into_iter().map(|(slot, _, _, _, f)| (slot, if slot == versus_me && own.is_some() { own.clone() } else { f })).filter_map(|(slot, f)| {
                 let f = f?;
                 let n = |v: u16| v as i32;
                 let sc = osm_render::ranking::Score { n300: n(f.n300), n100: n(f.n100), n50: n(f.n50), geki: n(f.geki), katu: n(f.katu), miss: n(f.miss), max_combo: n(f.max_combo), score: f.score,
@@ -2212,7 +2254,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 let pass = if slot == versus_me { !versus_failed_once } else { f.pass };
                 Some((slot, (sc, pass)))
             }).collect();
-            osm_render::ranking::VsResults { board: b, scores, match_mods: mm.0, played_at: date, team_mode: mm.1, tag_team: mm.2 }
+            if tag_results { if let Some(o) = scores.get_mut(&versus_me) { o.1 = true } }
+            osm_render::ranking::VsResults { board: b, scores, match_mods: mm.0, played_at: date, team_mode: mm.1, tag_team: mm.2, tag: tag_results }
         });
         match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), auto.as_deref(), &engine, &rec, skip_boundary, vs) {
             Action::Retry => return true,

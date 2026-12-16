@@ -492,6 +492,8 @@ pub struct ScoreFrame {
     pub score: i32, pub max_combo: u16, pub combo: u16, pub perfect: bool, pub hp: u8, pub pass: bool,
     /// ScoreV2's (combo portion, bonus portion); None with classic scoring
     pub v2: Option<(f64, f64)>,
+    /// a match play's frame: the type bits of the object whose result changed the score (1 a circle, 2 a slider, 8 a spinner)
+    pub tag: u8,
 }
 
 /// A ghost file: `version`, the frame count, each frame (time, id 0, counts, score, max combo, combo, perfect, HP or 254 when failed,
@@ -508,7 +510,7 @@ pub fn write_ghosts(version: i32, frames: &[ScoreFrame]) -> Vec<u8> {
         b.extend(f.combo.to_le_bytes());
         b.push(f.perfect as u8);
         b.push(if f.pass { f.hp } else { 254 });
-        b.push(0);
+        b.push(f.tag);
         b.push(f.v2.is_some() as u8);
         if let Some((c, bonus)) = f.v2 { b.extend(c.to_le_bytes()); b.extend(bonus.to_le_bytes()) }
     }

@@ -106,18 +106,34 @@ impl Checkbox {
 /// (187,17,119) + "click-short" while hovered, a black chevron_right 10 pt at (6, 9), the selected one bold; the options panel's row
 /// motion) with "select-expand"; picking one closes the list with "click-short-confirm" and reports it; a click anywhere else closes it.
 pub(crate) struct Dropdown { pub pos: (f32, f32), pub width: f32, pub opts: Vec<(String, i32)>, pub selected: Option<i32>, pub header: String, pub enabled: bool,
-    open: Option<f64>, closed: Option<(f64, f64)>, hov: Option<usize>, head_hov: bool }
+    open: Option<f64>, closed: Option<(f64, f64)>, hov: Option<usize>, head_hov: bool,
+    /// the list opens upwards (stable's `reverse`)
+    pub reverse: bool,
+    /// colour options (stable's options whose value is a colour): per option its colour value (RGBA) and its row's background, which
+    /// hovering lightens by 10 % and leaving darkens again (rounding down each way, as stable's); the header takes the picked colour
+    /// (black for a transparent one) and lightens / darkens the same way
+    pub tags: Vec<Option<[u8; 4]>>, pub colours: Vec<Option<[u8; 4]>>, head_colour: Option<[u8; 4]> }
+
+/// stable's `ColourHelper.Lighten` / `Darken` (RGB × 1.1 / ÷ 1.1, capped, rounded down).
+pub(crate) fn lighten(c: [u8; 4], k: f32) -> [u8; 4] { [(c[0] as f32 * (1.0 + k)).min(255.0) as u8, (c[1] as f32 * (1.0 + k)).min(255.0) as u8, (c[2] as f32 * (1.0 + k)).min(255.0) as u8, c[3]] }
+pub(crate) fn darken(c: [u8; 4], k: f32) -> [u8; 4] { [(c[0] as f32 / (1.0 + k)) as u8, (c[1] as f32 / (1.0 + k)) as u8, (c[2] as f32 / (1.0 + k)) as u8, c[3]] }
 
 impl Dropdown {
-    pub(crate) fn new(pos: (f32, f32), width: f32) -> Self { Self { pos, width, opts: vec![], selected: None, header: String::new(), enabled: true, open: None, closed: None, hov: None, head_hov: false } }
+    pub(crate) fn new(pos: (f32, f32), width: f32) -> Self { Self { pos, width, opts: vec![], selected: None, header: String::new(), enabled: true, open: None, closed: None, hov: None, head_hov: false, reverse: false, tags: vec![], colours: vec![], head_colour: None } }
     pub(crate) fn is_open(&self) -> bool { self.open.is_some() }
+    pub(crate) fn head_hovered(&self) -> bool { self.head_hov }
     /// `SetSelected`: the option and the header text.
-    pub(crate) fn select(&mut self, v: i32) { if let Some(o) = self.opts.iter().find(|o| o.1 == v) { (self.selected, self.header) = (Some(v), o.0.clone()) } }
+    pub(crate) fn select(&mut self, v: i32) {
+        let Some(k) = self.opts.iter().position(|o| o.1 == v) else { return };
+        (self.selected, self.header) = (Some(v), self.opts[k].0.clone());
+        if let Some(c) = self.tags.get(k).copied().flatten() { self.head_colour = Some(if c[3] < 1 { [0, 0, 0, 255] } else { c }) }
+    }
     fn close(&mut self, now: f64) { if let Some(t) = self.open.take() { self.closed = Some((now, now - t)) } self.hov = None }
 
     fn row(&self, k: usize, now: f64) -> Option<(f32, f32)> {
         let n = self.opts.len();
-        match (self.open, self.closed) { (Some(t), _) => drop_row_motion(k, n, now - t, None), (None, Some((t, age))) => drop_row_motion(k, n, age, Some(now - t)), _ => None }
+        let m = match (self.open, self.closed) { (Some(t), _) => drop_row_motion(k, n, now - t, None), (None, Some((t, age))) => drop_row_motion(k, n, age, Some(now - t)), _ => None };
+        m.map(|(y, a)| (if self.reverse { -y } else { y }, a))
     }
 
     fn row_at(&self, m: (f32, f32), now: f64) -> Option<usize> {
@@ -130,6 +146,13 @@ impl Dropdown {
         let on_head = self.enabled && m.0 >= self.pos.0 && m.0 <= self.pos.0 + self.width + 2.0 && m.1 >= self.pos.1 && m.1 < self.pos.1 + 15.0;
         let hov = self.row_at(m, now);
         if (on_head && !self.head_hov) || (hov.is_some() && hov != self.hov) { sounds.push("click-short") }
+        // (colour rows and a coloured header lighten while hovered)
+        if on_head != self.head_hov { if let Some(c) = &mut self.head_colour { *c = if on_head { lighten(*c, 0.1) } else { darken(*c, 0.1) } } }
+        if hov != self.hov {
+            for (k, on) in [(self.hov, false), (hov, true)] {
+                if let Some(c) = k.and_then(|k| self.colours.get_mut(k)).and_then(|c| c.as_mut()) { *c = if on { lighten(*c, 0.1) } else { darken(*c, 0.1) } }
+            }
+        }
         (self.head_hov, self.hov) = (on_head, hov);
         if !press { return (None, false) }
         if let Some(k) = hov {
@@ -150,7 +173,7 @@ impl Dropdown {
     pub(crate) fn draw(&self, cv: &mut Canvas, now: f64, texts: &mut Texts, alpha: f32) {
         let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
         let (x, y, w) = (self.pos.0, self.pos.1, self.width);
-        let (bg, ba) = if !self.enabled { ([169, 169, 169], 1.0) } else if self.head_hov { (DARK_PINK, 1.0) } else { ([0; 3], 128.0 / 255.0) };
+        let (bg, ba) = if !self.enabled { ([169, 169, 169], 1.0) } else if let Some(c) = self.head_colour { ([c[0], c[1], c[2]], c[3] as f32 / 255.0) } else if self.head_hov { (DARK_PINK, 1.0) } else { ([0; 3], 128.0 / 255.0) };
         rrect(cv, x, y, x + w + 2.0, y + 15.0, [RAD; 4], bg, ba * alpha, r);
         if let Some(img) = texts.img(&self.header, 13.0, 0, true, h) { put(cv, &img, (x, y), (0.0, 0.0), [255; 3], alpha) }
         if let Some(img) = texts.img("\u{f078}", 14.0, 2, false, h) { put(cv, &img, (x + w - 8.0, y + 8.0), (0.5, 0.5), [255; 3], alpha) }
@@ -158,8 +181,10 @@ impl Dropdown {
         for (k, (text, v)) in self.opts.iter().enumerate() {
             let Some((oy, fa)) = self.row(k, now) else { continue };
             let ry = y + oy;
-            let (bg, ba) = if self.hov == Some(k) { (DARK_PINK, 1.0) } else { ([0; 3], 240.0 / 255.0) };
-            let rad = [if k == 0 { RAD } else { 0.0 }, if k == 0 { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }];
+            let (bg, ba) = if let Some(c) = self.colours.get(k).copied().flatten() { ([c[0], c[1], c[2]], c[3] as f32 / 255.0) } else if self.hov == Some(k) { (DARK_PINK, 1.0) } else { ([0; 3], 240.0 / 255.0) };
+            // (the list's far end is round: the last row's bottom, or its top when it opens upwards)
+            let (top, bottom) = if self.reverse { (k + 1 == n, k == 0) } else { (k == 0, k + 1 == n) };
+            let rad = [if top { RAD } else { 0.0 }, if top { RAD } else { 0.0 }, if bottom { RAD } else { 0.0 }, if bottom { RAD } else { 0.0 }];
             rrect(cv, x, ry, x + w + 2.0, ry + 17.0, rad, bg, ba * fa * alpha, r);
             let pad = (12.0 * 480.0 / 768.0, 3.0 * 480.0 / 768.0);
             if let Some(img) = texts.img(text, 12.0, (Some(*v) == self.selected) as u8, false, h) { put(cv, &img, (x + pad.0, ry + pad.1), (0.0, 0.0), [255; 3], fa * alpha) }

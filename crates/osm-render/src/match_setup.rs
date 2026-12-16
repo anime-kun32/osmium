@@ -8,7 +8,8 @@
 //! - right side: "Game Name" 18 pt at (W − 335, 62) with Change Password... (host) at (W − 226, 62), the name box at (W − 330, 85);
 //!   "Beatmap" at (W − 335, 112) with Change... (host) at (W − 256, 112), the map's panel at (W − 340, 165); "Mods" at (W − 335, 196)
 //!   with Change... at (W − 288, 196) and Free Mods (host) at (W − 200, 196), the match's mods from (W − 310, 235); Team Mode: /
-//!   Win Condition: 12 pt bold right-aligned at (W − 115, 220 / 240) with their dropdowns at (W − 110, ...), 90 wide.
+//!   Win Condition: 12 pt bold right-aligned at (W − 115, 220 / 240) with their dropdowns at (W − 110, ...), 90 wide; in tag modes
+//!   Combo Colour: at (W − 115, 260) with its colour picker at (W − 110, 260), 60 wide, opening upwards.
 //! - Leave Match (W/2 − 310k, 285) and Ready! (W/2 + 10k, 285), 300k × 30.
 use crate::dialog::button_caps;
 use crate::draw::{Canvas, Cmd};
@@ -26,6 +27,9 @@ const YELLOW_GREEN: [u8; 3] = [154, 205, 50];
 const ORANGE_RED: [u8; 3] = [255, 69, 0];
 const LIGHT_BLUE: [u8; 3] = [173, 216, 230];
 const LIGHT_GRAY: [u8; 3] = [211; 3];
+/// The tag combo colours (value, the colour its row is darkened from): orange-red, blue-violet, yellow-green, yellow, light pink (its
+/// row peach-puff, as stable's).
+const TAG_COLOURS: [([u8; 3], [u8; 3]); 5] = [([255, 69, 0], [255, 69, 0]), ([138, 43, 226], [138, 43, 226]), ([154, 205, 50], [154, 205, 50]), ([255, 255, 0], [255, 255, 0]), ([255, 182, 193], [255, 218, 185])];
 
 /// What match setup asks of the game.
 #[derive(Debug, PartialEq)]
@@ -41,6 +45,8 @@ pub enum Act {
     /// the host committed a new game name
     Name(String),
     TeamType(u8), Scoring(u8), FreeMods(bool),
+    /// the tag combo colour picked (None: Default)
+    TagColour(Option<[u8; 3]>),
     ChangePassword, ChangeBeatmap, ChangeMods,
     /// the Change Password dialog closed with this text
     NewPassword(String),
@@ -107,6 +113,8 @@ pub struct MatchSetup {
     l: HashMap<&'static str, String>,
     start: Button, leave: Button, password: Button, beatmap: Button, mods: Button,
     free_mods: Checkbox, team_type: Dropdown, scoring: Dropdown,
+    /// the tag combo colour picker and whether it shows (a tag mode; since)
+    colour: Dropdown, colour_on: (bool, f64),
     name: TextBox, name_reset: bool,
     scroll: Scroll, drag: Drag,
     hov: [(bool, f64); SLOTS], lock_hov: [(bool, f64); SLOTS], press: Option<(u8, usize)>,
@@ -134,11 +142,20 @@ impl MatchSetup {
             "MatchSetup_NotReady", "MatchSetup_TeamMode", "MatchSetup_WinCondition", "MatchSetup_HostIsChangingTheMap", "MatchSetup_PleaseWait",
             "MatchSetup_UpdateToLatest", "MatchSetup_DownloadThisMap", "MatchSetup_YouDontHaveThisMap", "MatchSetup_Pause", "MatchSetup_ChangeTeam",
             "MatchSetup_MoveToThisSlot", "MatchSetup_LockThisSlot", "MatchSetup_UnlockThisSlot", "MatchSetup_KickAndLock", "MatchSetup_Player_Tooltip",
-            "MatchSetup_BeatmapInfo", "MatchSetup_NeverPlayed"];
+            "MatchSetup_BeatmapInfo", "MatchSetup_NeverPlayed",
+            "MatchSetup_ComboColour", "MatchSetup_ComboColour_Tooltip", "General_Default"];
         let l: HashMap<&'static str, String> = keys.into_iter().map(|k| (k, l(k))).collect();
         let icons = ["lobby-lock", "lobby-unlock", "lobby-boot", "lobby-crown"].into_iter().filter_map(|n| builtin(n).map(|s| (n, s))).collect();
         let small = |k: &str| Button::new(l[k].clone(), YELLOW_GREEN, 0.0, 0.0, 80.0, 18.0);
         let dropdown = |opts: &[&str]| { let mut d = Dropdown::new((0.0, 0.0), 90.0); d.opts = opts.iter().enumerate().map(|(i, s)| (s.to_string(), i as i32)).collect(); d.select(0); d };
+        // the combo colour picker: Default, then orange-red, blue-violet, yellow-green, yellow and light pink (its row peach-puff), each
+        // row 10 % darker than its colour
+        let mut colour = Dropdown::new((0.0, 260.0), 60.0);
+        colour.reverse = true;
+        colour.opts = (0..TAG_COLOURS.len() as i32 + 1).map(|i| (if i == 0 { l["General_Default"].clone() } else { " ".into() }, i)).collect();
+        colour.tags = std::iter::once(Some([255, 255, 255, 0])).chain(TAG_COLOURS.iter().map(|c| Some([c.0[0], c.0[1], c.0[2], 255]))).collect();
+        colour.colours = std::iter::once(Some([0, 0, 0, 240])).chain(TAG_COLOURS.iter().map(|c| Some(crate::widgets::darken([c.1[0], c.1[1], c.1[2], 255], 0.1)))).collect();
+        colour.select(0);
         let mut name = TextBox::new("", (0.0, 85.0), 320.0, 16.0);
         name.limit = 50;
         Self { texts: Texts::new(res), caps: button_caps(skin), boxes: Checkbox::boxes(skin), icons,
@@ -146,12 +163,18 @@ impl MatchSetup {
             start: Button::new(l["MatchSetup_Ready"].clone(), [99, 139, 228], 0.0, 285.0, 300.0, 30.0),
             leave: Button::new(l["MatchSetup_LeaveMatch"].clone(), [235, 160, 62], 0.0, 285.0, 300.0, 30.0),
             password: small("MatchSetup_ChangePassword"), beatmap: small("MatchSetup_ChangeBeatmap"), mods: small("MatchSetup_ChangeBeatmap"),
-            free_mods: Checkbox::new((0.0, 196.0), l["MatchSetup_FreeMods"].clone(), false), team_type: dropdown(&TEAM_TYPES), scoring: dropdown(&SCORINGS),
+            free_mods: Checkbox::new((0.0, 196.0), l["MatchSetup_FreeMods"].clone(), false), team_type: dropdown(&TEAM_TYPES), scoring: dropdown(&SCORINGS), colour, colour_on: (false, f64::MIN),
             name, name_reset: true, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: (SLOTS as f32 * 25.0 - 200.0).max(0.0) }, drag: Drag::default(),
             hov: [(false, f64::MIN); SLOTS], lock_hov: [(false, f64::MIN); SLOTS], press: None,
             shows: (0..=SLOTS).map(|_| ModShow { mods: 0, at: f64::MIN, gone: None }).collect(), panel: None, panel_hov: (false, f64::MIN), tree: TreeTex::new(skin), panel_over: false, thumb_request: None, thumbs: true,
             header2: l["MatchSetup_YouAreAPlayer"].clone(), players: String::new(), start_label: l["MatchSetup_Ready"].clone(), all_ready: false, is_host: false,
             l, forms: Forms::new(skin, res), user: crate::menu::UserPanel::new(skin, res, (0.0, 1.0)), pause: builtin("editor-button-pause"), pause_hov: (false, f64::MIN), pause_click: f64::MIN, tip: None, prev_buttons: 0, prev_t: 0.0, vw: 640.0 }
+    }
+
+    /// The tag combo colour as last picked (`TagComboColour`).
+    pub fn set_tag_colour(&mut self, c: Option<[u8; 3]>) {
+        let v = c.and_then(|c| TAG_COLOURS.iter().position(|t| t.0 == c)).map_or(0, |i| i as i32 + 1);
+        self.colour.select(v);
     }
 
     pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) { self.caps = button_caps(skin); self.user = crate::menu::UserPanel::new(skin, res, self.user.pos); self.tree = TreeTex::new(skin) }
@@ -186,6 +209,9 @@ impl MatchSetup {
         }
         self.team_type.enabled = is_host;
         self.scoring.enabled = is_host && m.team_type != crate::multi::team_type::TAG_COOP;
+        // the combo colour picker shows in the tag modes (fading in over 50 ms; out at once for its label, 50 ms for the box)
+        let tag = matches!(m.team_type, crate::multi::team_type::TAG_COOP | crate::multi::team_type::TAG_TEAM_VS);
+        if tag != self.colour_on.0 { self.colour_on = (tag, now) }
         self.free_mods.enabled = is_host;
         // the mods (`UpdateMods`): the match's, then each slot's free ones
         for (k, mods) in std::iter::once(m.mods as i32).chain(m.slot_mods.iter().map(|&s| s as i32 & crate::multi::FREE_MOD_ALLOWED)).enumerate() {
@@ -268,6 +294,7 @@ impl MatchSetup {
         self.free_mods.pos = (vw - 200.0, 196.0);
         self.team_type.pos = (vw - 110.0, 220.0);
         self.scoring.pos = (vw - 110.0, 240.0);
+        self.colour.pos = (vw - 110.0, 260.0);
         self.name.pos.0 = vw - 330.0;
         // the pause button: TopRight (80, 12), Centre, its texture's size; a click (on press) scales it 1.1 → 1.2, hovering 1 → 1.2
         let pause_on = free && self.pause.as_ref().is_some_and(|sp| {
@@ -285,6 +312,12 @@ impl MatchSetup {
             if !d.enabled { continue }
             let (pick, took) = d.update(now, mp, press && free, &mut sounds);
             if let Some(v) = pick { act = if tt { Act::TeamType(v as u8) } else { Act::Scoring(v as u8) } }
+            if took { return (sounds, act) }
+        }
+        if self.colour_on.0 {
+            let (pick, took) = self.colour.update(now, if free { mp } else { (-1e6, -1e6) }, press && free, &mut sounds);
+            if let Some(v) = pick { act = Act::TagColour(v.checked_sub(1).map(|i| TAG_COLOURS[i as usize].0)) }
+            if self.colour.head_hovered() { self.tip = Some((4, 0)) }
             if took { return (sounds, act) }
         }
         if self.has_song() && self.start.update(now, mp, press, release, free, &mut sounds) { act = Act::Ready }
@@ -360,6 +393,7 @@ impl MatchSetup {
         let l = |k: &str| self.l[k].clone();
         Some(match what {
             3 => l("MatchSetup_Pause"),
+            4 => l("MatchSetup_ComboColour_Tooltip"),
             1 => l("MatchSetup_ChangeTeam"),
             0 => match m.status[s] {
                 slot::OPEN => l("MatchSetup_LockThisSlot"),
@@ -510,10 +544,15 @@ impl MatchSetup {
         for (key, y) in [("MatchSetup_TeamMode", 220.0), ("MatchSetup_WinCondition", 240.0)] {
             if let Some(img) = self.texts.img(&self.l[key], 12.0, 1, true, h) { put(cv, &img, (vw - 115.0, y), (1.0, 0.0), WHITE, 1.0) }
         }
+        let (on, at) = self.colour_on;
+        let fade = ((now - at) / 50.0).clamp(0.0, 1.0) as f32;
+        let colour_a = if on { fade } else if at == f64::MIN { 0.0 } else { 1.0 - fade };
+        if on { if let Some(img) = self.texts.img(&self.l["MatchSetup_ComboColour"], 12.0, 1, true, h) { put(cv, &img, (vw - 115.0, 260.0), (1.0, 0.0), WHITE, fade) } }
         if self.has_song() { self.start.draw(cv, &self.caps, &mut self.texts, now, 1.0) }
         self.leave.draw(cv, &self.caps, &mut self.texts, now, 1.0);
         // the open dropdown over everything
         let (a, b) = if self.scoring.is_open() { (&self.team_type, &self.scoring) } else { (&self.scoring, &self.team_type) };
+        if colour_a > 0.0 { self.colour.draw(cv, now, &mut self.texts, colour_a) }
         a.draw(cv, now, &mut self.texts, 1.0);
         b.draw(cv, now, &mut self.texts, 1.0);
         self.user.draw(cv, now, r);
