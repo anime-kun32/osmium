@@ -707,11 +707,13 @@ fn reveal_ease(t: f64) -> f32 {
     if f >= 1.0 { 1.0 } else { 1.0 - 2f32.powf(-10.0 * f) }
 }
 
-/// How strongly the menu background is pinched (a reverse fisheye) as the logo hits; it eases away on the reveal's ease.
+/// How strongly the menu background is pinched (a reverse fisheye) as the logo hits; it eases away on the reveal's ease,
+/// stretched over `PINCH_MS`.
 const PINCH: f32 = 0.4;
+const PINCH_MS: f64 = 900.0;
 
 /// The menu background's pinch `t` ms after the hit (0: none).
-pub fn bg_pinch(t: f64) -> f32 { PINCH * (1.0 - reveal_ease(t)) }
+pub fn bg_pinch(t: f64) -> f32 { PINCH * (1.0 - reveal_ease(t * REVEAL_MS / PINCH_MS)) }
 
 /// Draw `img`, placed as a `w` x `h` px sprite centred at (cx, cy), through a reverse fisheye of strength `k` about the screen's
 /// centre: the middle shrinks, the edges and corners stretch, and the screen stays covered (the border only samples inwards).
@@ -1141,7 +1143,7 @@ pub(crate) mod tests {
     #[test]
     fn background_pinch_eases_away_and_keeps_the_screen_covered() {
         assert_eq!(bg_pinch(0.0), PINCH);
-        assert!(bg_pinch(0.1 * REVEAL_MS) < bg_pinch(0.05 * REVEAL_MS) && bg_pinch(REVEAL_MS) == 0.0);
+        assert!(bg_pinch(0.1 * PINCH_MS) < bg_pinch(0.05 * PINCH_MS) && bg_pinch(REVEAL_MS) > 0.0 && bg_pinch(PINCH_MS) == 0.0);
         let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
         let mut cv = Canvas::new(160, 90, 0);
         draw_pinched(&mut cv, &img, (80.0, 45.0, 160.0, 90.0), [1.0; 3], 1.0, PINCH);
