@@ -50,7 +50,8 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
     let under = cv.cmds[..bg].to_vec();
     cv.cmds.extend(under);
     cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(30.0 * unit * open)]);
-    cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.8 * open, false);
+    // darkened the whole time, not fading with the swing
+    cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.8, false);
     let screen = cv.cmds.len();
     cv.cmds.push(Cmd::Warp { quad });
     // a soft drop shadow: rings from the screen's edge out to its corners pushed out and down, stacked so it fades outward
