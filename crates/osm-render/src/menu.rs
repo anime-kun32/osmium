@@ -466,8 +466,8 @@ fn nxux_turn_progress(t: f64) -> f32 {
     };
     1.0 + (p - 1.0) * NXUX_BOUNCE
 }
-/// How much of OutElastic's swing past flat and back the turn keeps: 0.6, ~20° past flat at most instead of ~34°.
-const NXUX_BOUNCE: f32 = 0.6;
+/// How much of OutElastic's swing past flat and back the turn keeps: 0.35, ~12° past flat at most instead of ~34°.
+const NXUX_BOUNCE: f32 = 0.35;
 /// Where OutElastic's swing back bottoms out (~12° short of flat), as a share of the turn.
 const NXUX_TROUGH: f32 = 0.2847;
 /// Where the rise from there reaches flat.
