@@ -453,7 +453,19 @@ struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, d
 const NXUX_MOVE_MS: f64 = 800.0;
 
 /// NXUX: the share of the turn done `t` ms after a button starts turning in (0 edge-on, 1 flat, above 1 past flat).
-fn nxux_turn_progress(t: f64) -> f32 { if t <= 0.0 { 0.0 } else { out_elastic((t / NXUX_MOVE_MS) as f32) } }
+/// OutElastic until the bottom of its swing back (`NXUX_TROUGH`), then a smooth rise to flat (InOutSine, ending by
+/// `NXUX_REST`) instead of its last bounce past flat (~4°) and the wobbles after it.
+fn nxux_turn_progress(t: f64) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    let x = (t / NXUX_MOVE_MS) as f32;
+    if x < NXUX_TROUGH { return out_elastic(x) }
+    let (low, k) = (out_elastic(NXUX_TROUGH), ((x - NXUX_TROUGH) / (NXUX_REST - NXUX_TROUGH)).min(1.0));
+    low + (1.0 - low) * (1.0 - (k * std::f32::consts::PI).cos()) / 2.0
+}
+/// Where OutElastic's swing back bottoms out (~12° short of flat), as a share of the turn.
+const NXUX_TROUGH: f32 = 0.2847;
+/// Where the rise from there reaches flat.
+const NXUX_REST: f32 = 0.45;
 const NXUX_STAGGER_MS: f64 = 60.0;
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
@@ -1944,13 +1956,17 @@ fn flash_alpha((t0, lvl, dur): (f64, f32, f64), now: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    /// NXUX: the buttons' turn starts edge-on, swings past flat, ends flat.
+    /// NXUX: the buttons' turn starts edge-on, swings past flat, swings back once, ends flat.
     #[test]
     fn nxux_turn_swings_past_flat_then_settles() {
         use super::*;
         assert!(nxux_turn_progress(0.0).abs() < 1e-6);
         assert!((0..=NXUX_MOVE_MS as u32).map(|t| nxux_turn_progress(t as f64)).fold(0.0, f32::max) > 1.0);
         assert_eq!(nxux_turn_progress(NXUX_MOVE_MS), 1.0);
+        // no jump at the trough, and nothing past flat after it
+        let at = |x: f32| nxux_turn_progress((x * NXUX_MOVE_MS as f32) as f64);
+        assert!((at(NXUX_TROUGH - 0.001) - at(NXUX_TROUGH + 0.001)).abs() < 1e-3);
+        assert!((0..=100).all(|i| at(NXUX_TROUGH + (1.0 - NXUX_TROUGH) * i as f32 / 100.0) <= 1.0));
     }
 
     #[test]
