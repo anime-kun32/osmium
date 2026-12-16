@@ -1593,16 +1593,22 @@ impl Menu {
         let bh = 54.0 * ratio * if crate::nxux::on() { (bar_a / 0.4 * self.ui_a).clamp(0.0, 1.0) } else { 1.0 };
         if crate::nxux::on() {
             // NXUX: each bar is two overlapping ones tilted -2° and 2°, their inner edges crossing at the screen's centre and reaching
-            // the bar's height at the sides, so together they cover as deep as the bar did (the outer edges far past the screen, so each
-            // stays one convex quad)
-            let (cx, far, slope) = (w as f32 / 2.0, h as f32, 2f32.to_radians().tan());
+            // the bar's height at the sides, so together they cover as deep as the bar did. One lies over the other (top bar: the one
+            // deepest on the left; bottom bar: the one deepest on the right), so only its edge shows across the other: it's drawn whole at
+            // the shade of the two stacked, the one under it only where it sticks out (a wedge at the far side), at its own.
+            let (cx, slope, hb) = (w as f32 / 2.0, 2f32.to_radians().tan(), h as f32);
             let cross = bh - cx * slope;
-            for k in [-slope, slope] {
-                let (y0, y1) = (cross - cx * k, cross + (bw - cx) * k);
-                let quad = |y: [f32; 4]| vec![(0.0, y[0]), (bw, y[1]), (bw, y[2]), (0.0, y[0]), (bw, y[2]), (0.0, y[3])];
-                cv.cmds.push(Cmd::Tris { pts: quad([-far, -far, y1, y0]), rgb: [0.0; 3], alpha: bar_a, additive: false });
-                let hb = h as f32;
-                cv.cmds.push(Cmd::Tris { pts: quad([hb - y0, hb - y1, hb + far, hb + far]), rgb: [0.0; 3], alpha: bar_a, additive: false });
+            let (over_a, under_a) = (1.0 - (1.0 - bar_a) * (1.0 - bar_a), bar_a);
+            // the over bar's lower edge at the screen's left / right, and the under one's at the right
+            let (left, right, under_right) = (cross + cx * slope, cross - (bw - cx) * slope, cross + (bw - cx) * slope);
+            for flip in [false, true] {
+                // (the bottom bar: the top one turned half a circle, so its over bar is the one deepest on the right)
+                let p = |x: f32, y: f32| if flip { (bw - x, hb - y) } else { (x, y) };
+                let far = -hb;
+                let over = vec![p(0.0, far), p(bw, far), p(bw, right), p(0.0, far), p(bw, right), p(0.0, left)];
+                let wedge = vec![p(cx, cross), p(bw, right), p(bw, under_right)];
+                cv.cmds.push(Cmd::Tris { pts: wedge, rgb: [0.0; 3], alpha: under_a, additive: false });
+                cv.cmds.push(Cmd::Tris { pts: over, rgb: [0.0; 3], alpha: over_a, additive: false });
             }
         } else {
             cv.rect(0.0, 0.0, bw, bh, [0.0; 3], bar_a, false);
