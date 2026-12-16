@@ -1951,6 +1951,7 @@ impl Menu {
         if !self.my_pc_sucks && !self.floating.draw_copy(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * gs, rot, ga, self.kiai) {
             crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, rot, (255, 255, 255), ga, self.kiai)
         }
+        let ghost_to = cv.cmds.len();
         // Triangles Reloaded: the logo's own flash
         if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::intro_triangles::FLASH_MS) {
             crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
@@ -1977,13 +1978,12 @@ impl Menu {
                 }
                 cv.cmds.push(view.face_at(c, -height));
             };
-            // (raised where the animated face draws what lies on it, flat; without it, over the logo itself, the first part)
-            let is_front = |c: &Cmd| matches!((c, face), (Cmd::Sprite { img, .. }, Some(f)) if Arc::ptr_eq(img, &f.front().img));
-            let at = parts.iter().position(is_front).unwrap_or(0);
+            // (over the ghost copy, which pulses on the face: drawn over them it flattened them; under the flash)
             for (i, c) in parts.iter().enumerate() {
+                if i == ghost_to - logo_from { if let Some(l) = &letters { raised(cv, l) } }
                 cv.cmds.push(view.face(c));
-                if i == at { if let Some(l) = &letters { raised(cv, l) } }
             }
+            if parts.len() == ghost_to - logo_from { if let Some(l) = &letters { raised(cv, l) } }
         }
     }
 }

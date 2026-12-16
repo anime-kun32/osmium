@@ -35,8 +35,6 @@ pub struct Face {
 impl Face {
     /// What lies on the face away from its edge (its letters, not its ring), as an image the logo's size.
     pub(crate) fn letters(&self) -> &Sp { &self.letters }
-    /// All that lies on the face (the letters and the ring's inner edge), as the animated face draws over it.
-    pub(crate) fn front(&self) -> &Sp { &self.front }
 
     /// None: the logo has no face a light ring closes in (an add-on's own drawing), so nothing can move inside it.
     pub(crate) fn of(logo: &Sp) -> Option<Face> {
