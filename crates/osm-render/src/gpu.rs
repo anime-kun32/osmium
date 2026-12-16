@@ -180,11 +180,19 @@ fn push_blur(ops: &mut Vec<Op>, verts: &mut Vec<f32>, s: f32, w: usize, h: usize
 }
 
 /// How much `Cmd::Blur` shrinks the frame before blurring: by 2 once σ is 4 px or more (the blur hides the lost detail), else not.
-fn blur_scale(sigma: f32) -> usize { if sigma >= 4.0 { 2 } else { 1 } }
+/// Wider blurs shrink further, halving until σ is at most 6 px at the blur's resolution, so its taps (σ/4 apart) never skip pixels
+/// (they'd alias into a checkered pattern).
+fn blur_scale(sigma: f32) -> usize {
+    if sigma < 4.0 { return 1 }
+    let mut k = 2;
+    while sigma / k as f32 > 6.0 && k < 32 { k *= 2 }
+    k
+}
 
 /// `Cmd::Blur`'s two scratch targets (across, then down) at the blur's resolution, and the frame size they were made for.
-#[derive(Clone, Copy)]
-struct BlurTargets { across: (glow::Framebuffer, glow::Texture), down: (glow::Framebuffer, glow::Texture), w: usize, h: usize, scale: usize }
+#[derive(Clone)]
+/// `chain`: the frame halved again and again down to the blur's resolution (each a clean 2x2 average of the one before).
+struct BlurTargets { across: (glow::Framebuffer, glow::Texture), down: (glow::Framebuffer, glow::Texture), chain: Vec<(glow::Framebuffer, glow::Texture, usize, usize)>, w: usize, h: usize, scale: usize }
 
 /// The offline renders' YUV pass (`Gpu::read_yuv420`).
 struct ToYuv { prog: glow::Program, size: Option<glow::UniformLocation>, plane: Option<glow::UniformLocation>, linear: Option<glow::UniformLocation>, targets: Vec<(glow::Framebuffer, glow::Texture)>, at: (usize, usize) }
@@ -1222,10 +1230,14 @@ void main(void) {
             let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
             let gl = &self.gl;
             if !matches!(targets, Some(t) if (t.w, t.h, t.scale) == (w, h, k)) {
-                if let Some(t) = targets.take() { for (f, x) in [t.across, t.down] { gl.delete_framebuffer(f); gl.delete_texture(x) } }
-                *targets = Some(BlurTargets { across: target_texture(gl, sw as u32, sh as u32, false), down: target_texture(gl, sw as u32, sh as u32, false), w, h, scale: k });
+                if let Some(t) = targets.take() { for (f, x) in [t.across, t.down].into_iter().chain(t.chain.into_iter().map(|(f, x, ..)| (f, x))) { gl.delete_framebuffer(f); gl.delete_texture(x) } }
+                let chain = std::iter::successors(Some(2usize), |s| (*s < k).then_some(s * 2)).filter(|_| k > 1)
+                    .map(|s| { let (cw, ch) = (w.div_ceil(s), h.div_ceil(s)); let (f, x) = target_texture(gl, cw as u32, ch as u32, false); (f, x, cw, ch) }).collect();
+                *targets = Some(BlurTargets { across: target_texture(gl, sw as u32, sh as u32, false), down: target_texture(gl, sw as u32, sh as u32, false), chain, w, h, scale: k });
             }
-            let t = targets.unwrap();
+            let t = targets.as_ref().unwrap();
+            let (across, down) = (t.across, t.down);
+            let chain: Vec<_> = t.chain.iter().copied().collect();
             // the area to blur (GL px, from the bottom) and how far the taps reach
             let [rx, ry, rw, rh] = self.clip.unwrap_or([0, 0, w as i32, h as i32]);
             let pad = (3.0 * sigma).ceil() as i32 + 2;
@@ -1239,12 +1251,28 @@ void main(void) {
             gl.enable(glow::SCISSOR_TEST);
             gl.use_program(Some(prog));
             gl.uniform_1_i32(gl.get_uniform_location(prog, "u_Tex").as_ref(), 0);
+            // the copy halved down to the blur's resolution, each pixel one bilinear read at the corner its 2x2 source block shares
+            // (no taps apart: u_Step 0); scissored to the area, a margin of pixels around it
+            let (mut src, mut src_w, mut src_h) = (copy, w, h);
+            for (i, &(f, x, cw, ch)) in chain.iter().enumerate() {
+                let s = 2i32 << i;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+                gl.viewport(0, 0, cw as i32, ch as i32);
+                let sc = part((rx - pad).div_euclid(s) - 2, (ry - pad).div_euclid(s) - 2, (rx + rw + pad) / s + 3, (ry + rh + pad) / s + 3, (cw as i32, ch as i32));
+                gl.scissor(sc[0], sc[1], sc[2], sc[3]);
+                gl.bind_texture(glow::TEXTURE_2D, Some(src));
+                gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Size").as_ref(), src_w as f32 / 2.0, src_h as f32 / 2.0);
+                gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Step").as_ref(), 0.0, 0.0);
+                gl.draw_arrays(glow::TRIANGLES, first, 6);
+                (src, src_w, src_h) = (x, cw, ch);
+            }
             gl.viewport(0, 0, sw as i32, sh as i32);
             // u_Size: the small target's pixel → the source's texture coordinates; u_Step: σ/4 frame px in them
             let step = sigma / 4.0;
+            let size0 = if chain.is_empty() { (w as f32 / k as f32, h as f32 / k as f32) } else { (sw as f32, sh as f32) };
             for (dst, src, size, st, sc) in [
-                (t.across.0, copy, (w as f32 / k as f32, h as f32 / k as f32), (step / w as f32, 0.0), small(rx, ry - pad, rx + rw, ry + rh + pad)),
-                (t.down.0, t.across.1, (sw as f32, sh as f32), (0.0, step / (sh * k) as f32), small(rx, ry, rx + rw, ry + rh)),
+                (across.0, src, size0, (step / if chain.is_empty() { w } else { sw * k } as f32, 0.0), small(rx, ry - pad, rx + rw, ry + rh + pad)),
+                (down.0, across.1, (sw as f32, sh as f32), (0.0, step / (sh * k) as f32), small(rx, ry, rx + rw, ry + rh)),
             ] {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(dst));
                 gl.scissor(sc[0], sc[1], sc[2], sc[3]);
@@ -1257,7 +1285,7 @@ void main(void) {
             gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
             gl.viewport(0, 0, w as i32, h as i32);
             gl.use_program(Some(self.p2.id));
-            gl.bind_texture(glow::TEXTURE_2D, Some(t.down.1));
+            gl.bind_texture(glow::TEXTURE_2D, Some(down.1));
             gl.scissor(rx, ry, rw, rh);
             gl.draw_arrays(glow::TRIANGLES, first + 6, 6);
             gl.enable(glow::BLEND);
