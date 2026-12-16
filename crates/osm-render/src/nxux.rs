@@ -22,22 +22,22 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 }
 
 /// What's drawn so far turned on a hinge at its right edge, its left side going away, so that its left edge lands at `left` px (the
-/// screen behind Options, 40 units clear of the panel's right edge as it swings open), pushed back and moved right to leave a 40-unit
-/// gap around its right edge (`open` of each), seen from 2 screen heights in front of the screen's centre. Around it: the same
+/// screen behind Options, 30 units clear of the panel's right edge as it swings open), pushed back until its right edge is 85 units
+/// short of the top and bottom and moved right to leave a 30-unit gap there (`open` of each), seen from 2 screen heights in front of the screen's centre. Around it: the same
 /// screen flat, heavily blurred and darkened (`open` of each), and a soft shadow under it.
 pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     if !on() || open <= 0.0 { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
     let eye = 2.0 * h;
     let unit = h / 480.0;
-    let (pad, left) = (40.0 * unit * open, left + 40.0 * unit * open);
-    // pushed back until the right edge is `pad` short of the top and bottom
-    let back = eye * (h / (h - 2.0 * pad) - 1.0);
-    // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `pad` at the right
+    let (side, tall, left) = (30.0 * unit * open, 85.0 * unit * open, left + 30.0 * unit * open);
+    // pushed back until the right edge is `tall` short of the top and bottom
+    let back = eye * (h / (h - 2.0 * tall) - 1.0);
+    // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
     let corners = |ang: f32| {
         let (sin, cos) = ang.sin_cos();
         let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
-        let shift = w - pad - at(w, 0.0).0;
+        let shift = w - side - at(w, 0.0).0;
         [at(0.0, 0.0), at(w, 0.0), at(w, h), at(0.0, h)].map(|(x, y)| (x + shift, y))
     };
     // the turn that puts the left edge at `left` (the further it turns, the further right that edge goes)
