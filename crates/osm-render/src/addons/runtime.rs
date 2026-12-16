@@ -856,7 +856,7 @@ pub fn button(key: &str, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
     let mut g = HOST.lock().unwrap();
     let Some(h) = g.as_mut() else { return vec![] };
     match key {
-        "addons:reload" => { let root = h.root.clone(); drop(g); let mut out = load(&root, cfg); out.push(Out::Notify("Add-ons reloaded.".into(), [120, 220, 120])); return out }
+        "addons:reload" => { let root = h.root.clone(); drop(g); let mut out = load(&root, cfg); out.push(Out::Notice("Add-ons reloaded!".into())); return out }
         "addons:open" => return vec![Out::OpenFolder(h.root.clone())],
         _ => {}
     }

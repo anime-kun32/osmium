@@ -424,7 +424,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         #[cfg(target_os = "wasi")]
         if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {
             let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
-            ctx.notes.borrow_mut().show_default("osmium! seems to be running under WebGL. Consider switching to a WebGPU-compatible browser for the best experience.", now, h);
+            ctx.notes.borrow_mut().show("osmium! seems to be running under WebGL. Consider switching to a WebGPU-compatible browser for the best experience.", [255, 165, 0], 10000.0, None, now, h);
         }
         if let Some(n) = next_track {
             idx = n % maps.len().max(1);
