@@ -1967,10 +1967,10 @@ impl Menu {
     }
 }
 
-/// NXUX: how far the open menu's logo turns to face left (rad, ~12°).
-const NXUX_LOGO_TURN: f32 = 0.21;
-/// NXUX: the logo's thickness (units).
-const NXUX_LOGO_DEPTH: f32 = 16.0;
+/// NXUX: how far the open menu's logo turns to face left (rad, 20°: much less and its thickness hardly shows).
+const NXUX_LOGO_TURN: f32 = 0.35;
+/// NXUX: the logo's thickness (units, ~1/10 of its width: a solid slab, as the intro's logo in its close-ups).
+const NXUX_LOGO_DEPTH: f32 = 30.0;
 /// NXUX: the logo turn spring's rate (1/s): critically damped, ~90% of the way in 300 ms.
 const NXUX_TURN_SPRING: f32 = 13.0;
 
@@ -2031,8 +2031,8 @@ impl Turned {
             let p = edge_colour(img, edge(am) * 0.96, am - rot);
             // lit from the front-left: the part facing back towards the eye's right is darker
             let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-            // (a light shade of the edge: much darker and the side reads as an outline drawn round the logo)
-            let shade = 0.84 + 0.12 * (-n[2] / len).max(0.0) - 0.06 * (n[1] / len);
+            // (the more it faces the eye the lighter; darker towards the bottom, as lit from above)
+            let shade = 0.55 + 0.4 * (-n[2] / len).max(0.0) - 0.12 * (n[1] / len);
             let c = [p[0] * shade, p[1] * shade, p[2] * shade];
             let (f0, f1, b1, b0) = (self.screen(self.world(x0, y0, 0.0)), self.screen(self.world(x1, y1, 0.0)), self.screen(self.world(x1, y1, depth)), self.screen(self.world(x0, y0, depth)));
             // one colour per command: start a new one when it changes
