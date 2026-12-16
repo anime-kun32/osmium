@@ -31,7 +31,7 @@ pub enum Cmd {
     /// Ends `Hold`'s group: the frame is what it was before the group, with the group over it at `alpha` (`additive`: plus the
     /// group's light x `alpha`).
     Merge { alpha: f32, additive: bool },
-    /// Everything drawn so far blurred in place: a Gaussian of standard deviation σ px (osmium's video export intro card; 0: none).
+    /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUX's panels; 0: none).
     Blur(f32),
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
@@ -210,7 +210,13 @@ impl Canvas {
             match c {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Boost(_) => {}
-                Cmd::Blur(s) => blur(&mut buf, (w, h), *s),
+                // only inside the clip (a panel's blurred backdrop), reading the frame around it
+                Cmd::Blur(s) => {
+                    let mut b = buf.clone();
+                    blur(&mut b, (w, h), *s);
+                    let [x0, y0, x1, y1] = clip.map(|v| v.round().max(0.0) as usize);
+                    for y in y0..y1.min(h) { let (a, z) = (y * w + x0.min(w), y * w + x1.min(w)); if a < z { buf[a..z].copy_from_slice(&b[a..z]) } }
+                }
                 Cmd::Hold { additive } => { held = buf.clone(); if *additive { buf.fill(0) } }
                 Cmd::Merge { alpha, additive } => for (d, s) in buf.iter_mut().zip(&held) {
                     let ch = |sh: u32| { let (g, s) = ((*d >> sh & 255) as f32, (*s >> sh & 255) as f32); ((if *additive { s + g * alpha } else { s + (g - s) * alpha }).round().clamp(0.0, 255.0) as u32) << sh };
@@ -421,6 +427,17 @@ mod tests {
         c.cmds.pop();
         c.cmds.push(Cmd::Blur(0.0));
         assert_eq!(c.raster(), sharp);
+    }
+
+    /// A clipped blur (NXUX's panels) leaves the frame outside the clip as it was.
+    #[test]
+    fn blur_stays_inside_the_clip() {
+        let mut c = Canvas::new(21, 21, 0);
+        c.rect(10.0, 10.0, 11.0, 11.0, [255.0; 3], 1.0, false);
+        c.cmds.extend([Cmd::Clip(Some([0.0, 0.0, 11.0, 21.0])), Cmd::Blur(2.0), Cmd::Clip(None)]);
+        let b = c.raster();
+        assert!(b[10 * 21 + 9] & 255 > 0);
+        assert_eq!(b[10 * 21 + 12], 0);
     }
 
     #[test]

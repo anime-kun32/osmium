@@ -776,6 +776,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.section("Special", 0xf005, "star");
         // (stable's section order: Graphics, Main menu, Gameplay, Skin)
         t.sub("Options_TabGraphics", &[], false);
+        // osmium's own: the NXUX interface refresh (`nxux`)
+        t.check_lit("NXUX", "Enables NXUX, osmium!'s refreshed interface.\nPanels such as Options and the chat blur what's behind them.", "Nxux", false);
         // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
         t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true);
         t.sub("Options_Graphics_Menu", &[], false);
@@ -2045,6 +2047,7 @@ impl Options {
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
         let bg_a = (a * 4.0).min(1.0);
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
+        crate::nxux::blur_behind(cv, [0.0, 0.0, (40.0 + w).min(314.0) * r, h], bg_a);
         cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false);
         let clip_from = cv.cmds.len();
         // hover highlight bar: (8,8,8) α0.7, 274 × (h + 10), OutBack 140 ms to the row; fades in 100 / out 500

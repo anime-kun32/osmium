@@ -224,6 +224,7 @@ impl Ctx<'_> {
         // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): below 100 % the objects dimmed; past it, as far as gameplay
         // has the screen raised by now (`game`, eased by `brightness`), the frame drawn at 1/that of the light and the objects at full
         // osmium's instafade (off with LEGACY=1)
+        osm_render::nxux::set(o.cfg.bool("Nxux", false));
         osm_render::skinned::set_instafade(osm_render::extras::enabled() && o.cfg.bool("Instafade", false));
         let lift = osm_render::brightness::lift();
         let k = self.object_k.get();

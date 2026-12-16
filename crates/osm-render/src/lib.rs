@@ -69,6 +69,7 @@ pub mod modselect;
 pub mod multi;
 pub mod music;
 pub mod notice;
+pub mod nxux;
 pub mod notification;
 pub mod online_overlay;
 pub mod offset_wizard;

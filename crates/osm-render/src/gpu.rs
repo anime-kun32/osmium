@@ -1166,6 +1166,8 @@ void main(void) {
             gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Size").as_ref(), w as f32, h as f32);
             // across, into the scratch target; then down, back into the frame
             for (dst, src, step) in [(Some(sf), copy, (sigma / 4.0, 0.0)), (self.out, st, (0.0, sigma / 4.0))] {
+                // the across pass everywhere (the down pass reads around the clip), the down pass only inside it
+                if dst == self.out { self.apply_clip() }
                 gl.bind_framebuffer(glow::FRAMEBUFFER, dst);
                 gl.bind_texture(glow::TEXTURE_2D, Some(src));
                 gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Step").as_ref(), step.0, step.1);

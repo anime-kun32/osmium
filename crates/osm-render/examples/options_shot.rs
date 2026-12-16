@@ -1,6 +1,6 @@
 // dev aid: render the options panel headless in a language (downloads `Localisation/<lang>.txt` into the install if missing), 1 s after it opened.
 // usage: options_shot <install> <w> <h> <out.ppm> [lang]  (OSM_LOGIN_ONLY=1: the sign-in panel shown after the intro;
-// OSM_SEARCH=<text>: typed into the search box)
+// OSM_SEARCH=<text>: typed into the search box; OSM_NXUX=1: NXUX on, over stripes to show its blur)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{draw::Canvas, options::{In, Options}};
 fn main() {
@@ -21,6 +21,10 @@ fn main() {
     let typed = std::env::var("OSM_SEARCH").ok().map(|s| vec![osm_render::text_edit::Edit::typed(&s)]).unwrap_or_default();
     while t <= 1000.0 { o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, ..i }, (w, h)); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
+    if std::env::var_os("OSM_NXUX").is_some() {
+        osm_render::nxux::set(true);
+        for k in (0..w).step_by(40) { cv.rect(k as f32, 0.0, k as f32 + 20.0, h as f32, [255.0, 200.0, 60.0], 1.0, false) }
+    }
     o.draw(&mut cv, t);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
