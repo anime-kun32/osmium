@@ -468,7 +468,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             }
             None => {}
         }
-        if let Some((t, at, _)) = loader.poll() {
+        // (not on the way to song select: a play's track loaded that fast is song select's to start, with its level drop / fade-in)
+        if let Some((t, at, _)) = if open_select { None } else { loader.poll() } {
             if let Some(mut e) = engine.take() { e.stop() }
             track = t;
             welcome = false;
