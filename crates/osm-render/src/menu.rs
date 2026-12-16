@@ -1589,8 +1589,19 @@ impl Menu {
         let layer = cv.cmds.len();
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
-        cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
-        cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
+        if crate::nxux::on() {
+            // NXUX: gradients instead, the bar's alpha at the screen's edge fading to nothing at its inner edge (the bottom one is the
+            // top one turned half a circle)
+            static FADE: std::sync::OnceLock<Arc<osm_assets::Image>> = std::sync::OnceLock::new();
+            let img = FADE.get_or_init(|| Arc::new(osm_assets::Image { w: 1, h: 64, rgba: (0..64).flat_map(|y| [0, 0, 0, (255.0 * (1.0 - (y as f32 + 0.5) / 64.0)).round() as u8]).collect() }));
+            let bar_h = 54.0 * ratio;
+            for (cy, ang) in [(bar_h / 2.0, 0.0), (h as f32 - bar_h / 2.0, std::f32::consts::PI)] {
+                cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: bw / 2.0, cy, w: bw, h: bar_h, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: bar_a, additive: false });
+            }
+        } else {
+            cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
+            cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
+        }
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         // (not over lazer's Triangles intro, which shows nothing else)
         if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none() || dropping || self.welcome_intro.is_some()) {
