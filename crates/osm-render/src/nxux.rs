@@ -21,16 +21,16 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
     if fade { cv.cmds.push(Cmd::Merge { alpha, additive: false }) }
 }
 
-/// What's drawn so far turned about the screen's right edge by `open` x 8°, its left side going away, and pushed back until it's
-/// `open` x 8% smaller (the screen behind Options as the panel comes in), seen from 2 screen heights in front of the screen's centre,
+/// What's drawn so far turned about the screen's right edge by `open` x 15°, its left side going away, and pushed back until it's
+/// `open` x 15% smaller (the screen behind Options as the panel comes in), seen from 2 screen heights in front of the screen's centre,
 /// then moved to the right with an even gap around its right edge, over black.
 pub fn turn_behind(cv: &mut Canvas, open: f32) {
     if !on() || open <= 0.0 { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
-    let (sin, cos) = (open * 8f32.to_radians()).sin_cos();
+    let (sin, cos) = (open * 15f32.to_radians()).sin_cos();
     let eye = 2.0 * h;
     // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper
-    let back = eye * (1.0 / (1.0 - 0.08 * open) - 1.0);
+    let back = eye * (1.0 / (1.0 - 0.15 * open) - 1.0);
     let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
     // then moved right until its right edge is as far from the screen's as its top and bottom there
     let (tr, br) = (at(w, 0.0), at(w, h));
