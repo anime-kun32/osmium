@@ -452,8 +452,17 @@ struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, d
 /// this long): it swings past flat and wobbles back.
 const NXUX_MOVE_MS: f64 = 580.0;
 
-/// NXUX: the share of the turn done `t` ms after a button starts turning in (0 edge-on, 1 flat, above 1 past flat).
-fn nxux_turn_progress(t: f64) -> f32 { if t <= 0.0 { 0.0 } else { out_elastic((t / NXUX_MOVE_MS) as f32) } }
+/// NXUX: how much of OutElastic's swing past flat (and wobble back) the turn keeps: a third of it, ~12% past flat at most.
+const NXUX_BOUNCE: f32 = 0.33;
+
+/// NXUX: the share of the turn done `t` ms after a button starts turning in (0 edge-on, 1 flat, above 1 past flat): OutElastic
+/// up to where it first reaches flat (7.5% in), its bounces after that scaled by `NXUX_BOUNCE`.
+fn nxux_turn_progress(t: f64) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    let x = (t / NXUX_MOVE_MS) as f32;
+    let e = out_elastic(x);
+    if x < 0.075 { e } else { 1.0 + (e - 1.0) * NXUX_BOUNCE }
+}
 const NXUX_STAGGER_MS: f64 = 60.0;
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
@@ -1949,7 +1958,10 @@ mod tests {
     fn nxux_turn_swings_past_flat_then_settles() {
         use super::*;
         assert!(nxux_turn_progress(0.0).abs() < 1e-6);
-        assert!((0..=580).map(|t| nxux_turn_progress(t as f64)).fold(0.0, f32::max) > 1.0);
+        let peak = (0..=580).map(|t| nxux_turn_progress(t as f64)).fold(0.0, f32::max);
+        assert!(peak > 1.05 && peak < 1.15, "{peak}");
+        // no jump where the bounces start being scaled
+        assert!((nxux_turn_progress(0.075 * NXUX_MOVE_MS - 0.5) - nxux_turn_progress(0.075 * NXUX_MOVE_MS + 0.5)).abs() < 0.05);
         assert_eq!(nxux_turn_progress(NXUX_MOVE_MS), 1.0);
     }
 
