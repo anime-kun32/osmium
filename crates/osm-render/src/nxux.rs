@@ -44,7 +44,14 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     let (mut lo, mut hi) = (0.0f32, 80f32.to_radians());
     for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(mid)[0].0 < left { lo = mid } else { hi = mid } }
     let quad = corners(lo);
-    cv.cmds.push(Cmd::Warp { quad, blur: 30.0 * unit * open, dim: 1.0 - 0.6 * open });
+    // behind it, the screen's background image (all of the screen when the screen doesn't mark one) blurred a lot and darkened
+    let bg = cv.backdrop;
+    cv.cmds.push(Cmd::Keep { clear: bg > 0 });
+    let under = cv.cmds[..bg].to_vec();
+    cv.cmds.extend(under);
+    cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(30.0 * unit * open)]);
+    cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.8 * open, false);
+    cv.cmds.push(Cmd::Warp { quad });
     // a soft drop shadow: rings from the screen's edge out to its corners pushed out and down, stacked so it fades outward
     let sign = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     for i in 1..=10 {

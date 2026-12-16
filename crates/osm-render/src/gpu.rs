@@ -844,16 +844,19 @@ impl Gpu {
                         for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                     } }
                 }
-                Cmd::Warp { quad, blur, dim } => {
-                    // the frame kept aside, then blurred (`Cmd::Blur`'s quads) and dimmed (a whole-frame quad) in place
+                Cmd::Keep { clear } => {
                     ops.push(Op::Keep);
-                    if *blur >= 0.3 { push_blur(&mut ops, &mut verts, *blur, w, h) }
-                    let (fw, fh) = (w as f32, h as f32);
-                    let q = |x: f32, y: f32| [x, y, 1.0, 1.0, 1.0, *dim, 0.0, 0.0];
-                    let (a, b, c, d) = (q(0.0, 0.0), q(fw, 0.0), q(fw, fh), q(0.0, fh));
-                    ops.push(Op::Dim { first: (verts.len() / 8) as i32 });
-                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
-                    // then the kept copy in perspective: a grid of small flat pieces (its row 0 is the bottom of the screen: flip v)
+                    if *clear {
+                        // the frame × 0: a whole-frame quad of alpha 0
+                        let (fw, fh) = (w as f32, h as f32);
+                        let q = |x: f32, y: f32| [x, y, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+                        let (a, b, c, d) = (q(0.0, 0.0), q(fw, 0.0), q(fw, fh), q(0.0, fh));
+                        ops.push(Op::Dim { first: (verts.len() / 8) as i32 });
+                        for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                    }
+                }
+                Cmd::Warp { quad } => {
+                    // the kept copy in perspective: a grid of small flat pieces (its row 0 is the bottom of the screen: flip v)
                     let (m, n) = (crate::draw::quad_map(*quad), 16usize);
                     let q = |s: f32, t: f32| { let (x, y) = crate::draw::quad_at(&m, s, t); [x, y, 1.0, 1.0, 1.0, 1.0, s, 1.0 - t] };
                     ops.push(Op::Warp { first: (verts.len() / 8) as i32, count: (6 * n * n) as i32 });
@@ -1383,9 +1386,9 @@ enum Op<'a> {
     Blur { sigma: f32, first: i32 },
     /// colour-dodge what's drawn so far (`Cmd::Dodge`), its clip-space quad at vertex `first`
     Dodge { rgb: [f32; 3], alpha: f32, first: i32 },
-    /// `Cmd::Warp`: the frame copied into the kept texture
+    /// `Cmd::Keep`: the frame copied into the kept texture
     Keep,
-    /// `Cmd::Warp`: the frame × the alpha of the whole-frame quad at vertex `first`
+    /// `Cmd::Keep { clear: true }`: the frame × the alpha (0) of the whole-frame quad at vertex `first`
     Dim { first: i32 },
     /// `Cmd::Warp`: the kept copy as `count` vertices from `first`
     Warp { first: i32, count: i32 },

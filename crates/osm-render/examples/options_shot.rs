@@ -28,7 +28,11 @@ fn main() {
     let mut cv = Canvas::new(w, h, 0x406080);
     if std::env::var_os("OSM_NXUX").is_some() {
         o.cfg.set("VolumeMusic", "50".into());
+        cv.rect(0.0, 0.0, w as f32, h as f32, [64.0, 96.0, 128.0], 1.0, false);
         for k in (0..w).step_by(40) { cv.rect(k as f32, 0.0, k as f32 + 20.0, h as f32, [255.0, 200.0, 60.0], 1.0, false) }
+        // the stripes are the screen's background image; a white box is what the screen draws over it
+        cv.backdrop = cv.cmds.len();
+        cv.rect(w as f32 * 0.45, h as f32 * 0.35, w as f32 * 0.2, h as f32 * 0.3, [255.0; 3], 1.0, false);
     }
     o.draw(&mut cv, t);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();

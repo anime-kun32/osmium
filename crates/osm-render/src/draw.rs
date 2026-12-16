@@ -33,9 +33,11 @@ pub enum Cmd {
     Merge { alpha: f32, additive: bool },
     /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUX's panels; 0: none).
     Blur(f32),
-    /// Everything drawn so far redrawn in perspective onto `quad`'s screen corners (top-left, top-right, bottom-right, bottom-left
-    /// of the frame), over itself blurred by σ `blur` px (0: not) and its light × `dim` (NXUX's turned screen behind Options).
-    Warp { quad: [(f32, f32); 4], blur: f32, dim: f32 },
+    /// Everything drawn so far set aside for `Warp` (`clear`: and the frame cleared to black) (NXUX's turned screen behind Options).
+    Keep { clear: bool },
+    /// The frame `Keep` set aside, redrawn in perspective onto `quad`'s screen corners (top-left, top-right, bottom-right,
+    /// bottom-left of the frame), over what's drawn since.
+    Warp { quad: [(f32, f32); 4] },
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
@@ -120,7 +122,7 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Keep { .. } | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -135,7 +137,7 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Keep { .. } | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -167,6 +169,8 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub bursts: std::ops::Range<usize>,
     /// the title screen's cookie (with its buttons), for what goes between it and the rest of the menu
     pub cookie: std::ops::Range<usize>,
+    /// commands below this index are the screen's background image (menu, song select; 0: not known), for NXUX's backdrop behind Options
+    pub backdrop: usize,
     /// the Player's metadata layer darkness (title, epilepsy warning): the storyboard dim, max the spinner cover
     pub metadata_dark: f32,
     /// the drawn cursor's history clock and its new button presses (press time, window px), for the game loop's cursor ripples
@@ -213,7 +217,7 @@ impl PartialEq for TexRef {
 }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, title: 0, bursts: 0..0, cookie: 0..0, metadata_dark: 0.0, presses: None, upload: vec![], prepared: None, sdr: false } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, title: 0, bursts: 0..0, cookie: 0..0, backdrop: 0, metadata_dark: 0.0, presses: None, upload: vec![], prepared: None, sdr: false } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
@@ -230,6 +234,8 @@ impl Canvas {
         let (mut prev_bloom, mut bloom_src) = (false, vec![]);
         // the frame as a group (`Cmd::Hold`) found it
         let mut held = vec![];
+        // the frame `Cmd::Keep` set aside
+        let mut kept = vec![0; w * h];
         for c in &self.cmds {
             let capture = !std::mem::replace(&mut prev_bloom, matches!(c, Cmd::Bloom { .. }));
             match c {
@@ -242,14 +248,13 @@ impl Canvas {
                     let [x0, y0, x1, y1] = clip.map(|v| v.round().max(0.0) as usize);
                     for y in y0..y1.min(h) { let (a, z) = (y * w + x0.min(w), y * w + x1.min(w)); if a < z { buf[a..z].copy_from_slice(&b[a..z]) } }
                 }
-                Cmd::Warp { quad: q, blur: sigma, dim } => {
-                    let src = buf.clone();
-                    if *sigma > 0.0 { blur(&mut buf, (w, h), *sigma) }
-                    if *dim < 1.0 { for p in &mut buf { let ch = |sh: u32| (((*p >> sh & 255) as f32 * dim).round() as u32) << sh; *p = ch(16) | ch(8) | ch(0) } }
+                Cmd::Keep { clear } => { kept = buf.clone(); if *clear { buf.fill(0) } }
+                Cmd::Warp { quad: q } => {
+                    let src = &kept;
                     let inv = quad_unmap(*q);
                     for y in 0..h { for x in 0..w {
                         let (s, t) = inv(x as f32 + 0.5, y as f32 + 0.5);
-                        if (0.0..1.0).contains(&s) && (0.0..1.0).contains(&t) { buf[y * w + x] = bilinear(&src, (w, h), s * w as f32, t * h as f32) }
+                        if (0.0..1.0).contains(&s) && (0.0..1.0).contains(&t) { buf[y * w + x] = bilinear(src, (w, h), s * w as f32, t * h as f32) }
                     } }
                 }
                 Cmd::Hold { additive } => { held = buf.clone(); if *additive { buf.fill(0) } }
@@ -470,15 +475,20 @@ mod tests {
         let mut c = Canvas::new(8, 4, 0);
         c.rect(0.0, 0.0, 4.0, 4.0, [255.0, 0.0, 0.0], 1.0, false);
         let flat = c.raster();
-        c.cmds.push(Cmd::Warp { quad: [(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)], blur: 0.0, dim: 1.0 });
+        c.cmds.extend([Cmd::Keep { clear: true }, Cmd::Warp { quad: [(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)] }]);
         assert_eq!(c.raster(), flat);
-        c.cmds.pop();
-        c.cmds.push(Cmd::Warp { quad: [(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)], blur: 0.0, dim: 0.5 });
+        c.cmds.truncate(1);
+        c.cmds.push(Cmd::Keep { clear: false });
+        c.rect(0.0, 0.0, 8.0, 4.0, [0.0; 3], 0.5, false);
+        c.cmds.push(Cmd::Warp { quad: [(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)] });
         let b = c.raster();
-        // left of the quad: the frame as it was at half its light
+        // left of the quad: what's drawn since the keep (the frame at half its light); the quad: the kept frame, not darkened
         assert_eq!(b[0] >> 16 & 255, 128);
         assert_eq!(b[4] >> 16 & 255, 255);
         assert_eq!(b[7], 0);
+        // cleared: only what's drawn since shows outside the quad
+        c.cmds[1] = Cmd::Keep { clear: true };
+        assert_eq!(c.raster()[0], 0);
     }
 
     /// A clipped blur (NXUX's panels) leaves the frame outside the clip as it was.

@@ -2080,8 +2080,6 @@ impl Options {
             // NXUX: and turned away a little, its left side going back
             crate::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
             (self.w, self.a) = (COL + 1.0, 1.0);
-            // (the whole screen: the see-through panel shows the same darkened backdrop as the rest)
-            cv.rect(0.0, 0.0, cv.w as f32, h, [0.0; 3], 0.5 * (1.0 - k), false);
         }
         let slide_from = cv.cmds.len();
         let (w, a) = (self.w, self.a);
