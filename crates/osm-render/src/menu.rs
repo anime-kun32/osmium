@@ -444,7 +444,13 @@ impl UserPanel {
 /// Fade from `a0` to 1 (visible) or 0 (hidden) over `fade`, slide from `dx0` to `dx1` over `slide`; like pSprite's FadeIn/FadeOut
 /// and MoveTo, both start from wherever the button was when the change happened. The fade starts `lead` ms (one frame) early.
 #[derive(Clone, Copy, Default)]
-struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, dx0: f32, dx1: f32 }
+struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, dx0: f32, dx1: f32, /// NXUX: the slide is the hover's OutElastic 580 ms
+    elastic: bool }
+
+/// NXUX: the hover's move (OutElastic over 580 ms) used for button appearances too; buttons appearing together start this far apart,
+/// in order.
+const NXUX_MOVE_MS: f32 = 580.0;
+const NXUX_STAGGER_MS: f64 = 60.0;
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
 /// both start from the current position (pSprite). The `-over` sprite copies those moves, FadeIn(30) on hover, FadeOut(500) on leave.
@@ -456,7 +462,9 @@ impl Hover {
     fn dx(&self, now: f64) -> f32 {
         if let Some(f) = self.frozen { return f.0 }
         let t = (now - self.since) as f32;
-        if self.on { self.x0 + (20.0 - self.x0) * out_elastic(t / 580.0) } else { self.x0 * (1.0 - out_cubic(t / 400.0)) }
+        if self.on { self.x0 + (20.0 - self.x0) * out_elastic(t / 580.0) }
+        // (NXUX: smoother, OutQuint over 500 ms)
+        else if crate::nxux::on() { self.x0 * (1.0 - out_quint(t / 500.0)) } else { self.x0 * (1.0 - out_cubic(t / 400.0)) }
     }
     fn over_a(&self, now: f64) -> f32 {
         if let Some(f) = self.frozen { return f.1 }
@@ -468,6 +476,8 @@ impl Hover {
 
 /// Easing 7 (OutCubic) and 25 (OutElastic, period 0.3), t in 0..1.
 fn out_cubic(t: f32) -> f32 { let t = t.clamp(0.0, 1.0) - 1.0; t * t * t + 1.0 }
+/// OutQuint (osmium's NXUX: the cookie's slide and the buttons' hover-lost)
+fn out_quint(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(5) }
 fn out_elastic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t >= 1.0 { return 1.0 }
@@ -989,7 +999,19 @@ impl Menu {
         }
     }
 
-    fn logo_x_at(&self, now: f64) -> f32 { tw(self.logo_x.0, self.logo_x.1, self.logo_x.2, self.logo_x.3, now) }
+    fn logo_x_at(&self, now: f64) -> f32 {
+        let (from, to, t0, dur) = self.logo_x;
+        // (NXUX: smoother, OutQuint over at least 500 ms; dur 1 is a snap)
+        if crate::nxux::on() && dur > 1.0 { return from + (to - from) * out_quint(((now - t0) / dur.max(500.0)) as f32) }
+        tw(from, to, t0, dur, now)
+    }
+
+    /// NXUX: when button `i` of the tier starts appearing, after the ones before it (`now` without NXUX).
+    fn appear_at(&self, i: usize, now: f64) -> f64 {
+        if !crate::nxux::on() { return now }
+        let tier = self.sp.buttons[i].1;
+        now + NXUX_STAGGER_MS * self.sp.buttons[..i].iter().filter(|b| b.1 == tier).count() as f64
+    }
 
     fn show_tier(&mut self, now: f64, forward: bool, instant: bool) {
         let lead = self.frame_ms.floor();
@@ -997,8 +1019,8 @@ impl Menu {
             let (a0, dx) = self.btn_vis(i, now);
             let on = self.sp.buttons[i].1 == self.tier;
             // the new tier snaps back and slides in; the others stop moving and fade out from where they are
-            if on && !self.idle { self.btn[i] = Btn { vis: true, since: now, fade: 80.0, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0 } }
-            else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, lead, slide: 0.0, a0, dx0: dx, dx1: dx } }
+            if on && !self.idle { self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: 80.0, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0, elastic: crate::nxux::on() } }
+            else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, lead, slide: 0.0, a0, dx0: dx, dx1: dx, elastic: false } }
         }
     }
 
@@ -1016,14 +1038,14 @@ impl Menu {
             for i in 0..self.btn.len() {
                 if !self.btn[i].vis { continue }
                 let (a0, dx0) = self.btn_vis(i, now);
-                self.btn[i] = Btn { vis: false, since: now, fade: 500.0, lead: self.frame_ms.floor(), slide: 2000.0, a0, dx0, dx1: -100.0 };
+                self.btn[i] = Btn { vis: false, since: now, fade: 500.0, lead: self.frame_ms.floor(), slide: 2000.0, a0, dx0, dx1: -100.0, elastic: false };
             }
         } else {
             self.logo_x = (x, -120.0, now, 400.0);
             for i in 0..self.btn.len() {
                 if self.sp.buttons[i].1 != self.tier { continue }
                 let a0 = self.btn_vis(i, now).0;
-                self.btn[i] = Btn { vis: true, since: now, fade: 350.0, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0 };
+                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: 350.0, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::nxux::on() };
             }
         }
     }
@@ -1042,7 +1064,8 @@ impl Menu {
         let to = if b.vis { 1.0 } else { 0.0 };
         // a zero-length fade sets the alpha at once
         let p = if b.fade == 0.0 { 1.0 } else { ((t + b.lead) / (b.fade + b.lead)).clamp(0.0, 1.0) as f32 };
-        (b.a0 + (to - b.a0) * p, tw(b.dx0, b.dx1, b.since, b.slide, now))
+        let dx = if b.elastic { b.dx0 + (b.dx1 - b.dx0) * out_elastic(t as f32 / NXUX_MOVE_MS) } else { tw(b.dx0, b.dx1, b.since, b.slide, now) };
+        (b.a0 + (to - b.a0) * p, dx)
     }
 
     /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
