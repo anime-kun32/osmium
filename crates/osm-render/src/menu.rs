@@ -1870,7 +1870,14 @@ impl Menu {
             let (px, py) = (x0 + bw / 2.0, cy + y * ratio + bh / 2.0);
             let turn = if self.collapse.is_some() { 0.0 } else { self.turn(i, now) };
             if turn != 0.0 {
-                for (sp, k) in [(s, a), (over, a * hov.over_a(now))] { turned(cv, sp, x0, py, ratio, turn, k) }
+                // the hinge is just behind the cookie's edge (its innermost point over the button's height), so everything
+                // left of it stays hidden and only the part that comes out turns; the logo's own outline when it's replaced
+                let lw = self.sp.logo.img.w as f32 / self.sp.logo.scale as f32 * 0.625 * logo_s * ratio;
+                let dy = ((py - lcy).abs() + bh / 2.0).copysign(py - lcy);
+                let edge = |e: f32| { let r = e * lw; lcx + (r * r - dy.abs().min(r) * dy.abs().min(r)).sqrt() };
+                let mut hinge = edge(COOKIE_EDGE);
+                if let Some(o) = &self.sp.outline { hinge = edge(outline_at(o, dy.atan2(hinge - lcx) - self.rot)) }
+                for (sp, k) in [(s, a), (over, a * hov.over_a(now))] { turned(cv, sp, x0, hinge, py, ratio, turn, k) }
                 continue;
             }
             // the `-over` sprite (depth 0.81) is drawn over the normal one, which stays at full alpha
@@ -1898,18 +1905,20 @@ impl Menu {
     }
 }
 
-/// NXUX: `sp` (a menu button, its left edge at `x0`, centred on `py`) turned `ang` rad about its left edge, away from the viewer, in
-/// perspective: drawn as thin upright slices, each as tall as its depth makes it (close enough to a true perspective quad at this size).
-fn turned(cv: &mut Canvas, sp: &Sp, x0: f32, py: f32, ratio: f32, ang: f32, alpha: f32) {
+/// NXUX: `sp` (a menu button, its left edge at `x0`, centred on `py`) turned `ang` rad away from the viewer about the upright line
+/// at `hinge`, in perspective; only the part right of the hinge is drawn (the rest is hidden behind the logo). Drawn as thin upright
+/// slices, each as tall as its depth makes it (close enough to a true perspective quad at this size).
+fn turned(cv: &mut Canvas, sp: &Sp, x0: f32, hinge: f32, py: f32, ratio: f32, ang: f32, alpha: f32) {
     const SLICES: usize = 32;
     if alpha <= 0.0 { return }
     let (bw, bh) = (sp.img.w as f32 / sp.scale as f32 * 0.625 * ratio, sp.img.h as f32 / sp.scale as f32 * 0.625 * ratio);
     // the eye 400 units in front of the screen: close, for a strong perspective
     let focal = 400.0 * ratio;
     let (sin, cos) = ang.sin_cos();
-    let at = |u: f32| { let k = focal / (focal + u * bw * sin).max(1.0); (x0 + u * bw * cos * k, k) };
+    let uh = ((hinge - x0) / bw).clamp(0.0, 1.0);
+    let at = |u: f32| { let d = (u - uh) * bw; let k = focal / (focal + d * sin).max(1.0); (hinge.max(x0) + d * cos * k, k) };
     for j in 0..SLICES {
-        let (u0, u1) = (j as f32 / SLICES as f32, (j + 1) as f32 / SLICES as f32);
+        let (u0, u1) = (uh + (1.0 - uh) * j as f32 / SLICES as f32, uh + (1.0 - uh) * (j + 1) as f32 / SLICES as f32);
         let ((sx0, _), (sx1, _), (_, k)) = (at(u0), at(u1), at((u0 + u1) / 2.0));
         if sx1 - sx0 < 0.01 { continue }
         cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: (sx0 + sx1) / 2.0, cy: py, w: sx1 - sx0, h: bh * k, ang: 0.0, uv: [u0, 0.0, u1, 1.0], tint: [1.0; 3], alpha, additive: false });
