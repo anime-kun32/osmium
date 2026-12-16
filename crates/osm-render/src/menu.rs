@@ -1026,10 +1026,12 @@ impl Menu {
     fn logo_x_at(&self, now: f64) -> f32 {
         let (from, to, t0, dur) = self.logo_x;
         // (NXUX: smoother, OutQuint over at least 500 ms; dur 1 is a snap. Opening (moving away from the centre) overshoots a
-        // little and settles back instead: OutBack, overshoot 1.0, ~4% of the slide, ~4 units)
+        // little and settles back instead: OutBack, overshoot 1.0, ~4% of the slide, ~4 units, over as long as a button's turn
+        // takes to come to rest)
         if crate::nxux::on() && dur > 1.0 {
-            let x = ((now - t0) / dur.max(500.0)) as f32;
-            let k = if to.abs() > from.abs() { let (s, x) = (1.0, x.clamp(0.0, 1.0) - 1.0); x * x * ((s + 1.0) * x + s) + 1.0 } else { out_quint(x) };
+            let open = to.abs() > from.abs();
+            let x = ((now - t0) / if open { NXUX_REST as f64 * NXUX_MOVE_MS } else { dur.max(500.0) }) as f32;
+            let k = if open { let (s, x) = (1.0, x.clamp(0.0, 1.0) - 1.0); x * x * ((s + 1.0) * x + s) + 1.0 } else { out_quint(x) };
             return from + (to - from) * k;
         }
         tw(from, to, t0, dur, now)
