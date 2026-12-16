@@ -478,9 +478,11 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
         if leaving == Some(MultiGoto::Setup) {
             leaving = None;
             let mut paused = false;
+            let before = ctx.multi_map.borrow().clone();
             let picked = run_select(win, ctx, &mut ctx.sets.borrow_mut(), play, sfx, bank, ctx.t0, track, engine, &mut paused, &mut loader, false);
             if !win.is_open() { break }
-            *ctx.multi_map.borrow_mut() = picked.or_else(|| track.as_ref().map(|t| t.path.clone()));
+            // (backing out keeps the map the match had: stable's `initialBeatmap`)
+            *ctx.multi_map.borrow_mut() = picked.or(before).or_else(|| track.as_ref().map(|t| t.path.clone()));
             let cur = ctx.multi_current_map();
             let fx = ctx.multi.borrow_mut().change_beatmap(false, cur.as_ref().map(|(t, md5, id, _)| (t.as_str(), md5.as_str(), *id, multi_map_mode(ctx, md5))), ctx.t0.elapsed().as_millis() as i32);
             ctx.multi_apply(fx, h);

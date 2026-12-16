@@ -57,6 +57,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     // 2500 ms, the menu at 5000 ms; a supporter goes to osu!direct instead. (Stable also counts a library of only audio-only entries,
     // editor stubs the port never makes, as empty.)
     sel.no_maps = empty;
+    // picking a match's map (stable's `SelectMulti`): the play mode stays put in the tag modes
+    sel.multi = ctx.multi.borrow().current.as_ref().filter(|_| ctx.multi.borrow().status == osm_render::multi::Status::Setup)
+        .map(|m| !matches!(m.team_type, osm_render::multi::team_type::TAG_COOP | osm_render::multi::team_type::TAG_TEAM_VS));
     // a star rating filter set: once per session (play song select), Beige for 10 s, clicking opens the options at it
     static FILTER_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !ctx.edit_select.get() && !sel.no_maps && sel.stars_range != (0.0, 10.0) && !FILTER_WARNED.swap(true, Relaxed) {
@@ -191,7 +194,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         // no beatmaps: stable's screen never took input (its input flag is only set once it initialises, which it doesn't)
         if sel.no_maps { keys.clear() }
         // Ctrl+A toggles Autoplay (the play song select only), then the mods are checked against the play mode
-        if ctrl && win.is_xna_pressed("A") && !ctx.opts_took.get() && leaving.is_none() && !sel.no_maps && !ctx.edit_select.get() {
+        if ctrl && win.is_xna_pressed("A") && !ctx.opts_took.get() && leaving.is_none() && !sel.no_maps && !ctx.edit_select.get() && sel.multi.is_none() {
             ctx.mods.set(osm_render::modselect::normalize_in(ctx.mods.get() ^ osm_render::modselect::AUTO, 0, sel.play_mode));
         }
         // online leaderboards: the connection, supporter status and friends; the replies and avatars that arrived
@@ -377,6 +380,8 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
             // the editor's song select fades out to the editor
             Action::Play if ctx.edit_select.get() => if let Some(p) = sel.selected().map(|d| d.path.clone()).filter(|_| leaving.is_none()) { ctx.edit_next.set(true); leaving = Some(Some(p)); ctx.fade_out(false) },
+            // picking a match's map: back to match setup with it
+            Action::Play if sel.multi.is_some() => if let Some(p) = sel.selected().map(|d| d.path.clone()).filter(|_| leaving.is_none()) { leaving = Some(Some(p)); ctx.fade_out(false) },
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) {
                 // starting with Ctrl held adds Autoplay (Ctrl+Shift: Cinema too); the Player checks the mods against the play mode
                 use osm_render::modselect::{normalize_in, AUTO, CINEMA};

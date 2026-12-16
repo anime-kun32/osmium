@@ -811,6 +811,9 @@ pub struct SongSelect {
     hover_btn: [(bool, f64, f32); 6],
     /// stable's `IsWidescreen` for the last window size: the 4:3 side margin, truncated to whole pixels, is above 0
     widescreen: bool,
+    /// picking a match's map (stable's `SelectMulti`): Some(whether the play mode may change; not in the tag modes). No back button
+    /// (Esc still goes back), no Mods button (F1 does nothing either), scores don't open
+    pub multi: Option<bool>,
     /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it; and its panel (stable's key-hover item,
     /// kept through a search that hides it)
     cursor: Option<Key>, cursor_pk: (usize, usize),
@@ -967,7 +970,7 @@ impl SongSelect {
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: RowHover::IDLE, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, top_icon: TopIcon::default(), avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, cursor_pk: (0, 0), detached: None, pending_preview: false,
-            back, beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
+            back, multi: None, beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, floating: Default::default(), stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_pan: Default::default(), score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, score_bar_drawn: None, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
@@ -1562,9 +1565,11 @@ impl SongSelect {
     }
 
     /// Bottom buttons (virtual rect, BottomLeft at (x, 480), old layout TopLeft at (x, 426)): mode, mods, random, options (widescreen x 140).
+    /// (a hidden button (`button_shown`) gets an empty rect and takes no room)
     fn button_rects(&self, _vw: f32) -> Vec<[f32; 4]> {
         let mut x = if self.widescreen { 140.0 } else { 120.0 };
         self.tex.buttons.iter().enumerate().map(|(i, (_, over))| {
+            if !self.button_shown(i) { return if self.tex.old_buttons { [x, 426.0, x, 426.0] } else { [x, 480.0, x, 480.0] } }
             // the `-over` sprite is the one that takes input: a skin's base sprite may be far bigger (art for the whole screen)
             let (w, h) = over.as_ref().map_or((0.0, 0.0), |o| (o.img.w as f32 / o.scale as f32 * 0.625, o.img.h as f32 / o.scale as f32 * 0.625));
             let r = if self.tex.old_buttons { [x, 426.0, x + w, 426.0 + h] } else { [x, 480.0 - h, x + w, 480.0] };
@@ -1572,6 +1577,9 @@ impl SongSelect {
             r
         }).collect()
     }
+
+    /// Bottom button `i` (mode, mods, random, options) exists: picking a match's map has no Mods button, and no Mode button in the tag modes.
+    fn button_shown(&self, i: usize) -> bool { !matches!((self.multi, i), (Some(_), 1) | (Some(false), 0)) }
 
     /// Tab sprites (index, rect): tab i at (vw − 55 − 74·i, 41) with its origin at texel (70, 12) of the 1× texture
     /// (right to left, built in the ctor).
@@ -1686,7 +1694,9 @@ impl SongSelect {
                 '\u{F003}' => { action = Action::Options; None }
                 '\u{F002}' => { self.random(now, &mut sounds, &mut action, !crate::extras::enabled()); None }
                 // Ctrl+1..4 (`ChangeMode`, no sound)
+                '\u{F011}'..='\u{F014}' if self.multi == Some(false) => None,
                 '\u{F011}'..='\u{F014}' => { let m = k as i32 - 0xF011; if m != self.play_mode { self.change_mode(now, m); action = Action::ModeChanged } None }
+                '\u{F001}' if self.multi.is_some() => None,
                 '\u{F001}' => { sounds.push("click-short-confirm"); action = Action::Mods; None }
                 _ => None,
             };
@@ -1702,7 +1712,7 @@ impl SongSelect {
         let (pw, ph) = self.panel_size();
         // chrome: back button, bottom buttons, cookie (hover sounds / fades; clicks)
         let inside = |r: [f32; 4]| m.0 >= r[0] && m.0 < r[2] && m.1 >= r[1] && m.1 < r[3];
-        let (back_hov, back_click) = self.back.update(now, m, pressed & 3 != 0, self.beat, &mut sounds);
+        let (back_hov, back_click) = if self.multi.is_some() { (false, false) } else { self.back.update(now, m, pressed & 3 != 0, self.beat, &mut sounds) };
         let mut chrome = back_hov;
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate() {
@@ -1771,7 +1781,7 @@ impl SongSelect {
             }
         }
         chrome |= took || self.drop_press.is_some();
-        self.user.pos.0 = if self.widescreen { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
+        self.user.pos.0 = if self.widescreen { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0 - if self.button_shown(0) { 0.0 } else { 57.6 } - if self.button_shown(1) { 0.0 } else { 48.0 };
         // the update icon (while it shows and no update runs): LimeGreen while hovered (200 ms), a click updates the map
         let on_icon = self.status_icon.is_some_and(|(i, t)| i == 4 && self.update_at.is_none() && self.tex.lb_icons[4].as_ref().is_some_and(|sp| {
             let (iw, ih) = (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
@@ -2311,7 +2321,7 @@ impl SongSelect {
         }
         // the back button (0.9 / 0.91, added after the cookie) sits under the user panel and the buttons: a skin's whole-bar
         // `selection-mode` covers its right edge
-        self.back.draw(&mut cv, now, 1.0);
+        if self.multi.is_none() { self.back.draw(&mut cv, now, 1.0) }
         // the user panel (depth 0.92) between the pulsing cookie (0.9 / 0.91) and the buttons (0.95) / hover cookie (1.0): on a narrow
         // screen it runs over the cookie
         self.user.draw(&mut cv, now, r);
@@ -2333,14 +2343,14 @@ impl SongSelect {
         sides.push((cv.cmds.len(), DOWN)); // buttons, mode icon
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
-        for (i, rc) in rects.iter().enumerate() {
+        for (i, rc) in rects.iter().enumerate().filter(|&(i, _)| self.button_shown(i)) {
             let (b, over) = self.tex.buttons[i].clone();
             let (y, oy) = if self.tex.old_buttons { (426.0, 0.0) } else { (480.0, 1.0) };
             put(&mut cv, &b, rc[0], y, (0.0, oy), 1.0, WHITE, 1.0, r);
             if let Some(o) = over { put(&mut cv, &o, rc[0], y, (0.0, oy), 1.0, WHITE, self.over_alpha(i, now), r) }
         }
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
-        if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first()) {
+        if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first().filter(|_| self.button_shown(0))) {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
             put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - since) / 1000.0) as f32), WHITE, 1.0, r)
         }
@@ -2883,7 +2893,8 @@ impl SongSelect {
         }
         if released & 3 != 0 {
             if let Some((k, p0, right)) = self.score_press.take() {
-                if hov == Some(k) && (m.0 - p0.0).hypot(m.1 - p0.1) < 10.0 && (released & 2 != 0) == right {
+                // (picking a match's map: a score click does nothing)
+                if hov == Some(k) && (m.0 - p0.0).hypot(m.1 - p0.1) < 10.0 && (released & 2 != 0) == right && self.multi.is_none() {
                     sounds.push("menuhit");
                     // online scores have no management dialog: a right-click shows them too
                     *action = if right && !self.online_rows { Action::ScoreMenu(k) } else { Action::Score(k) };
@@ -3983,6 +3994,31 @@ mod tests {
         assert_eq!(s.selected().unwrap().path, cur);
         s.set_group(t + 32.0, GROUPS[0].0);
         assert!(s.sel != NO_SEL && s.selected().unwrap().path == cur);
+    }
+
+    #[test]
+    fn picking_a_match_map_hides_mods_and_in_tag_modes_the_mode_button() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        let x0 = s.button_rects(1280.0 / 1.5)[2][0];
+        s.multi = Some(true);
+        let r = s.button_rects(1280.0 / 1.5);
+        // no Mods button: Random takes its place; F1 does nothing
+        assert_eq!(r[1][0], r[1][2]);
+        assert_eq!(r[2][0], x0 - 48.0);
+        assert_eq!(s.update(16.0, (0.0, 0.0), 0, 0.0, &['\u{F001}'], (1280, 720), false).1, Action::None);
+        // tag modes: no Mode button either, Ctrl+2 keeps the mode
+        s.multi = Some(false);
+        let r = s.button_rects(1280.0 / 1.5);
+        assert_eq!(r[0][0], r[0][2]);
+        assert_eq!(r[2][0], x0 - 48.0 - 57.6);
+        let mode = s.play_mode;
+        s.update(32.0, (0.0, 0.0), 0, 0.0, &['\u{F012}'], (1280, 720), false);
+        assert_eq!(s.play_mode, mode);
     }
 
     #[test]
