@@ -1591,8 +1591,23 @@ impl Menu {
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
         // (NXUX: they collapse into the screen's edges as far as they've faded, in and out)
         let bh = 54.0 * ratio * if crate::nxux::on() { (bar_a / 0.4 * self.ui_a).clamp(0.0, 1.0) } else { 1.0 };
-        cv.rect(0.0, 0.0, bw, bh, [0.0; 3], bar_a, false);
-        cv.rect(0.0, h as f32 - bh, bw, h as f32, [0.0; 3], bar_a, false);
+        if crate::nxux::on() {
+            // NXUX: each bar is two overlapping ones tilted -2° and 2°, their inner edges crossing at the screen's centre and reaching
+            // the bar's height at the sides, so together they cover as deep as the bar did (the outer edges far past the screen, so each
+            // stays one convex quad)
+            let (cx, far, slope) = (w as f32 / 2.0, h as f32, 2f32.to_radians().tan());
+            let cross = bh - cx * slope;
+            for k in [-slope, slope] {
+                let (y0, y1) = (cross - cx * k, cross + (bw - cx) * k);
+                let quad = |y: [f32; 4]| vec![(0.0, y[0]), (bw, y[1]), (bw, y[2]), (0.0, y[0]), (bw, y[2]), (0.0, y[3])];
+                cv.cmds.push(Cmd::Tris { pts: quad([-far, -far, y1, y0]), rgb: [0.0; 3], alpha: bar_a, additive: false });
+                let hb = h as f32;
+                cv.cmds.push(Cmd::Tris { pts: quad([hb - y0, hb - y1, hb + far, hb + far]), rgb: [0.0; 3], alpha: bar_a, additive: false });
+            }
+        } else {
+            cv.rect(0.0, 0.0, bw, bh, [0.0; 3], bar_a, false);
+            cv.rect(0.0, h as f32 - bh, bw, h as f32, [0.0; 3], bar_a, false);
+        }
         // (and what's in them goes with them: the top bar's things up, the bottom bar's down, by as much as the bar has collapsed)
         let gone = 54.0 * ratio - bh;
         let bottom_from = cv.cmds.len();
