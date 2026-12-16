@@ -1909,7 +1909,9 @@ impl Menu {
         let logo_a = self.logo_a.max(0.0);
         // NXUX: the logo leans away from where it's sliding, by how fast it's going (~6° at the slide out's fastest)
         let rot = self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 };
+        let logo_from = cv.cmds.len();
         blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a);
+        let logo_to = cv.cmds.len();
         self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, rot, logo_a);
         // ghost logo (second `menu-osu`, depth 0.981 above the logo): fades out and grows as the beat value v rises,
         // alpha OutQuad(v) from 0.4 (0.1 in kiai) to 0 times the smoothed level, scale OutQuad(v) from 1.05 + pop to 1.08 + pop, additive in kiai.
@@ -1925,6 +1927,55 @@ impl Menu {
         if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::intro_triangles::FLASH_MS) {
             crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
         }
+        // NXUX: while the menu is open the logo is turned a little to face left, in perspective, as a thick disc (its rim shows
+        // on the right); it turns as it slides out and back as it returns
+        let open = (self.logo_x_at(now) / -120.0).clamp(0.0, 1.0);
+        if crate::nxux::on() && open > 0.0 {
+            let ang = NXUX_LOGO_TURN * open;
+            let front: Vec<Cmd> = cv.cmds.drain(logo_from..).collect();
+            let mut out = vec![];
+            // the rim: the logo again, further back each time and darker, under the front
+            // (one layer per pixel of depth, so the rim's edge doesn't step)
+            let layers = (NXUX_LOGO_DEPTH * ratio).ceil().max(1.0) as usize;
+            for l in (1..=layers).rev() {
+                let depth = NXUX_LOGO_DEPTH * ratio * l as f32 / layers as f32;
+                for c in &front[..logo_to - logo_from] { turned_about(&mut out, c, (lcx, lcy), (cx, cy), ratio, ang, depth, 0.6) }
+            }
+            for c in &front { turned_about(&mut out, c, (lcx, lcy), (cx, cy), ratio, ang, 0.0, 1.0) }
+            cv.cmds.extend(out);
+        }
+    }
+}
+
+/// NXUX: how far the open menu's logo turns to face left (rad, ~12°).
+const NXUX_LOGO_TURN: f32 = 0.21;
+/// NXUX: the logo's thickness (units).
+const NXUX_LOGO_DEPTH: f32 = 16.0;
+
+/// NXUX: sprite command `c` (part of the logo, centred on (`lcx`, `lcy`)) as seen with the logo turned `ang` rad about its upright
+/// axis to face left, `depth` px behind its face, in perspective (the eye 400 units in front of the screen's centre `eye`), tinted
+/// by `shade`: thin upright slices, each placed and sized by its own depth. Anything but a sprite passes through (front only).
+fn turned_about(out: &mut Vec<Cmd>, c: &Cmd, (lcx, lcy): (f32, f32), eye: (f32, f32), ratio: f32, ang: f32, depth: f32, shade: f32) {
+    const SLICES: usize = 24;
+    let Cmd::Sprite { img, cx, cy, w, h, ang: rot, uv, tint, alpha, additive } = c else { if depth == 0.0 { out.push(c.clone()) } return };
+    let focal = 400.0 * ratio;
+    let (sin, cos) = ang.sin_cos();
+    let (rs, rc) = rot.sin_cos();
+    // a point on the logo's face (screen px, before the turn) -> where it shows and how much nearer / further it is
+    let project = |x: f32, y: f32| {
+        let (dx, dy) = (x - lcx, y - lcy);
+        let z = -dx * sin + depth * cos;
+        let k = focal / (focal + z).max(1.0);
+        (eye.0 + (lcx - eye.0 + dx * cos + depth * sin) * k, eye.1 + (lcy - eye.1 + dy) * k, k)
+    };
+    for j in 0..SLICES {
+        let (f0, f1) = (j as f32 / SLICES as f32, (j + 1) as f32 / SLICES as f32);
+        let at = |f: f32| { let lx = (f - 0.5) * w; project(cx + lx * rc, cy + lx * rs) };
+        let ((x0, y0, _), (x1, y1, _), (xm, ym, k)) = (at(f0), at(f1), at((f0 + f1) / 2.0));
+        let sw = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+        if sw < 0.01 { continue }
+        let u = |f: f32| uv[0] + (uv[2] - uv[0]) * f;
+        out.push(Cmd::Sprite { img: img.clone(), cx: xm, cy: ym, w: sw, h: h * k, ang: *rot, uv: [u(f0), uv[1], u(f1), uv[3]], tint: tint.map(|t| t * shade), alpha: *alpha, additive: *additive });
     }
 }
 
