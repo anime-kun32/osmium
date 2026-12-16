@@ -21,6 +21,8 @@ type P = (f32, f32);
 pub struct Face {
     /// what lies on the face, and the shadow it casts there (apart: white and black in one image would mix to a grey edge when filtered)
     front: Sp, shade: Sp,
+    /// what lies on the face but away from its edge (the letters, not the ring around them)
+    letters: Sp,
     /// the whole logo but for its face, see-through there, and the face alone
     shell: Sp, plain: Sp,
     /// the face's outline (convex), in shares of the image's width from its centre, and the largest circle inside it
@@ -31,6 +33,11 @@ pub struct Face {
 }
 
 impl Face {
+    /// What lies on the face away from its edge (its letters, not its ring), as an image the logo's size.
+    pub(crate) fn letters(&self) -> &Sp { &self.letters }
+    /// All that lies on the face (the letters and the ring's inner edge), as the animated face draws over it.
+    pub(crate) fn front(&self) -> &Sp { &self.front }
+
     /// None: the logo has no face a light ring closes in (an add-on's own drawing), so nothing can move inside it.
     pub(crate) fn of(logo: &Sp) -> Option<Face> {
         let img = &logo.img;
@@ -114,8 +121,14 @@ impl Face {
         let replaced = ["menu-osu", "menu-osu@2x"].into_iter().any(osm_assets::has_override);
         let colours = if replaced { [base, base.map(|c| (c + 22.0).min(255.0)), base.map(|c| (c - 12.0).max(0.0))] }
             else { [[233.0, 103.0, 161.0], [255.0, 125.0, 183.0], [222.0, 91.0, 149.0]] };
+        // (the ring is in the face's own picture too, where it meets the face: kept clear of the face's edge by 3 % of the width)
+        let mut letters = rgba.clone();
+        for (i, p) in letters.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let at = (((i % w) as f32 + 0.5 - cx) / w as f32, ((i / w) as f32 + 0.5 - cy) / w as f32);
+            if edges(&hull).any(|(a, b)| cross(a, b, at) / (b.0 - a.0).hypot(b.1 - a.1) < 0.03) { p[3] = 0 }
+        }
         let part = |rgba| Sp { img: Arc::new(Image { w: img.w, h: img.h, rgba }), scale: logo.scale };
-        Some(Face { front: part(rgba), shade: part(dark), shell: part(shell), plain: part(plain), hull, inner, colours, osmium: addons::osmium_logo() })
+        Some(Face { letters: part(letters), front: part(rgba), shade: part(dark), shell: part(shell), plain: part(plain), hull, inner, colours, osmium: addons::osmium_logo() })
     }
 
     /// What an animation drew (`SIZE` units), in shares of the image's width from its centre, its shapes cut to the face.

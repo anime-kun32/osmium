@@ -1959,18 +1959,41 @@ impl Menu {
         // right): each part of the logo becomes a perspective quad, and the rim is its outline extruded backwards
         if let Some(view) = self.turned_view(cx, cy, lcx, lcy, ratio) {
             let lw = self.sp.logo.img.w as f32 / self.sp.logo.scale as f32 * 0.625 * logo_s * ratio;
-            let front: Vec<Cmd> = cv.cmds.drain(logo_from..).collect();
+            // the letters (what lies on the face, taken apart from the logo) stand out from it: one layer per pixel of their
+            // height, darker nearer the face, their own picture on top; they replace the face's flat letters when it draws them
+            let face = self.sp.face.get_or_init(|| crate::cookie::Face::of(&self.sp.logo)).as_ref();
+            let letters = face.map(|f| f.letters()).and_then(|sp| { crate::skinned::sprite(cv, sp, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a, false); cv.cmds.pop() });
+            let parts: Vec<Cmd> = cv.cmds.drain(logo_from..).collect();
             let edge = |a: f32| self.sp.outline.as_ref().map_or(COOKIE_EDGE, |o| outline_at(o, a - rot));
             view.rim(cv, &self.sp.logo.img, edge, lw, rot, NXUX_LOGO_DEPTH * ratio, logo_a);
-            cv.cmds.extend(front.iter().map(|c| view.face(c)));
+            let raised = |cv: &mut Canvas, c: &Cmd| {
+                let height = NXUX_LETTER_HEIGHT * ratio;
+                let layers = height.ceil().max(1.0) as usize;
+                for l in 0..layers {
+                    let k = l as f32 / layers as f32;
+                    let mut side = view.face_at(c, -height * k);
+                    if let Cmd::Quad { tint, .. } = &mut side { *tint = tint.map(|t| t * (0.6 + 0.25 * k)) }
+                    cv.cmds.push(side);
+                }
+                cv.cmds.push(view.face_at(c, -height));
+            };
+            // (raised where the animated face draws what lies on it, flat; without it, over the logo itself, the first part)
+            let is_front = |c: &Cmd| matches!((c, face), (Cmd::Sprite { img, .. }, Some(f)) if Arc::ptr_eq(img, &f.front().img));
+            let at = parts.iter().position(is_front).unwrap_or(0);
+            for (i, c) in parts.iter().enumerate() {
+                cv.cmds.push(view.face(c));
+                if i == at { if let Some(l) = &letters { raised(cv, l) } }
+            }
         }
     }
 }
 
-/// NXUX: how far the open menu's logo turns to face left (rad, 20°: much less and its thickness hardly shows).
-const NXUX_LOGO_TURN: f32 = 0.35;
+/// NXUX: how far the open menu's logo turns to face left (rad, 16°: much less and its thickness hardly shows).
+const NXUX_LOGO_TURN: f32 = 0.28;
 /// NXUX: the logo's thickness (units, ~1/10 of its width: a solid slab, as the intro's logo in its close-ups).
 const NXUX_LOGO_DEPTH: f32 = 30.0;
+/// NXUX: how far the logo's letters stand out from its face (units).
+const NXUX_LETTER_HEIGHT: f32 = 10.0;
 /// NXUX: the logo turn spring's rate (1/s): critically damped, ~90% of the way in 300 ms.
 const NXUX_TURN_SPRING: f32 = 13.0;
 
@@ -1996,16 +2019,18 @@ impl Turned {
         let k = self.focal / (self.focal + p[2]).max(1.0);
         (self.eye.0 + (p[0] - self.eye.0) * k, self.eye.1 + (p[1] - self.eye.1) * k)
     }
-    fn project(&self, (x, y): (f32, f32)) -> (f32, f32) { self.screen(self.world(x - self.centre.0, y - self.centre.1, 0.0)) }
     /// A command of the logo's face, turned: sprites become perspective quads, triangles have their corners moved; anything else as is.
-    fn face(&self, c: &Cmd) -> Cmd {
+    fn face(&self, c: &Cmd) -> Cmd { self.face_at(c, 0.0) }
+    /// The same `depth` px behind the face (negative: in front of it).
+    fn face_at(&self, c: &Cmd, depth: f32) -> Cmd {
+        let project = |(x, y): (f32, f32)| self.screen(self.world(x - self.centre.0, y - self.centre.1, depth));
         match c {
             Cmd::Sprite { img, cx, cy, w, h, ang, uv, tint, alpha, additive } => {
                 let (sn, cs) = ang.sin_cos();
-                let at = |s: f32, t: f32| { let (lx, ly) = ((s - 0.5) * w, (t - 0.5) * h); self.project((cx + lx * cs - ly * sn, cy + lx * sn + ly * cs)) };
+                let at = |s: f32, t: f32| { let (lx, ly) = ((s - 0.5) * w, (t - 0.5) * h); project((cx + lx * cs - ly * sn, cy + lx * sn + ly * cs)) };
                 Cmd::Quad { img: img.clone(), pts: [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], uv: *uv, tint: *tint, alpha: *alpha, additive: *additive }
             }
-            Cmd::Tris { pts, rgb, alpha, additive } => Cmd::Tris { pts: pts.iter().map(|&p| self.project(p)).collect(), rgb: *rgb, alpha: *alpha, additive: *additive },
+            Cmd::Tris { pts, rgb, alpha, additive } => Cmd::Tris { pts: pts.iter().map(|&p| project(p)).collect(), rgb: *rgb, alpha: *alpha, additive: *additive },
             c => c.clone(),
         }
     }
