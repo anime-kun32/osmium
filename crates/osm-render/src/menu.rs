@@ -1954,13 +1954,11 @@ const NXUX_LOGO_DEPTH: f32 = 16.0;
 
 /// NXUX: sprite command `c` (part of the logo, centred on (`lcx`, `lcy`)) as seen with the logo turned `ang` rad about its upright
 /// axis to face left, `depth` px behind its face, in perspective (the eye 400 units in front of the screen's centre `eye`), tinted
-/// by `shade`: thin upright slices, each placed and sized by its own depth. Anything but a sprite passes through (front only).
+/// by `shade`: thin upright slices, each placed and sized by its own depth; triangles have their corners projected. Anything else passes through (front only).
 fn turned_about(out: &mut Vec<Cmd>, c: &Cmd, (lcx, lcy): (f32, f32), eye: (f32, f32), ratio: f32, ang: f32, depth: f32, shade: f32) {
-    const SLICES: usize = 24;
-    let Cmd::Sprite { img, cx, cy, w, h, ang: rot, uv, tint, alpha, additive } = c else { if depth == 0.0 { out.push(c.clone()) } return };
+    const SLICES: usize = 96;
     let focal = 400.0 * ratio;
     let (sin, cos) = ang.sin_cos();
-    let (rs, rc) = rot.sin_cos();
     // a point on the logo's face (screen px, before the turn) -> where it shows and how much nearer / further it is
     let project = |x: f32, y: f32| {
         let (dx, dy) = (x - lcx, y - lcy);
@@ -1968,6 +1966,16 @@ fn turned_about(out: &mut Vec<Cmd>, c: &Cmd, (lcx, lcy): (f32, f32), eye: (f32, 
         let k = focal / (focal + z).max(1.0);
         (eye.0 + (lcx - eye.0 + dx * cos + depth * sin) * k, eye.1 + (lcy - eye.1 + dy) * k, k)
     };
+    let (img, cx, cy, w, h, rot, uv, tint, alpha, additive) = match c {
+        Cmd::Sprite { img, cx, cy, w, h, ang, uv, tint, alpha, additive } => (img, cx, cy, w, h, ang, uv, tint, alpha, additive),
+        // a face drawn as triangles (a replaced logo's): each corner projected (they're small enough to stay straight)
+        Cmd::Tris { pts, rgb, alpha, additive } => {
+            out.push(Cmd::Tris { pts: pts.iter().map(|&(x, y)| { let (x, y, _) = project(x, y); (x, y) }).collect(), rgb: rgb.map(|v| v * shade), alpha: *alpha, additive: *additive });
+            return;
+        }
+        _ => { if depth == 0.0 { out.push(c.clone()) } return }
+    };
+    let (rs, rc) = rot.sin_cos();
     for j in 0..SLICES {
         let (f0, f1) = (j as f32 / SLICES as f32, (j + 1) as f32 / SLICES as f32);
         let at = |f: f32| { let lx = (f - 0.5) * w; project(cx + lx * rc, cy + lx * rs) };
