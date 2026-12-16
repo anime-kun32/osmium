@@ -448,20 +448,12 @@ struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, d
     /// behind the logo instead (`turn`)
     elastic: bool }
 
-/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on (90°) to flat: a quick swing
-/// (OutCubic over `NXUX_SWING_MS`) to a little past flat, then a slow settle back (InOutSine over `NXUX_SETTLE_MS`).
-const NXUX_SWING_MS: f64 = 250.0;
-const NXUX_SETTLE_MS: f64 = 600.0;
-/// How far past flat the swing goes, as a share of the 90° turn (8%, about 7°).
-const NXUX_OVERSHOOT: f32 = 0.08;
+/// NXUX: buttons appear by turning in 3D about the cookie's edge, from edge-on (90°) to flat, on the hover's move (OutElastic over
+/// this long): it swings past flat and wobbles back.
+const NXUX_MOVE_MS: f64 = 580.0;
 
 /// NXUX: the share of the turn done `t` ms after a button starts turning in (0 edge-on, 1 flat, above 1 past flat).
-fn nxux_turn_progress(t: f64) -> f32 {
-    if t <= 0.0 { return 0.0 }
-    if t < NXUX_SWING_MS { return (1.0 + NXUX_OVERSHOOT) * (1.0 - (1.0 - (t / NXUX_SWING_MS) as f32).powi(3)) }
-    let x = ((t - NXUX_SWING_MS) / NXUX_SETTLE_MS).min(1.0) as f32;
-    1.0 + NXUX_OVERSHOOT * (1.0 + (x * std::f32::consts::PI).cos()) / 2.0
-}
+fn nxux_turn_progress(t: f64) -> f32 { if t <= 0.0 { 0.0 } else { out_elastic((t / NXUX_MOVE_MS) as f32) } }
 const NXUX_STAGGER_MS: f64 = 60.0;
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
@@ -1952,14 +1944,13 @@ fn flash_alpha((t0, lvl, dur): (f64, f32, f64), now: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    /// NXUX: the buttons' turn starts edge-on, peaks just past flat at the end of the swing, eases back with no jump, ends flat.
+    /// NXUX: the buttons' turn starts edge-on, swings past flat, ends flat.
     #[test]
     fn nxux_turn_swings_past_flat_then_settles() {
         use super::*;
-        assert_eq!(nxux_turn_progress(0.0), 0.0);
-        assert!((nxux_turn_progress(NXUX_SWING_MS) - (1.0 + NXUX_OVERSHOOT)).abs() < 1e-5);
-        assert!((nxux_turn_progress(NXUX_SWING_MS - 0.01) - nxux_turn_progress(NXUX_SWING_MS + 0.01)).abs() < 1e-3);
-        assert_eq!(nxux_turn_progress(NXUX_SWING_MS + NXUX_SETTLE_MS + 100.0), 1.0);
+        assert!(nxux_turn_progress(0.0).abs() < 1e-6);
+        assert!((0..=580).map(|t| nxux_turn_progress(t as f64)).fold(0.0, f32::max) > 1.0);
+        assert_eq!(nxux_turn_progress(NXUX_MOVE_MS), 1.0);
     }
 
     #[test]
