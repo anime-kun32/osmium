@@ -779,7 +779,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         // (stable's section order: Graphics, Main menu, Gameplay, Skin)
         t.sub("Options_TabGraphics", &[], false);
         // osmium's own: the NXUX interface refresh (`nxux`)
-        t.check_lit("NXUX", "Enables NXUX, osmium!'s refreshed interface.\nPanels such as Options and the chat blur what's behind them.", "Nxux", false);
+        t.check_lit("NXUX", "Enables NXUX, osmium!'s refreshed interface.", "Nxux", false);
         // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
         t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true);
         t.sub("Options_Graphics_Menu", &[], false);
