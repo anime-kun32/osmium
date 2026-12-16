@@ -339,7 +339,7 @@ impl Ctx<'_> {
         // (the wheel: not over the chat or with it extended unless Alt is held, stable's `ValidInCurrentMode`)
         let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if off || (!to_volume && (wheel_took || chat_in_bounds || self.chat.borrow().extended())) { 0.0 } else { win.wheel() }, alt: alt_held(win),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(), playing: self.playing.get(),
-            arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
+            arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")), dialog: dialog || self.menu_dialog.take() };
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
         drop((vol, o));

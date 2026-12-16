@@ -260,6 +260,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         ctx.screen.set(Screen::Menu);
         ctx.menu_idle.set(m.idle());
+        ctx.menu_dialog.set(jump.taking_input());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
         // a reload (stable's re-entry of the mode): out and back in, like coming back from song select
         if ctx.reload.take() && !ctx.fading_out() { reload_menu = true; ctx.fade_out(false) }

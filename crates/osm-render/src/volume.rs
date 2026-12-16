@@ -25,7 +25,8 @@ pub struct Taken { pub keys: bool, pub mouse: bool, /// the wheel changed the vo
 pub struct In { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub alt: bool, pub keys: [(bool, usize); 4], pub size: (usize, usize), /// the Player is paused
     pub paused: bool, /// stable's Player.Playing: an active play (not paused, failed, in a break, ...); the knobs ignore the mouse then
     pub playing: bool, /// actively playing with Left or Right bound as a play key: the arrows don't switch knobs
-    pub arrows_play: bool }
+    pub arrows_play: bool, /// a dialog is open (stable's ActiveDialog, e.g. the menu's Jump To): only Alt or a hovered knob reach the volume
+    pub dialog: bool }
 
 /// stable easing ids: 0 none, 1 out (quad), 25 out-elastic (osu!framework's table)
 fn ease(e: u8, x: f32) -> f32 {
@@ -133,7 +134,9 @@ pub struct Volume { knobs: [Knob; 3], cur: usize, rep: usize, wheel_acc: f32, dr
     /// per knob: the last ring rasterised (its radii and value), redrawn only when they change
     rings: [Option<([u32; 4], Arc<Image>)>; 3],
     /// stable's MouseDisableWheel: no wheel volume during play
-    pub wheel_disabled: bool }
+    pub wheel_disabled: bool,
+    /// this frame's `In::dialog`
+    dialog: bool }
 
 /// knob order (Left / Right cycle through it)
 const EFF: usize = 0;
@@ -151,7 +154,7 @@ impl Volume {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let fonts = [font("Aller"), font("Aller_Lt")];
         Self { knobs: [Knob::new(EFFECT, "effect", (115.0, 75.0), (0.0, 0.0), 0.5, false), Knob::new(MASTER, "master", (57.0, 57.0), (5.0, 20.0), 1.0, true), Knob::new(MUSIC, "music", (87.5, 110.0), (0.0, 0.0), 0.5, false)],
-            cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, fonts, text: HashMap::new(), rings: Default::default(), wheel_disabled: false }
+            cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, fonts, text: HashMap::new(), rings: Default::default(), wheel_disabled: false, dialog: false }
     }
 
     /// Show all knobs (selecting master if they were hidden); true if they were already shown.
@@ -171,8 +174,9 @@ impl Volume {
     }
 
     /// Volume input allowed in this mode (stable's `ValidInCurrentMode`): Alt held or a knob hovered (stable's `Visible` is the hover, not
-    /// the overlay being shown), else only in the menu and in play (MouseDisableWheel off). Elsewhere the screen gets the wheel / arrows.
-    fn allowed(&self, mode: Mode, alt: bool) -> bool { mode != Mode::Edit && (alt || self.hover.is_some() || mode == Mode::Menu || (mode == Mode::Play && !self.wheel_disabled)) }
+    /// the overlay being shown), else (no dialog open) only in the menu and in play (MouseDisableWheel off). Elsewhere the screen gets the
+    /// wheel / arrows.
+    fn allowed(&self, mode: Mode, alt: bool) -> bool { mode != Mode::Edit && (alt || self.hover.is_some() || !self.dialog && (mode == Mode::Menu || (mode == Mode::Play && !self.wheel_disabled))) }
 
     /// The first step only shows the overlay.
     fn step(&mut self, d: i32, now: f64, mode: Mode, alt: bool, ticks: &mut Vec<f32>) -> bool {
@@ -193,6 +197,7 @@ impl Volume {
         let dt = (now - self.last_t).clamp(0.0, 100.0);
         self.last_t = now;
         let (mut ticks, mut taken) = (vec![], Taken::default());
+        self.dialog = i.dialog;
         // this frame's hover first: stable updates hovering before it hands out the frame's wheel
         let input = self.sp.is_some() && (!i.playing || i.paused);
         let over = if input { self.knob_at(now, i.mouse, i.size, i.playing, i.paused) } else { None };
@@ -382,8 +387,10 @@ mod tests {
         assert!(v.knobs[MAS].shown);
         // Alt released, overlay still up and no knob hovered: the wheel is song select's again
         assert!(!v.update(32.0, Mode::Select, &at(1.0, false)).1.wheel);
-        // the menu always takes it
+        // the menu always takes it, unless a dialog (Jump To) is open and Alt isn't held
         assert!(v.update(48.0, Mode::Menu, &at(1.0, false)).1.wheel);
+        assert!(!v.update(64.0, Mode::Menu, &In { dialog: true, ..at(1.0, false) }).1.wheel);
+        assert!(v.update(80.0, Mode::Menu, &In { dialog: true, ..at(1.0, true) }).1.wheel);
     }
 
     #[test]
