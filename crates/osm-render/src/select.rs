@@ -3855,6 +3855,9 @@ mod tests {
         for _ in 0..40 { step(&mut s, &[]); }
         let (t1, _) = step(&mut s, &[]);
         let before = s.sel;
+        // (maps are compared by file: a star rating finishing in the background re-sorts a set's difficulties, moving their indices)
+        let path = |s: &SongSelect, p: (usize, usize)| s.sets[p.0][p.1].path.clone();
+        let before_path = path(&s, before);
         s.random(t1, &mut vec![], &mut Action::None, true);
         assert!(s.roll.is_some());
         let (mut clicks, mut end, mut last_at) = (0, None, None);
@@ -3877,9 +3880,7 @@ mod tests {
         assert!(snd.contains(&"!select-expand") && act == Action::Preview && s.cursor.is_none());
         assert!((s.flash(t) - 0.1).abs() < 1e-6);
         // Esc stops a roll instead of leaving
-        // (maps are compared by file: a star rating finishing in the background re-sorts a set's difficulties, moving their indices)
-        let path = |s: &SongSelect, p: (usize, usize)| s.sets[p.0][p.1].path.clone();
-        let (rolled, before) = (path(&s, s.sel), path(&s, before));
+        let (rolled, before) = (path(&s, s.sel), before_path);
         s.random(t, &mut vec![], &mut Action::None, true);
         let (_, (_, act)) = step(&mut s, &['\x1b']);
         assert!(s.roll.is_none() && act == Action::Preview);

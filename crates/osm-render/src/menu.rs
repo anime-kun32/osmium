@@ -448,8 +448,8 @@ struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, d
     /// behind the logo instead (`turn`)
     elastic: bool }
 
-/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on to flat, on the hover's move (OutElastic
-/// over 580 ms); buttons appearing together start this far apart, in order.
+/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on to flat, on OutBack (a
+/// slight overshoot that settles back) over 580 ms; buttons appearing together start this far apart, in order.
 const NXUX_MOVE_MS: f32 = 580.0;
 const NXUX_STAGGER_MS: f64 = 60.0;
 
@@ -1020,7 +1020,7 @@ impl Menu {
             let (a0, dx) = self.btn_vis(i, now);
             let on = self.sp.buttons[i].1 == self.tier;
             // the new tier snaps back and slides in; the others stop moving and fade out from where they are
-            if on && !self.idle { self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: 80.0, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0, elastic: crate::nxux::on() } }
+            if on && !self.idle { self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::nxux::on() { 0.0 } else { 80.0 }, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0, elastic: crate::nxux::on() } }
             else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, lead, slide: 0.0, a0, dx0: dx, dx1: dx, elastic: false } }
         }
     }
@@ -1046,8 +1046,8 @@ impl Menu {
             for i in 0..self.btn.len() {
                 if self.sp.buttons[i].1 != self.tier { continue }
                 let a0 = self.btn_vis(i, now).0;
-                // (NXUX: a faster fade, 100 ms)
-                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::nxux::on() { 100.0 } else { 350.0 }, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::nxux::on() };
+                // (NXUX: no fade, the turn brings them in)
+                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::nxux::on() { 0.0 } else { 350.0 }, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::nxux::on() };
             }
         }
     }
@@ -1070,11 +1070,11 @@ impl Menu {
         (b.a0 + (to - b.a0) * p, dx)
     }
 
-    /// NXUX: how far button `i` is still turned away (rad about its left edge; 0 flat, π/2 edge-on; past 0 on the elastic's overshoot).
+    /// NXUX: how far button `i` is still turned away (rad about its left edge; 0 flat, π/2 edge-on; past 0 on the curve's overshoot).
     fn turn(&self, i: usize, now: f64) -> f32 {
         let b = &self.btn[i];
         if !b.elastic || !b.vis { return 0.0 }
-        std::f32::consts::FRAC_PI_2 * (1.0 - out_elastic((now - b.since) as f32 / NXUX_MOVE_MS))
+        std::f32::consts::FRAC_PI_2 * (1.0 - crate::notice::out_back((now - b.since) / NXUX_MOVE_MS as f64) as f32)
     }
 
     /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
