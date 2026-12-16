@@ -1992,9 +1992,9 @@ impl Menu {
 const NXUX_LOGO_TURN: f32 = 0.28;
 /// NXUX: the logo's thickness (units, ~1/10 of its width: a solid slab, as the intro's logo in its close-ups).
 const NXUX_LOGO_DEPTH: f32 = 30.0;
-/// NXUX: how far in front of the screen the logo is seen from (units): far, so the letters' sides show about as much at either
-/// end of the logo (from 400 the leftmost letter showed nearly half again as much side as the rightmost)
-const NXUX_LOGO_EYE: f32 = 1200.0;
+/// NXUX: how far in front of the screen the logo is seen from (units): far, as a camera across a room, so the letters' sides show
+/// as much at either end of the logo (from 400 the leftmost letter showed nearly half again as much side as the rightmost)
+const NXUX_LOGO_EYE: f32 = 4000.0;
 /// NXUX: how far the logo's letters stand out from its face (units).
 const NXUX_LETTER_HEIGHT: f32 = 14.0;
 /// NXUX: the logo turn spring's rate (1/s): critically damped, ~90% of the way in 300 ms.
