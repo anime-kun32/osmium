@@ -1972,7 +1972,7 @@ impl Menu {
                 for l in 0..layers {
                     let k = l as f32 / layers as f32;
                     let mut side = view.face_at(c, -height * k);
-                    if let Cmd::Quad { tint, .. } = &mut side { *tint = tint.map(|t| t * (0.6 + 0.25 * k)) }
+                    if let Cmd::Quad { tint, .. } = &mut side { *tint = tint.map(|t| t * (0.3 + 0.25 * k)) }
                     cv.cmds.push(side);
                 }
                 cv.cmds.push(view.face_at(c, -height));
@@ -2057,7 +2057,7 @@ impl Turned {
             // lit from the front-left: the part facing back towards the eye's right is darker
             let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
             // (the more it faces the eye the lighter; darker towards the bottom, as lit from above)
-            let shade = 0.55 + 0.4 * (-n[2] / len).max(0.0) - 0.12 * (n[1] / len);
+            let shade = 0.3 + 0.35 * (-n[2] / len).max(0.0) - 0.12 * (n[1] / len);
             let c = [p[0] * shade, p[1] * shade, p[2] * shade];
             let (f0, f1, b1, b0) = (self.screen(self.world(x0, y0, 0.0)), self.screen(self.world(x1, y1, 0.0)), self.screen(self.world(x1, y1, depth)), self.screen(self.world(x0, y0, depth)));
             // one colour per command: start a new one when it changes
