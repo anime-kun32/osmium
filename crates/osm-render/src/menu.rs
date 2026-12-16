@@ -1593,6 +1593,9 @@ impl Menu {
         let bh = 54.0 * ratio * if crate::nxux::on() { (bar_a / 0.4 * self.ui_a).clamp(0.0, 1.0) } else { 1.0 };
         cv.rect(0.0, 0.0, bw, bh, [0.0; 3], bar_a, false);
         cv.rect(0.0, h as f32 - bh, bw, h as f32, [0.0; 3], bar_a, false);
+        // (and what's in them goes with them: the top bar's things up, the bottom bar's down, by as much as the bar has collapsed)
+        let gone = 54.0 * ratio - bh;
+        let bottom_from = cv.cmds.len();
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         // (not over lazer's Triangles intro, which shows nothing else)
         if let Some(c) = self.sp.copyright.as_ref().filter(|_| triangles.is_none() || dropping || self.welcome_intro.is_some()) {
@@ -1612,6 +1615,7 @@ impl Menu {
                 cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x, cy: y, w: sp.img.w as f32 * k, h: sp.img.h as f32 * k, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
             }
         }
+        crate::draw::shift_from(&mut cv, bottom_from, (0.0, gone));
         if let Some((bg, over)) = &self.sp.direct {
             let (a, oa) = self.direct_alpha(now);
             for (s, a) in [(bg, a), (over, oa)] {
@@ -1619,11 +1623,15 @@ impl Menu {
                 if a > 0.0 { cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: w as f32 - tw / 2.0, cy: h as f32 / 2.0, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }) }
             }
         }
+        let tip_from = cv.cmds.len();
         self.draw_tip(&mut cv, now, (w, h), ratio);
         // online menu images (depth 0.99, over the tip), their click flashes (depth 1) on top
         for b in &self.banners { draw_banner(&mut cv, b, now, (w, h), false) }
         for b in &self.banner_flashes { draw_banner(&mut cv, b, now, (w, h), true) }
+        crate::draw::shift_from(&mut cv, tip_from, (0.0, gone));
+        let info_from = cv.cmds.len();
         self.draw_info(&mut cv, now, ratio);
+        crate::draw::shift_from(&mut cv, info_from, (0.0, -gone));
         fade_from(&mut cv, layer, self.ui_a);
         // (the music controls and user panel stay out until the cover lifts, except with the Welcome intro, where they fade in over it)
         if it.is_some_and(|t| t < self.reveal_ms()) && self.welcome_intro.is_none() { if appear < 1.0 { fade_from(&mut cv, over_cover, appear) } return cv }
@@ -1633,6 +1641,7 @@ impl Menu {
         self.sp.user.draw(&mut cv, now, ratio);
         if !self.music_over_dialog { crate::draw::fade_from_range(&mut cv, layer, user, self.ui_a) }
         fade_from(&mut cv, user, self.ui_a);
+        crate::draw::shift_from(&mut cv, layer, (0.0, -gone));
         if let Some(f) = self.flake() { self.snow.draw(&mut cv, f, ratio, now) }
         if appear < 1.0 { fade_from(&mut cv, over_cover, appear) }
         // Triangles Reloaded: the flash over the whole menu, behind the cookie
