@@ -1550,10 +1550,13 @@ impl Menu {
         }
         // beat shockwaves: back layer at depth 0.2, i.e. under the visualiser, buttons and logo
         // alpha 0.1 · level, FadeOut(1000); Scale from the logo's scale at the beat to 1.4× over 1000 ms (easing 1), at the logo's position then
+        let shocks = cv.cmds.len();
         for &(t0, a, s, slx) in &self.shocks {
             let f = ((now - t0) / 1000.0) as f32;
             blit_mode(&mut cv, &self.sp.shock, cx + slx * ratio, cy, ratio, 0.625 * s * (1.0 + 0.4 * ease_out(f)), (255, 255, 255), a * (1.0 - f), true);
         }
+        // NXUX: the shockwaves lie in the logo's plane, so they turn with it
+        if let Some(view) = self.turned_view(cx, cy, lcx, lcy, ratio) { for c in &mut cv.cmds[shocks..] { *c = view.face(c) } }
         // kiai stars (depth 1, above the other back-layer sprites), additive, parallax like the rest of the layer
         if let Some(star) = &self.sp.star {
             for st in self.stars.iter().filter(|st| now >= st.t0) {
@@ -1583,6 +1586,8 @@ impl Menu {
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         let bars = cv.cmds.len();
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
+        // NXUX: so do the visualiser's bars
+        if let Some(view) = self.turned_view(cx, cy, lcx, lcy, ratio) { for c in &mut cv.cmds[bars..] { *c = view.face(c) } }
         let logo = cv.cmds.len();
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         cv.cookie = logo..cv.cmds.len();
@@ -1869,7 +1874,7 @@ impl Menu {
             let ang = std::f32::consts::TAU * (0.4 + i as f32 / BARS as f32 * 4.0);
             let (c, s) = (ang.cos(), ang.sin());
             // osmium's own: a replaced logo's bars start at its edge (where stable's sit against its cookie), turning with it
-            let radius = self.sp.outline.as_ref().map_or(radius, |o| radius * outline_at(o, ang - self.rot) / COOKIE_EDGE);
+            let radius = self.sp.outline.as_ref().map_or(radius, |o| radius * outline_at(o, ang - self.logo_rot(now)) / COOKIE_EDGE);
             let (x0, y0) = (lcx + c * radius, lcy + s * radius);
             match vis {
                 Some(v) => {
@@ -1880,6 +1885,17 @@ impl Menu {
                 None => { let len = lv * 115.0 * 0.625 * ratio; line_add(cv, x0, y0, x0 + c * len, y0 + s * len, rgb.map(|c| (c * 255.0).round() as u8).into(), a) }
             }
         }
+    }
+
+    /// The logo's rotation as drawn (NXUX: leaning away from where it's sliding, by how fast it's going, ~6° at the slide out's fastest).
+    fn logo_rot(&self, now: f64) -> f32 {
+        self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 }
+    }
+
+    /// NXUX: the logo's 3D turn while the menu is open (None: facing front), seen from the screen's centre (`cx`, `cy`).
+    fn turned_view(&self, cx: f32, cy: f32, lcx: f32, lcy: f32, ratio: f32) -> Option<Turned> {
+        let turn = NXUX_LOGO_TURN * self.logo_turn.0;
+        (crate::nxux::on() && turn.abs() > 1e-4).then(|| Turned { centre: (lcx, lcy), eye: (cx, cy), focal: 400.0 * ratio, sin_cos: turn.sin_cos() })
     }
 
     /// Buttons, shockwaves and the logo.
@@ -1912,8 +1928,7 @@ impl Menu {
         }
         // logo (the shockwaves are in the back layer, see `draw`)
         let logo_a = self.logo_a.max(0.0);
-        // NXUX: the logo leans away from where it's sliding, by how fast it's going (~6° at the slide out's fastest)
-        let rot = self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 };
+        let rot = self.logo_rot(now);
         let logo_from = cv.cmds.len();
         blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a);
         self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, rot, logo_a);
@@ -1933,10 +1948,8 @@ impl Menu {
         }
         // NXUX: while the menu is open the logo is turned a little to face left in 3D, as a disc with thickness (its rim shows on the
         // right): each part of the logo becomes a perspective quad, and the rim is its outline extruded backwards
-        let turn = NXUX_LOGO_TURN * self.logo_turn.0;
-        if crate::nxux::on() && turn.abs() > 1e-4 {
+        if let Some(view) = self.turned_view(cx, cy, lcx, lcy, ratio) {
             let lw = self.sp.logo.img.w as f32 / self.sp.logo.scale as f32 * 0.625 * logo_s * ratio;
-            let view = Turned { centre: (lcx, lcy), eye: (cx, cy), focal: 400.0 * ratio, sin_cos: turn.sin_cos() };
             let front: Vec<Cmd> = cv.cmds.drain(logo_from..).collect();
             let edge = |a: f32| self.sp.outline.as_ref().map_or(COOKIE_EDGE, |o| outline_at(o, a - rot));
             view.rim(cv, &self.sp.logo.img, edge, lw, rot, NXUX_LOGO_DEPTH * ratio, logo_a);
