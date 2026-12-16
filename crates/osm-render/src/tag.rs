@@ -185,11 +185,81 @@ impl Tag {
             i += 1;
         }
     }
+
+    /// A teammate's frame showed a result on a slider (`AlterReplaySlider`): the stream's next press that starts a slider outside the
+    /// local player's turns loses its presses up to the first tick (a 50 window in), then the hold across as many ticks as it takes
+    /// for the result (a 50: half the slider's points, rounded up; a 100: one), less the ticks it hit so far. A miss drops the whole
+    /// hold; a 300 changes nothing. `slider_at`: the first object at a time, if a slider: its tick / repeat / end times, ticks hit, end.
+    #[allow(clippy::too_many_arguments)]
+    pub fn alter_slider(&self, frames: &mut [Input], k: usize, result: i32, now: i32, idle: bool, judged: impl Fn(usize) -> bool,
+        slider_at: impl Fn(i32) -> Option<(Vec<i32>, i32, i32)>) {
+        let left = |f: &Input| f.keys & 5 != 0;
+        let count = frames.len();
+        let mut i = k + 1;
+        while i + 2 < count {
+            let (prev, cur, next) = (frames[i - 1], frames[i], frames[i + 1]);
+            if !(left(&cur) && left(&next) && !left(&prev) && !self.local_at(cur.t, now, idle, &judged)) { i += 1; continue }
+            let Some((points, ticks_hit, end)) = slider_at(cur.t) else { i += 1; continue };
+            let need = match result {
+                0 => {
+                    while left(&frames[i]) { frames[i].keys = TAG_AUTO; if i == count - 1 { break } i += 1 }
+                    return;
+                }
+                50 => (points.len() as i32 + 2) / 2,
+                100 => 1,
+                _ => return,
+            };
+            let mut need = need - ticks_hit;
+            if need <= 0 { i += 1; continue }
+            // (stable takes the smaller of the first point's time and the 50 window, so in practice the window)
+            let first = cur.t + points.first().map_or(self.hit50, |&p| p.min(self.hit50));
+            let mut early = true;
+            while frames[i].t <= end && need > 0 {
+                if early {
+                    if frames[i].t < first { frames[i].keys = TAG_AUTO } else { early = false; need -= 1 }
+                }
+                // (stable reads one frame past the stream's end here and throws; the port stops)
+                let Some(&nx) = frames.get(i + 1) else { break };
+                if !early && points.iter().any(|&tp| frames[i].t <= tp && nx.t > tp) {
+                    if need <= 0 { break }
+                    need -= 1;
+                    frames[i].keys = TAG_AUTO;
+                    frames[i + 1].keys = TAG_AUTO;
+                }
+                if i == count - 1 { break }
+                i += 1;
+            }
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_teammates_slider_result_bends_the_stream() {
+        // two players, slot 1 plays everything (one combo); a slider at 1000 to 1600 with ticks at 1200 and 1400 and its end at 1564
+        let objs = [(1000, 1600, true, false), (3000, 3000, true, false)];
+        let tg = Tag::new(&objs, vec![1, 2], 2, 100).unwrap();
+        let f = |t: i32, down: bool| Input { t, x: 0.0, y: 0.0, keys: TAG_AUTO | if down { 1 } else { 0 } };
+        let stream = || [f(0, false), f(500, false), f(1000, true), f(1050, true), f(1150, true), f(1250, true), f(1350, true), f(1450, true), f(1600, true), f(1700, false), f(1800, false), f(1900, false)].to_vec();
+        let at = |t: i32| (t == 1000).then(|| (vec![1200, 1400, 1564], 1, 1600));
+        let down = |v: &[Input]| v.iter().map(|i| i.keys & 1 != 0).collect::<Vec<_>>();
+        // a 100 with the head hit: 1 point less the 1 hit, nothing to drop
+        let mut v = stream();
+        tg.alter_slider(&mut v, 0, 100, 0, false, |_| false, at);
+        assert_eq!(down(&v), down(&stream()));
+        // a 50 with nothing hit yet: (3 + 2) / 2 = 2 points: the early press goes, the next counts, then the hold across 1200 drops
+        let mut v = stream();
+        tg.alter_slider(&mut v, 0, 50, 0, false, |_| false, |t| (t == 1000).then(|| (vec![1200, 1400, 1564], 0, 1600)));
+        assert_eq!(down(&v), vec![false, false, false, false, false, false, true, true, true, false, false, false]);
+        // a miss drops the whole hold
+        let mut v = stream();
+        tg.alter_slider(&mut v, 0, 0, 0, false, |_| false, at);
+        assert!(v.iter().all(|i| i.keys == TAG_AUTO));
+    }
 
     #[test]
     fn turns_follow_combos_and_spinners_are_everyones() {

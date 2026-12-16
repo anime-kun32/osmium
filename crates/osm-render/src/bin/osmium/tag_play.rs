@@ -19,8 +19,8 @@ pub(crate) struct TagPlay {
     /// the "#n" text's place: the playing player's name
     pub text: String,
     board_done: bool,
-    /// the combined 50s, 100s and misses at the last frame
-    counts: Option<(u16, u16, u16)>,
+    /// the combined 50s, 100s, 300s and misses at the last frame
+    counts: Option<(u16, u16, u16, u16)>,
     /// the own fail was sent; the play ends on the tag results (else the team results, after a team mode's fail)
     fail_sent: bool,
     pub tag_results: bool,
@@ -89,7 +89,7 @@ impl TagPlay {
     }
 
     /// The team's combined score from the board's last frames (`UpdateVisibleScore`); a teammate's frame that showed a 50 / 100 / miss on
-    /// a circle bends the Autoplay stream the same way (`AlterReplay`).
+    /// a circle bends the Autoplay stream the same way (`AlterReplay`), a slider's result its next slider (`AlterReplaySlider`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame(&mut self, b: &Scoreboard, slot: u8, f: &osm_db::ScoreFrame, session: &Session, t: i32, idle: bool) {
         let mut sum = osm_db::ScoreFrame::default();
@@ -101,14 +101,18 @@ impl TagPlay {
         let total = sum.n300 as i32 + sum.n100 as i32 + sum.n50 as i32 + sum.miss as i32;
         let acc = if total == 0 { 100.0 } else { osm_beatmap::score::accuracy(sum.n300 as i32, sum.n100 as i32, sum.n50 as i32, sum.miss as i32) as f64 * 100.0 };
         self.look.live.lock().unwrap().score.push((t, sum.score as f64, acc));
-        let before = self.counts.replace((sum.n50, sum.n100, sum.miss));
-        // shortcut: a teammate's slider result doesn't bend the stream's slider (stable's `AlterReplaySlider`: dropped presses through its
-        // ticks); port it with the slider's tick times and the ticks hit so far
-        if slot as i32 == self.tag.me || !self.tag.team.contains(&slot) || f.tag & 1 == 0 { return }
-        let Some((n50, n100, miss)) = before else { return };
-        let result = if sum.n50 > n50 { 50 } else if sum.n100 > n100 { 100 } else if sum.miss > miss { 0 } else { return };
-        let w = session.hit_windows();
-        self.tag.alter(&mut self.frames, self.k.saturating_sub(1), result, (w[0], w[1]), t, idle, |i| session.judged(i));
+        let before = self.counts.replace((sum.n50, sum.n100, sum.n300, sum.miss));
+        if slot as i32 == self.tag.me || !self.tag.team.contains(&slot) { return }
+        let Some((n50, n100, n300, miss)) = before else { return };
+        let k = self.k.saturating_sub(1);
+        if f.tag & 1 != 0 {
+            let result = if sum.n50 > n50 { 50 } else if sum.n100 > n100 { 100 } else if sum.miss > miss { 0 } else { return };
+            let w = session.hit_windows();
+            self.tag.alter(&mut self.frames, k, result, (w[0], w[1]), t, idle, |i| session.judged(i));
+        } else if f.tag & 2 != 0 {
+            let result = if sum.n50 > n50 { 50 } else if sum.n100 > n100 { 100 } else if sum.n300 > n300 { 300 } else if sum.miss > miss { 0 } else { return };
+            self.tag.alter_slider(&mut self.frames, k, result, t, idle, |i| session.judged(i), |at| session.slider_at(at).map(|(p, hit, end)| (p.to_vec(), hit, end)));
+        }
     }
 
     /// The own bar emptied (`OnFailableHp`, no continuous play): the server hears of the fail and the completion, once.

@@ -1344,6 +1344,12 @@ impl Session {
     pub fn set_unscorable(&mut self, v: Vec<bool>) { self.r.unscorable = v }
     /// The osu! hit windows (300, 100, 50) in ms.
     pub fn hit_windows(&self) -> [i32; 3] { self.r.w }
+    /// The first osu! object starting at `start`, if a slider: its tick / repeat / end times, the ticks hit so far (its head counts
+    /// as one) and its end time.
+    pub fn slider_at(&self, start: i32) -> Option<(&[i32], i32, i32)> {
+        let o = self.r.objs.iter().find(|o| o.start == start)?;
+        o.slider.as_ref().map(|sl| (sl.score_points.as_slice(), o.hit_pts, o.end))
+    }
     /// An osu! object was judged (a slider: at its end; stable's `IsHit`).
     pub fn judged(&self, oi: usize) -> bool { self.r.objs.get(oi).is_some_and(|o| o.judged) }
     pub fn events(&self) -> &[Event] { if let Some(c) = &self.catch { return &c.j.events } if let Some(c) = &self.taiko { return &c.j.events } self.mania.as_ref().map_or(&self.r.events, |m| &m.j.events) }
