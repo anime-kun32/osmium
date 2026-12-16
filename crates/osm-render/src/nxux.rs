@@ -22,14 +22,15 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 }
 
 /// What's drawn so far turned on a hinge at its right edge, its left side going away, so that its left edge lands at `left` px (the
-/// screen behind Options, meeting the panel's right edge as it comes in), pushed back and moved right to leave a 60-unit gap around
-/// its right edge (`open` of it), seen from 2 screen heights in front of the screen's centre. The gap shows the screen as it was;
-/// left of the turned screen is black (under the panel).
+/// screen behind Options, 40 units clear of the panel's right edge as it swings open), pushed back and moved right to leave a 40-unit
+/// gap around its right edge (`open` of each), seen from 2 screen heights in front of the screen's centre. Around it: the same
+/// screen flat, heavily blurred and darkened (`open` of each), and a soft shadow under it.
 pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     if !on() || open <= 0.0 { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
     let eye = 2.0 * h;
-    let pad = 60.0 * h / 480.0 * open;
+    let unit = h / 480.0;
+    let (pad, left) = (40.0 * unit * open, left + 40.0 * unit * open);
     // pushed back until the right edge is `pad` short of the top and bottom
     let back = eye * (h / (h - 2.0 * pad) - 1.0);
     // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `pad` at the right
@@ -42,6 +43,15 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     // the turn that puts the left edge at `left` (the further it turns, the further right that edge goes)
     let (mut lo, mut hi) = (0.0f32, 80f32.to_radians());
     for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(mid)[0].0 < left { lo = mid } else { hi = mid } }
-    cv.cmds.push(Cmd::Warp(corners(lo)));
-    cv.rect(0.0, 0.0, left, h, [0.0; 3], 1.0, false);
+    let quad = corners(lo);
+    cv.cmds.push(Cmd::Warp { quad, blur: 30.0 * unit * open, dim: 1.0 - 0.6 * open });
+    // a soft drop shadow: rings from the screen's edge out to its corners pushed out and down, stacked so it fades outward
+    let sign = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    for i in 1..=10 {
+        let d = 2.5 * i as f32 * unit;
+        let out: [(f32, f32); 4] = std::array::from_fn(|c| (quad[c].0 + sign[c].0 * d, quad[c].1 + sign[c].1 * d + 0.6 * d));
+        let mut pts = vec![];
+        for c in 0..4 { let n = (c + 1) % 4; pts.extend([quad[c], out[c], out[n], quad[c], out[n], quad[n]]) }
+        cv.cmds.push(Cmd::Tris { pts, rgb: [0.0; 3], alpha: 0.07 * open, additive: false });
+    }
 }

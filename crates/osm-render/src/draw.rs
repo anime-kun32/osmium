@@ -33,9 +33,9 @@ pub enum Cmd {
     Merge { alpha: f32, additive: bool },
     /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUX's panels; 0: none).
     Blur(f32),
-    /// Everything drawn so far redrawn in perspective onto these screen corners (top-left, top-right, bottom-right, bottom-left of
-    /// the frame), over itself as it was (NXUX's turned screen behind Options).
-    Warp([(f32, f32); 4]),
+    /// Everything drawn so far redrawn in perspective onto `quad`'s screen corners (top-left, top-right, bottom-right, bottom-left
+    /// of the frame), over itself blurred by σ `blur` px (0: not) and its light × `dim` (NXUX's turned screen behind Options).
+    Warp { quad: [(f32, f32); 4], blur: f32, dim: f32 },
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
@@ -120,7 +120,7 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -135,7 +135,7 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -242,8 +242,10 @@ impl Canvas {
                     let [x0, y0, x1, y1] = clip.map(|v| v.round().max(0.0) as usize);
                     for y in y0..y1.min(h) { let (a, z) = (y * w + x0.min(w), y * w + x1.min(w)); if a < z { buf[a..z].copy_from_slice(&b[a..z]) } }
                 }
-                Cmd::Warp(q) => {
+                Cmd::Warp { quad: q, blur: sigma, dim } => {
                     let src = buf.clone();
+                    if *sigma > 0.0 { blur(&mut buf, (w, h), *sigma) }
+                    if *dim < 1.0 { for p in &mut buf { let ch = |sh: u32| (((*p >> sh & 255) as f32 * dim).round() as u32) << sh; *p = ch(16) | ch(8) | ch(0) } }
                     let inv = quad_unmap(*q);
                     for y in 0..h { for x in 0..w {
                         let (s, t) = inv(x as f32 + 0.5, y as f32 + 0.5);
@@ -468,12 +470,13 @@ mod tests {
         let mut c = Canvas::new(8, 4, 0);
         c.rect(0.0, 0.0, 4.0, 4.0, [255.0, 0.0, 0.0], 1.0, false);
         let flat = c.raster();
-        c.cmds.push(Cmd::Warp([(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)]));
+        c.cmds.push(Cmd::Warp { quad: [(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)], blur: 0.0, dim: 1.0 });
         assert_eq!(c.raster(), flat);
         c.cmds.pop();
-        c.cmds.push(Cmd::Warp([(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)]));
+        c.cmds.push(Cmd::Warp { quad: [(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)], blur: 0.0, dim: 0.5 });
         let b = c.raster();
-        assert_eq!(b[0] >> 16 & 255, 255);
+        // left of the quad: the frame as it was at half its light
+        assert_eq!(b[0] >> 16 & 255, 128);
         assert_eq!(b[4] >> 16 & 255, 255);
         assert_eq!(b[7], 0);
     }
