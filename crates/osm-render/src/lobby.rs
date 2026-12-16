@@ -132,13 +132,15 @@ impl TextBox {
 }
 
 /// The lobby's forms: stable's `CreateGameDialog` / `JoinGameDialog` (pDialogs with controls of their own).
-enum Form {
+pub(crate) enum Form {
     Create { name: TextBox, name_reset: bool, use_password: Checkbox, public_history: Checkbox, password: TextBox, players: Dropdown, password_shown: (bool, f64) },
     Join { info: Match, password: TextBox },
+    /// match setup's `ChangePasswordDialog`
+    Password { password: TextBox },
 }
 
 /// An open form: it, the time it opened, its two option buttons, closing since.
-struct Shown { form: Form, at: f64, buttons: [Button; 2], closed: Option<f64> }
+pub(crate) struct Shown { form: Form, at: f64, buttons: [Button; 2], closed: Option<f64> }
 
 /// What the lobby asks of the game.
 #[derive(Debug, PartialEq)]
@@ -155,6 +157,8 @@ pub enum Act {
     Create { name: String, password: Option<String>, public_history: bool, slots: usize },
     /// the password dialog's Join Game
     JoinWithPassword(Match, String),
+    /// the Change Password dialog closed (OK, Cancel or Esc alike: stable keeps the text either way)
+    NewPassword(String),
     /// the play mode tab changed (cfg LobbyPlayMode)
     Mode(i32),
     /// a notification (stable's hard-coded English)
@@ -169,15 +173,18 @@ pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub
 pub struct Filters { pub mode: i32, pub existing_only: bool, pub friends_only: bool, pub in_progress: bool, pub full: bool, pub locked: bool }
 
 pub struct Lobby {
-    texts: Texts, caps: Option<(Sp, Sp, Sp)>, tab: Option<Sp>, lock: Option<Sp>, avatar_bg: Option<Sp>, mode_icons: [Option<Sp>; 4], boxes: (Option<Sp>, Option<Sp>),
+    texts: Texts, caps: Option<(Sp, Sp, Sp)>, tab: Option<Sp>, lock: Option<Sp>, avatar_bg: Option<Sp>, mode_icons: [Option<Sp>; 4],
     l: HashMap<&'static str, String>,
     rows: Vec<Row>, scroll: Scroll, drag: Drag, content_h: f32,
     buttons: [Button; 3], tabs_hov: [(bool, f64); 5], tab_press: Option<usize>, row_press: Option<i32>,
     pub filters: Filters,
     header2: String, no_matches: Fade, no_matches_text: String,
-    form: Option<Shown>, fading: Vec<Shown>,
+    forms: Forms,
     prev_buttons: i32, prev_t: f64, vw: f32,
 }
+
+/// The open pDialog-like form and those fading out, with what they draw with.
+pub(crate) struct Forms { texts: Texts, caps: Option<(Sp, Sp, Sp)>, boxes: (Option<Sp>, Option<Sp>), form: Option<Shown>, fading: Vec<Shown>, pub(crate) vw: f32 }
 
 impl Lobby {
     pub fn new(skin: &SkinLookup, res: &[&Resources], l: impl Fn(&str) -> String, filters: Filters) -> Self {
@@ -187,18 +194,18 @@ impl Lobby {
         let l: HashMap<&'static str, String> = keys.into_iter().map(|k| (k, l(k))).collect();
         let b = |k: &str, c, x| Button::new(l[k].clone(), c, x, 293.0, 200.0, 25.0);
         Self { texts: Texts::new(res), caps: button_caps(skin), tab: builtin("selection-tab"), lock: builtin("lobby-lock"), avatar_bg: builtin("lobby-avatar"),
-            mode_icons: ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(builtin), boxes: Checkbox::boxes(skin),
+            mode_icons: ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(builtin),
             rows: vec![], scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), content_h: 0.0,
             buttons: [b("Lobby_BackToMenu", [235, 160, 62], -310.0), b("Lobby_NewGame", [99, 139, 228], -100.0), b("Lobby_QuickJoin", YELLOW_GREEN, 110.0)],
             tabs_hov: [(false, f64::MIN); 5], tab_press: None, row_press: None, filters,
             header2: l["General_Loading"].clone(), no_matches: Fade::new(0.0), no_matches_text: l["General_Loading"].clone(), l,
-            form: None, fading: vec![], prev_buttons: 0, prev_t: 0.0, vw: 640.0 }
+            forms: Forms::new(skin, res), prev_buttons: 0, prev_t: 0.0, vw: 640.0 }
     }
 
-    pub fn reskin(&mut self, skin: &SkinLookup) { self.caps = button_caps(skin) }
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.caps = button_caps(skin); self.forms.caps = button_caps(skin) }
 
     /// A dialog of the lobby is open.
-    pub fn form_open(&self) -> bool { self.form.is_some() }
+    pub fn form_open(&self) -> bool { self.forms.is_open() }
 
     /// Lay the list out again (stable's `LobbyUpdatePending` pass): rows passing the filters 49 apart, new ones fading in from zero
     /// over 500 ms, filtered ones out over 300; `ready`: the sign-in finished (else the empty list says "Loading...").
@@ -273,73 +280,18 @@ impl Lobby {
         let form = Form::Create { name, name_reset: true, use_password: Checkbox::new((30.0, 130.0), "Require password to join".into(), false),
             public_history: Checkbox::new((260.0, 130.0), "Make match history publicly viewable".into(), true), password: TextBox::new("", (150.0, 160.0), 450.0, 16.0),
             players, password_shown: (false, f64::MIN) };
-        self.open_form(form, 250.0, "Start Game", now);
+        self.forms.open(form, 250.0, "Start Game", now);
     }
 
     /// The password dialog (`JoinGameDialog`).
     pub fn password_dialog(&mut self, now: f64, info: Match) {
         let mut password = TextBox::new("", (150.0, 120.0), 450.0, 16.0);
         password.focused = true;
-        self.open_form(Form::Join { info, password }, 180.0, "Join Game", now);
-    }
-
-    fn open_form(&mut self, form: Form, top: f32, ok: &str, now: f64) {
-        let x = crate::half_width_scaled(self.vw) - 230.0;
-        let buttons = [Button::new(format!("1. {ok}"), LIME_GREEN, x, top, 460.0, 40.0), Button::new("2. Cancel".into(), LIGHT_GRAY, x, top + 50.0, 460.0, 40.0)];
-        if let Some(mut f) = self.form.take() { f.closed = Some(now); self.fading.push(f) }
-        self.form = Some(Shown { form, at: now, buttons, closed: None });
+        self.forms.open(Form::Join { info, password }, 180.0, "Join Game", now);
     }
 
     /// Close the open dialog (Cancel, or done).
-    pub fn close_form(&mut self, now: f64) { if let Some(mut f) = self.form.take() { f.closed = Some(now); self.fading.push(f) } }
-
-    fn form_update(&mut self, now: f64, i: &In, m: (f32, f32), press: bool, release: bool, sounds: &mut Vec<&'static str>) -> Act {
-        let Some(s) = self.form.as_mut() else { return Act::None };
-        let mut ok = i.enter;
-        let mut cancel = i.escape;
-        for (k, b) in s.buttons.iter_mut().enumerate() {
-            // the dialog's buttons slide in like a pDialog's
-            let dx = if k == 0 { 40.0 } else { -40.0 } * (1.0 - out_bounce(prog(now, s.at + 60.0 * k as f64, 800.0)));
-            b.rect[0] = crate::half_width_scaled(self.vw) - 230.0 + dx;
-            if b.update(now, m, press, release, true, sounds) { if k == 0 { ok = true } else { cancel = true } }
-        }
-        match &mut s.form {
-            Form::Create { name, name_reset, use_password, public_history, password, players, password_shown } => {
-                let (_, took) = players.update(now, m, press, sounds);
-                if press && !took {
-                    if name.hit(m) { (name.focused, password.focused) = (true, false) } else if password_shown.0 && password.hit(m) { (name.focused, password.focused) = (false, true) }
-                }
-                if release && !took {
-                    if use_password.hit(m, 200.0) {
-                        use_password.click(now, sounds);
-                        *password_shown = (use_password.on, now);
-                        if use_password.on { (name.focused, password.focused) = (false, true) }
-                    } else if password_shown.0 && public_history.hit(m, 250.0) { public_history.click(now, sounds) }
-                }
-                // the first edit replaces the default name (`ResetTextOnEdit`); an emptied name comes back on commit
-                if name.focused && std::mem::take(name_reset) && i.edits.iter().any(|e| !e.text.is_empty()) { name.text.clear() }
-                name.typed(i.edits);
-                password.typed(i.edits);
-                if cancel { self.close_form(now); return Act::None }
-                if ok {
-                    if use_password.on && password.text.is_empty() { return Act::Notify("Enter a password before attempting to start the game...".into()) }
-                    let name = if name.text.is_empty() { "Game".into() } else { name.text.clone() };
-                    return Act::Create { name, password: use_password.on.then(|| password.text.clone()), public_history: !use_password.on || public_history.on, slots: players.selected.unwrap_or(8) as usize };
-                }
-            }
-            Form::Join { info, password } => {
-                password.typed(i.edits);
-                if cancel { self.close_form(now); return Act::None }
-                if ok {
-                    if password.text.is_empty() { return Act::Notify("Enter a password before attempting to start the game...".into()) }
-                    let (info, pw) = (info.clone(), password.text.clone());
-                    self.close_form(now);
-                    return Act::JoinWithPassword(info, pw);
-                }
-            }
-        }
-        Act::None
-    }
+    pub fn close_form(&mut self, now: f64) { self.forms.close(now) }
 
     /// One frame: returns the sounds to play and what to do.
     pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize), matches: &[Listed]) -> (Vec<&'static str>, Act) {
@@ -352,9 +304,9 @@ impl Lobby {
         let dt = (now - self.prev_t) as f32;
         self.prev_t = now;
         let mut sounds = vec![];
-        self.fading.retain(|f| f.closed.is_some_and(|t| now - t < 300.0));
-        if self.form.is_some() {
-            let a = self.form_update(now, i, m, press, release, &mut sounds);
+        self.forms.vw = self.vw;
+        if self.forms.is_open() {
+            let a = self.forms.update(now, i, m, press, release, &mut sounds);
             return (sounds, a);
         }
         for (k, b) in self.buttons.iter_mut().enumerate() { b.rect[0] = vw / 2.0 + [-310.0, -100.0, 110.0][k] }
@@ -443,9 +395,7 @@ impl Lobby {
         cv.cmds.push(Cmd::Clip(None));
         let _ = dark;
         // the dialogs over everything
-        let forms: Vec<usize> = (0..self.fading.len()).collect();
-        for k in forms { let f = self.fading.remove(k); self.draw_form(cv, &f, now); self.fading.insert(k, f) }
-        if let Some(f) = self.form.take() { self.draw_form(cv, &f, now); self.form = Some(f) }
+        self.forms.draw(cv, now);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -496,12 +446,94 @@ impl Lobby {
             }
         }
     }
+}
 
-    fn draw_form(&mut self, cv: &mut Canvas, s: &Shown, now: f64) {
+impl Forms {
+    pub(crate) fn new(skin: &SkinLookup, res: &[&Resources]) -> Self { Self { texts: Texts::new(res), caps: button_caps(skin), boxes: Checkbox::boxes(skin), form: None, fading: vec![], vw: 640.0 } }
+
+    pub(crate) fn open(&mut self, form: Form, top: f32, ok: &str, now: f64) {
+        let x = crate::half_width_scaled(self.vw) - 230.0;
+        let buttons = [Button::new(format!("1. {ok}"), LIME_GREEN, x, top, 460.0, 40.0), Button::new("2. Cancel".into(), LIGHT_GRAY, x, top + 50.0, 460.0, 40.0)];
+        if let Some(mut f) = self.form.take() { f.closed = Some(now); self.fading.push(f) }
+        self.form = Some(Shown { form, at: now, buttons, closed: None });
+    }
+
+    /// `ChangePasswordDialog`: the password box (with the old one) and OK / Cancel.
+    pub(crate) fn change_password(&mut self, now: f64, old: &str) {
+        let mut password = TextBox::new(old, (150.0, 120.0), 450.0, 16.0);
+        password.focused = true;
+        self.open(Form::Password { password }, 180.0, "OK", now);
+    }
+
+    pub(crate) fn is_open(&self) -> bool { self.form.is_some() }
+
+    pub(crate) fn close(&mut self, now: f64) { if let Some(mut f) = self.form.take() { f.closed = Some(now); self.fading.push(f) } }
+
+    pub(crate) fn update(&mut self, now: f64, i: &In, m: (f32, f32), press: bool, release: bool, sounds: &mut Vec<&'static str>) -> Act {
+        let Some(s) = self.form.as_mut() else { return Act::None };
+        let mut ok = i.enter;
+        let mut cancel = i.escape;
+        for (k, b) in s.buttons.iter_mut().enumerate() {
+            // the dialog's buttons slide in like a pDialog's
+            let dx = if k == 0 { 40.0 } else { -40.0 } * (1.0 - out_bounce(prog(now, s.at + 60.0 * k as f64, 800.0)));
+            b.rect[0] = crate::half_width_scaled(self.vw) - 230.0 + dx;
+            if b.update(now, m, press, release, true, sounds) { if k == 0 { ok = true } else { cancel = true } }
+        }
+        match &mut s.form {
+            Form::Create { name, name_reset, use_password, public_history, password, players, password_shown } => {
+                let (_, took) = players.update(now, m, press, sounds);
+                if press && !took {
+                    if name.hit(m) { (name.focused, password.focused) = (true, false) } else if password_shown.0 && password.hit(m) { (name.focused, password.focused) = (false, true) }
+                }
+                if release && !took {
+                    if use_password.hit(m, 200.0) {
+                        use_password.click(now, sounds);
+                        *password_shown = (use_password.on, now);
+                        if use_password.on { (name.focused, password.focused) = (false, true) }
+                    } else if password_shown.0 && public_history.hit(m, 250.0) { public_history.click(now, sounds) }
+                }
+                // the first edit replaces the default name (`ResetTextOnEdit`); an emptied name comes back on commit
+                if name.focused && std::mem::take(name_reset) && i.edits.iter().any(|e| !e.text.is_empty()) { name.text.clear() }
+                name.typed(i.edits);
+                password.typed(i.edits);
+                if cancel { self.close(now); return Act::None }
+                if ok {
+                    if use_password.on && password.text.is_empty() { return Act::Notify("Enter a password before attempting to start the game...".into()) }
+                    let name = if name.text.is_empty() { "Game".into() } else { name.text.clone() };
+                    return Act::Create { name, password: use_password.on.then(|| password.text.clone()), public_history: !use_password.on || public_history.on, slots: players.selected.unwrap_or(8) as usize };
+                }
+            }
+            Form::Password { password } => {
+                password.typed(i.edits);
+                if ok || cancel { let pw = password.text.clone(); self.close(now); return Act::NewPassword(pw) }
+            }
+            Form::Join { info, password } => {
+                password.typed(i.edits);
+                if cancel { self.close(now); return Act::None }
+                if ok {
+                    if password.text.is_empty() { return Act::Notify("Enter a password before attempting to start the game...".into()) }
+                    let (info, pw) = (info.clone(), password.text.clone());
+                    self.close(now);
+                    return Act::JoinWithPassword(info, pw);
+                }
+            }
+        }
+        Act::None
+    }
+
+    pub(crate) fn draw(&mut self, cv: &mut Canvas, now: f64) {
+        self.fading.retain(|f| f.closed.is_some_and(|t| now - t < 300.0));
+        let forms: Vec<usize> = (0..self.fading.len()).collect();
+        for k in forms { let f = self.fading.remove(k); self.draw_one(cv, &f, now); self.fading.insert(k, f) }
+        if let Some(f) = self.form.take() { self.draw_one(cv, &f, now); self.form = Some(f) }
+    }
+
+    fn draw_one(&mut self, cv: &mut Canvas, s: &Shown, now: f64) {
         let (w, h, r) = (cv.w as f32, cv.h as f32, cv.h as f32 / 480.0);
         let close = s.closed.map_or(1.0, |t| 1.0 - prog(now, t, 120.0));
         let base = prog(now, s.at, 300.0) * close;
-        let (title, bg) = match &s.form { Form::Create { .. } => ("Create New Game...", [0.0; 3]), Form::Join { .. } => ("Joining this game requires a password...", [15.0, 59.0, 87.0]) };
+        let (title, bg) = match &s.form { Form::Create { .. } => ("Create New Game...", [0.0; 3]), Form::Join { .. } => ("Joining this game requires a password...", [15.0, 59.0, 87.0]),
+            Form::Password { .. } => ("Enter a new password...", [15.0, 59.0, 87.0]) };
         cv.rect(0.0, 0.0, w, h, bg, 200.0 / 255.0 * base, false);
         if let Some(img) = self.texts.img(title, 24.0, 0, true, h) { put(cv, &img, (2.0, 2.0), (0.0, 0.0), WHITE, base) }
         let label = |l: &mut Self, cv: &mut Canvas, t: &str, y: f32, a: f32| if let Some(img) = l.texts.img(t, 16.0, 0, true, h) { put(cv, &img, (30.0, y), (0.0, 0.0), WHITE, a) };
@@ -520,7 +552,7 @@ impl Lobby {
                 for b in &s.buttons { let ba = ease_out(prog(now, s.at, 800.0)) * close; b.draw(cv, &self.caps, &mut self.texts, now, ba) }
                 players.draw(cv, now, &mut self.texts, base);
             }
-            Form::Join { password, .. } => {
+            Form::Join { password, .. } | Form::Password { password } => {
                 label(self, cv, "Password:", 120.0, base);
                 password.draw(cv, &mut self.texts, now, base);
                 for b in &s.buttons { let ba = ease_out(prog(now, s.at, 800.0)) * close; b.draw(cv, &self.caps, &mut self.texts, now, ba) }

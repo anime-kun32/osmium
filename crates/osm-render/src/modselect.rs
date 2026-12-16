@@ -182,6 +182,13 @@ const SLOTS_FRUITS: [(u8, u8, &[i32]); 11] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 
 
 fn slots_for(mode: i32) -> &'static [(u8, u8, &'static [i32])] { match mode { 3 => &SLOTS_MANIA, 1 | 2 => &SLOTS_FRUITS, _ => &SLOTS } }
 
+/// The mods of a slot the dialog offers for `kind` (stable's `ModSelectionType` checks): the speed mods for 2 (the host), Perfect,
+/// Auto / Cinema, ScoreV2 (and osmium's Lazer) for 4 (solo), the rest for 2 or 8 (free mods). None: the slot isn't there.
+fn offered(ms: &'static [i32], kind: u8) -> Option<&'static [i32]> {
+    let need = match ms[0] { HT | DT => 2, AUTO | SCORE_V2 | LAZER => 4, SD if kind & 4 == 0 => return (kind & 0xA != 0).then_some(&ms[..1]), _ => 0xA };
+    (kind & need != 0).then_some(ms)
+}
+
 /// A transform from the value at its start (stable rebases them on the current value).
 #[derive(Clone, Copy)]
 struct Tw { from: f32, to: f32, t0: f64, ms: f64, elastic: bool }
@@ -567,6 +574,8 @@ pub struct ModSelect {
     title: String, title_img: Option<((usize, usize), Option<Arc<Image>>)>,
     /// the play mode the slots are for, and (for mania) the selected map's (native, own key count)
     mode: i32, pub mania_map: Option<(bool, usize)>,
+    /// which mods the dialog offers (stable's `ModSelectionType`: 1 base, 2 the match's host, 4 solo, 8 free mods; song select 15)
+    kind: u8,
     /// every slot icon's texture by mod
     icons: Vec<(i32, Option<Sp>)>,
     /// the Double Time / Nightcore and Half Time rates the speed slider shows and sets (None: no slider, stable's dialog)
@@ -637,7 +646,7 @@ impl ModSelect {
         let (icons, lighting, caps, nub) = Self::sprites(skin);
         let mut s = Self { open: None, closed: None, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None,
-            mode: -1, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub, addon: vec![], addon_toggles: vec![] };
+            mode: -1, kind: 15, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub, addon: vec![], addon_toggles: vec![] };
         s.set_mode(0);
         s
     }
@@ -647,16 +656,25 @@ impl ModSelect {
         if mode == self.mode { return }
         self.mode = mode;
         let tex = |m: i32| self.icons.iter().find(|i| i.0 == m).and_then(|i| i.1.clone());
+        let kind = self.kind;
         // (no Lazer slot with LEGACY=1)
-        self.slots = slots_for(mode).iter().filter(|s| s.2 != [LAZER] || crate::extras::enabled()).map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
+        self.slots = slots_for(mode).iter().filter(|s| s.2 != [LAZER] || crate::extras::enabled()).filter_map(|&(row, col, ms)| Some((row, col, offered(ms, kind)?))).map(|(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: tex(m), alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
     }
 
-    /// Open for play mode `mode` (`mania_map`: the selected map's (native, own key count) for mania's multiplier).
-    pub fn show_for(&mut self, now: f64, mods: &mut i32, buttons: i32, title: String, mode: i32, mania_map: Option<(bool, usize)>) {
+    /// Open for a multiplayer match (stable's `ModSelection(type)`): `kind` 1 | 2 for the host | 8 with free mods.
+    pub fn show_limited(&mut self, now: f64, mods: &mut i32, buttons: i32, title: String, mode: i32, kind: u8) {
+        if kind != self.kind { (self.kind, self.mode) = (kind, -1) }
         self.set_mode(mode);
-        self.mania_map = mania_map;
+        self.mania_map = None;
         self.show(now, mods, buttons, title)
+    }
+
+    /// Open for play mode `mode` with every mod (song select; `mania_map`: the selected map's (native, own key count) for mania's multiplier).
+    pub fn show_for(&mut self, now: f64, mods: &mut i32, buttons: i32, title: String, mode: i32, mania_map: Option<(bool, usize)>) {
+        self.show_limited(now, mods, buttons, title, mode, 15);
+        self.mania_map = mania_map;
+        self.refresh(now, mods);
     }
 
     /// Open (`ShowDialog`; then shows the current mods). `title`: `ModSelection_Title`; `buttons`: the mouse buttons held now.
@@ -1007,6 +1025,18 @@ fn icon(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, scale: f32, ang: f32, alpha: f
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn multiplayer_mod_select_offers_like_stable() {
+        // a player with free mods: no speed mods, Sudden Death without Perfect, no Auto / ScoreV2
+        assert_eq!(super::offered(&[DT, NC], 9), None);
+        assert_eq!(super::offered(&[SD, PF], 9), Some(&[SD][..]));
+        assert_eq!(super::offered(&[AUTO, CINEMA], 11), None);
+        assert_eq!(super::offered(&[HD], 9), Some(&[HD][..]));
+        // the host: the speed mods too; song select: everything
+        assert_eq!(super::offered(&[DT, NC], 3), Some(&[DT, NC][..]));
+        assert_eq!(super::offered(&[SD, PF], 15), Some(&[SD, PF][..]));
+    }
+
     /// The Lazer mod: osu! only, replaces ScoreV2 / Target Practice (and they it), shows as "LZ" (bit 31, past stable's mods).
     #[test]
     fn lazer_mod_conflicts() {
@@ -1031,7 +1061,7 @@ mod tests {
     fn bare() -> ModSelect {
         let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
-        ModSelect { open: None, closed: None, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
+        ModSelect { kind: 15, open: None, closed: None, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None,
             mode: 0, mania_map: None, icons: vec![], rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub: None, addon: vec![], addon_toggles: vec![] }
     }

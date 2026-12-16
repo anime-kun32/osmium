@@ -151,7 +151,7 @@ pub(crate) fn run_lobby(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
         play(&sounds);
         let h = hh as f32;
         match act {
-            Act::None => {}
+            Act::None | Act::NewPassword(_) => {}
             Act::Back => if leaving.is_none() { play(&["menuback"]); leaving = Some(MultiGoto::Menu); ctx.fade_out(false) },
             Act::Mode(m) => { ctx.opts.borrow_mut().cfg.set("LobbyPlayMode", m.to_string()); ctx.multi.borrow_mut().lobby_dirty = true }
             Act::NewGame => {
@@ -248,6 +248,11 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
     let mut confirm_exit = false;
     let mut host_slot = None;
     let mut mods_before: Option<i32> = None;
+    let mut lib_gen = ctx.library_gen.get();
+    let mut music_paused = false;
+    // an outdated copy of the match's map being updated (`DownloadMap`): the .osu downloads beside it
+    let (up_tx, up_rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
+    let mut updating = false;
     ctx.fade_in(win);
     while win.is_open() {
         win.update();
@@ -287,6 +292,17 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
             let fx = ctx.multi.borrow_mut().change_beatmap(false, cur.as_ref().map(|(t, md5, id, _)| (t.as_str(), md5.as_str(), *id, multi_map_mode(ctx, md5))), ctx.t0.elapsed().as_millis() as i32);
             ctx.multi_apply(fx, h);
         }
+        for (path, ok) in up_rx.try_iter() {
+            let tmp = super::select_screen::update_tmp(&path);
+            let fresh = ok.then(|| std::fs::remove_file(&path).and_then(|_| std::fs::rename(&tmp, &path)).ok()).flatten()
+                .and_then(|_| osm_render::select::read_diff(ctx.inst, &path, None));
+            if let Some(d) = fresh { if let Some(old) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == path) { *old = d } }
+            let until = ctx.t0.elapsed().as_secs_f64() * 1000.0 + 2000.0;
+            for w in ctx.watch_mute.borrow_mut().iter_mut().filter(|w| Some(w.0.as_path()) == path.parent()) { w.1 = until }
+            ctx.multi.borrow_mut().song_dirty = true;
+        }
+        // an import (a finished download, F5) may have brought the map
+        if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); ctx.multi.borrow_mut().song_dirty = true }
         // the map's panel and whether it's here (`UpdateSong`); its music plays from the start
         if std::mem::take(&mut ctx.multi.borrow_mut().song_dirty) {
             let m = ctx.multi.borrow().current.clone().unwrap_or(m.clone());
@@ -313,6 +329,7 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
             if let Some(mut e) = engine.take() { e.stop() }
             *track = t;
             *engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
+            music_paused = false;
         }
         // the own mods changed in the mod select: the server hears of it as it closes
         if mods_before.is_some() && !ctx.mod_select.borrow().active() && mods_before.take() != Some(ctx.mods.get()) {
@@ -329,14 +346,36 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
                 ctx.dialogs.borrow_mut().show(Dialog::new(format!("Kick {name}?")).opt(o.l("General_Yes"), YELLOW_GREEN, Some("mp-kick-yes")).opt(o.l("General_No"), GRAY, None));
             },
             Some("mp-kick-yes") => if let Some(i) = host_slot { let fx = ctx.multi.borrow().lock_slot(i); ctx.multi_apply(fx, h) },
+            Some("mp-profile") => if let Some(i) = host_slot { ctx.profile_for(m.user[i], false, &mut ctx.opts.borrow_mut()) },
             Some(p) => ctx.dialog_pick.set(Some(p)),
             None => {}
         }
         let keys = !taken.keys && !ctx.opts_took.get() && leaving.is_none() && (!ctx.chat.borrow().visible() || ms.typing());
         let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel { 0.0 } else { win.wheel() }, edits: if keys && ms.typing() { win.edits() } else { &[] },
             escape: keys && win.is_key_pressed(Key::Escape), enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), taken: taken.mouse || ctx.mod_select.borrow().active(), leaving: leaving.is_some() };
-        let (sounds, act) = ms.update(now, &i, (w, hh), &m, me());
+        let (sounds, mut act) = ms.update(now, &i, (w, hh), &m, me());
+        // the keys (`keyboardHandler_OnKeyPressed`): a mania map's scroll speed with Ctrl, F5 picks the map (host) or imports (no map)
+        if keys && !ms.typing() {
+            let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+            let mania = ctx.multi_map.borrow().clone().filter(|p| ctx.sets.borrow().iter().flatten().any(|d| &d.path == p && d.app_mode == 3));
+            if let Some(p) = mania.filter(|_| ctrl) {
+                let (inc, dec) = { let b = &ctx.opts.borrow().binds; (b.key(MANIA_FASTER), b.key(MANIA_SLOWER)) };
+                let d = if win.is_xna_pressed("OemPlus") || win.is_xna_pressed(inc) { 1 } else if win.is_xna_pressed("OemMinus") || win.is_xna_pressed(dec) { -1 } else { 0 };
+                if d != 0 {
+                    let speed = (map_mania_speed(ctx, &ctx.sets.borrow(), &p) + d).clamp(1, 40);
+                    ctx.opts.borrow_mut().cfg.set("ManiaSpeed", speed.to_string());
+                    if ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false) { if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == p) { d.mania_speed = speed as u8 } }
+                    let msg = ctx.opts.borrow().l("ConfigMania_OsuManiaSpeedSet").replace("{0}", &mania_speed_text(ctx, speed));
+                    ctx.notice.borrow_mut().show(&msg, 1750.0, now, h);
+                }
+            }
+            if win.is_key_pressed(Key::F5) {
+                if is_host { act = Act::ChangeBeatmap }
+                else if m.slot_of(me()).is_some_and(|k| m.status[k] == osm_render::multi::slot::NO_MAP) { run_import(win, ctx, sfx) }
+            }
+        }
         play(&sounds);
+        if let Some(t) = ms.tooltip(&m, me(), &|id| ctx.multi_user(id)) { ctx.tip.borrow_mut().set(Some(&t), ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         let fx = {
             let mut s = ctx.multi.borrow_mut();
             match act {
@@ -355,10 +394,14 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
                         host_slot = Some(k);
                         let name = ctx.multi_user(m.user[k]).map_or_else(String::new, |u| u.name);
                         let o = ctx.opts.borrow();
-                        // shortcut: "User Options" (the user's profile window) isn't offered: osmium has no profile window from here yet
                         ctx.dialogs.borrow_mut().show(Dialog::new(o.l("MatchSetup_UserActionsHeader").replace("{0}", &name))
                             .opt(o.l("MatchSetup_TransferHostPrivileges"), YELLOW_GREEN, Some("mp-host")).opt(o.l("MatchSetup_Kick"), RED, Some("mp-kick"))
-                            .opt(o.l("General_Cancel"), GRAY, None));
+                            .opt(o.l("MatchSetup_UserOptions"), [58, 110, 165], Some("mp-profile")).opt(o.l("General_Cancel"), GRAY, None));
+                    } else if fx.is_empty() && m.status[k] & osm_render::multi::slot::HAS_PLAYER != 0 {
+                        // anyone else's click on a player (the host's on their own): the profile
+                        drop(s);
+                        ctx.profile_for(m.user[k], false, &mut ctx.opts.borrow_mut());
+                        s = ctx.multi.borrow_mut();
                     }
                     fx
                 }
@@ -371,19 +414,49 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
                 Act::ChangeMods => match s.cant_change_mods(me()) {
                     Some(fx) => fx,
                     None => {
-                        // shortcut: stable's multiplayer mod select limits the mods (the host's match mods, a player's free mods); this one offers all
+                        // (1, | 2 for the host, | 8 with free mods)
+                        let kind = 1 | if s.is_host { 2 } else { 0 } | if m.special & osm_render::multi::FREE_MOD != 0 { 8 } else { 0 };
                         let mut mm = ctx.mods.get();
                         mods_before = Some(mm);
-                        ctx.mod_select.borrow_mut().show_for(ctx.t0.elapsed().as_secs_f64() * 1000.0, &mut mm, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"), m.mode as i32, None);
+                        ctx.mod_select.borrow_mut().show_limited(ctx.t0.elapsed().as_secs_f64() * 1000.0, &mut mm, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"), m.mode as i32, kind);
                         ctx.mods.set(mm);
                         vec![]
                     }
                 },
                 Act::ChangeBeatmap => { leaving = Some(MultiGoto::Setup); s.change_beatmap(true, None, 0) }
-                // shortcut: a missing map isn't downloaded from here yet (stable's osu!direct pickup / update download); get it from osu!direct
-                Act::Download => vec![osm_render::multi::Effect::Notify(Text::Key("MatchSetup_YouDontHaveThisMap"), None, 0.0)],
-                // shortcut: no Change Password window yet (stable's `ChangePasswordDialog`)
-                Act::ChangePassword => vec![],
+                // (stable's osu!direct pickup by the match's beatmap id; the finished download is imported and the panel follows)
+                // an older version of it here: its .osu is replaced by the server's (once per screen, as stable's panel stops taking clicks)
+                Act::Download => {
+                    let old = ctx.sets.borrow().iter().flatten().find(|d| m.beatmap_id > 0 && d.ids[0] == m.beatmap_id).map(|d| d.path.clone());
+                    match old {
+                        Some(path) => if !std::mem::replace(&mut updating, true) {
+                            if let Some(dir) = path.parent() { ctx.watch_mute.borrow_mut().push((dir.to_path_buf(), f64::INFINITY)) }
+                            let url = format!("{}/web/maps/{}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(&path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())));
+                            let tx = up_tx.clone();
+                            std::thread::spawn(move || {
+                                let tmp = super::select_screen::update_tmp(&path);
+                                let ok = http_get(&url).is_some_and(|b| std::fs::write(&tmp, b).is_ok());
+                                if !ok { let _ = std::fs::remove_file(&tmp); }
+                                let _ = tx.send((path, ok));
+                            });
+                            let t = ctx.opts.borrow().l("MatchSetup_DownloadingUpdate");
+                            ctx.notes.borrow_mut().show(&t, osm_render::dialog::YELLOW_GREEN, 2000.0, None, ctx.t0.elapsed().as_secs_f64() * 1000.0, h);
+                        },
+                        None => if m.beatmap_id > 0 { ctx.pickup_beatmap(m.beatmap_id, ctx.t0.elapsed().as_secs_f64() * 1000.0, h) },
+                    }
+                    vec![]
+                }
+                // (stable's `pause`: the message says what the click is about to do)
+                Act::User => { drop(s); ctx.user_panel(false); s = ctx.multi.borrow_mut(); vec![] }
+                Act::Pause => {
+                    music_paused = !music_paused;
+                    if let Some(e) = engine.as_ref() { e.pause(music_paused) }
+                    let t = if music_paused { ctx.opts.borrow().l("MatchSetup_Pause") } else { "Unpause".into() };
+                    vec![osm_render::multi::Effect::Massive(Text::Lit(t), 1000.0)]
+                }
+                Act::ChangePassword => { ms.change_password(now, m.password.as_deref().unwrap_or("")); vec![] }
+                // (stable compares with the password less its `//private`, and sets the new one without it)
+                Act::NewPassword(pw) => if pw != m.password.as_deref().unwrap_or("").replace("//private", "") { s.set_password(&pw) } else { vec![] },
             }
         };
         ctx.multi_apply(fx, h);

@@ -18,12 +18,19 @@ impl Ctx<'_> {
     /// stable's `OsuDirect.HandlePickup(checksum)`: a supporter's server is asked for the map (`osu-search-set.php`, "Looking up
     /// beatmap..."), and what it finds opens the beatmap dialog; nothing found, or not a supporter: "ScoreManager_DontHaveBeatmap".
     pub(crate) fn pickup_lookup(&self, md5: &str, now: f64, h: f32) {
+        // (an empty checksum is never looked up, and nothing is said)
+        if md5.is_empty() && osm_render::bancho::supporter() { return }
+        self.pickup_query(&format!("c={md5}"), now, h)
+    }
+
+    /// The same lookup by beatmap id (match setup's missing map).
+    pub(crate) fn pickup_beatmap(&self, id: i32, now: f64, h: f32) { self.pickup_query(&format!("b={id}"), now, h) }
+
+    fn pickup_query(&self, query: &str, now: f64, h: f32) {
         let supporter = osm_render::bancho::supporter();
         if !supporter { let s = self.opts.borrow().l("ScoreManager_DontHaveBeatmap"); self.notes.borrow_mut().show_default(&s, now, h); return }
-        // (an empty checksum is never looked up, and nothing is said)
-        if md5.is_empty() { return }
         self.notice.borrow_mut().show("Looking up beatmap...", 1000.0, now, h);
-        let url = { let o = self.opts.borrow(); format!("{}/web/osu-search-set.php?u={}&h={}&c={md5}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(o.cfg.str("Username").unwrap_or("")), o.password.clone().unwrap_or_default()) };
+        let url = { let o = self.opts.borrow(); format!("{}/web/osu-search-set.php?u={}&h={}&{query}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(o.cfg.str("Username").unwrap_or("")), o.password.clone().unwrap_or_default()) };
         let tx = self.pickup.0.clone();
         std::thread::spawn(move || {
             let body = osu_get(&url).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
@@ -363,8 +370,11 @@ impl Ctx<'_> {
                 action: if watching.is_some() { action::WATCHING } else if self.multi.borrow().status == osm_render::multi::Status::Playing { action::MULTIPLAYING } else { action::PLAYING },
                 text: watching.as_ref().map_or(title.clone(), |p| format!("{p} play {title}")), checksum: md5.clone(), mods, mode: *gm, beatmap_id: *id },
             _ if self.in_direct.get() => Status { action: action::OSU_DIRECT, mods, mode: last_play_mode(self) as u8, ..Status::default() },
-            // shortcut: stable's lobby / match setup statuses also carry the current map's title, MD5 and id
-            _ if self.screen.get() == Screen::Multi => Status { action: if self.multi.borrow().status == osm_render::multi::Status::Lobby { action::LOBBY } else { action::MULTIPLAYER }, mods, mode: last_play_mode(self) as u8, ..Status::default() },
+            // the lobby / match setup statuses carry the current map's title, MD5 and id
+            _ if self.screen.get() == Screen::Multi => {
+                let (text, checksum, beatmap_id) = self.multi_current_map().map_or_else(Default::default, |(t, md5, id, _)| (t, md5, id));
+                Status { action: if self.multi.borrow().status == osm_render::multi::Status::Lobby { action::LOBBY } else { action::MULTIPLAYER }, text, checksum, beatmap_id, mods, mode: last_play_mode(self) as u8 }
+            }
             _ => Status { action: action::IDLE, mods, mode: last_play_mode(self) as u8, ..Status::default() },
         }
     }

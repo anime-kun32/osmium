@@ -12,7 +12,7 @@
 //! - Leave Match (W/2 − 310k, 285) and Ready! (W/2 + 10k, 285), 300k × 30.
 use crate::dialog::button_caps;
 use crate::draw::{Canvas, Cmd};
-use crate::lobby::{Button, TextBox, UserInfo, SCORINGS, TEAM_TYPES};
+use crate::lobby::{Button, Forms, TextBox, UserInfo, SCORINGS, TEAM_TYPES};
 use crate::multi::{slot, Match, SLOTS};
 use crate::options::{Drag, Scroll};
 use crate::skinned::{ease_out, sprite, Sp};
@@ -42,8 +42,14 @@ pub enum Act {
     Name(String),
     TeamType(u8), Scoring(u8), FreeMods(bool),
     ChangePassword, ChangeBeatmap, ChangeMods,
+    /// the Change Password dialog closed with this text
+    NewPassword(String),
     /// the map panel of a missing map was clicked
     Download,
+    /// the pause button (top right): the music pauses / resumes
+    Pause,
+    /// the own user panel (top centre)
+    User,
 }
 
 /// One frame's input (as the lobby's).
@@ -65,6 +71,10 @@ pub struct MatchSetup {
     hov: [(bool, f64); SLOTS], lock_hov: [(bool, f64); SLOTS], press: Option<(u8, usize)>,
     shows: Vec<ModShow>, panel: Option<Panel>, panel_hov: bool,
     header2: String, players: String, start_label: String, all_ready: bool, is_host: bool,
+    forms: Forms,
+    /// the pause button's sprite, hover (on, since) and last click; the hovered thing with a tooltip (0 lock, 1 status, 2 row, 3 pause)
+    user: crate::menu::UserPanel,
+    pause: Option<Sp>, pause_hov: (bool, f64), pause_click: f64, tip: Option<(u8, usize)>,
     prev_buttons: i32, prev_t: f64, vw: f32,
 }
 
@@ -75,7 +85,8 @@ impl MatchSetup {
             "MatchSetup_ChangePassword", "MatchSetup_Beatmap", "MatchSetup_ChangeBeatmap", "MatchSetup_Mods", "MatchSetup_FreeMods", "MatchSetup_CurrentPlayers",
             "MatchSetup_SlotOpen", "MatchSetup_Locked", "MatchSetup_NoMap", "MatchSetup_Playing", "MatchSetup_StartGame", "MatchSetup_ForceStartGame",
             "MatchSetup_NotReady", "MatchSetup_TeamMode", "MatchSetup_WinCondition", "MatchSetup_HostIsChangingTheMap", "MatchSetup_PleaseWait",
-            "MatchSetup_UpdateToLatest", "MatchSetup_DownloadThisMap", "MatchSetup_YouDontHaveThisMap"];
+            "MatchSetup_UpdateToLatest", "MatchSetup_DownloadThisMap", "MatchSetup_YouDontHaveThisMap", "MatchSetup_Pause", "MatchSetup_ChangeTeam",
+            "MatchSetup_MoveToThisSlot", "MatchSetup_LockThisSlot", "MatchSetup_UnlockThisSlot", "MatchSetup_KickAndLock", "MatchSetup_Player_Tooltip"];
         let l: HashMap<&'static str, String> = keys.into_iter().map(|k| (k, l(k))).collect();
         let icons = ["lobby-lock", "lobby-unlock", "lobby-boot", "lobby-crown"].into_iter().filter_map(|n| builtin(n).map(|s| (n, s))).collect();
         let small = |k: &str| Button::new(l[k].clone(), YELLOW_GREEN, 0.0, 0.0, 80.0, 18.0);
@@ -92,13 +103,16 @@ impl MatchSetup {
             hov: [(false, f64::MIN); SLOTS], lock_hov: [(false, f64::MIN); SLOTS], press: None,
             shows: (0..=SLOTS).map(|_| ModShow { mods: 0, at: f64::MIN, gone: None }).collect(), panel: None, panel_hov: false,
             header2: l["MatchSetup_YouAreAPlayer"].clone(), players: String::new(), start_label: l["MatchSetup_Ready"].clone(), all_ready: false, is_host: false,
-            l, prev_buttons: 0, prev_t: 0.0, vw: 640.0 }
+            l, forms: Forms::new(skin, res), user: crate::menu::UserPanel::new(skin, res, (0.0, 1.0)), pause: builtin("editor-button-pause"), pause_hov: (false, f64::MIN), pause_click: f64::MIN, tip: None, prev_buttons: 0, prev_t: 0.0, vw: 640.0 }
     }
 
-    pub fn reskin(&mut self, skin: &SkinLookup) { self.caps = button_caps(skin) }
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) { self.caps = button_caps(skin); self.user = crate::menu::UserPanel::new(skin, res, self.user.pos) }
 
     /// The name box has the keyboard.
-    pub fn typing(&self) -> bool { self.name.focused }
+    pub fn typing(&self) -> bool { self.name.focused || self.forms.is_open() }
+
+    /// `ChangePasswordDialog` with the match's password (less its `//private`).
+    pub fn change_password(&mut self, now: f64, old: &str) { self.forms.change_password(now, &old.replace("//private", "")) }
 
     /// stable's `UpdatePending` pass over a changed match: the texts, the Ready / Start / Not Ready label (with its sounds), the host's
     /// controls, the mods. Returns the sounds.
@@ -158,6 +172,12 @@ impl MatchSetup {
         let free = !i.taken && !i.leaving;
         let mut sounds = vec![];
         let mut act = Act::None;
+        self.forms.vw = self.vw;
+        self.tip = None;
+        if self.forms.is_open() {
+            let a = self.forms.update(now, i, mp, press, release, &mut sounds);
+            return (sounds, if let crate::lobby::Act::NewPassword(p) = a { Act::NewPassword(p) } else { Act::None });
+        }
         // places follow the width
         self.start.rect = [vw / 2.0 + 10.0 * k, 285.0, 300.0 * k, 30.0];
         self.leave.rect = [vw / 2.0 - 310.0 * k, 285.0, 300.0 * k, 30.0];
@@ -168,6 +188,17 @@ impl MatchSetup {
         self.team_type.pos = (vw - 110.0, 220.0);
         self.scoring.pos = (vw - 110.0, 240.0);
         self.name.pos.0 = vw - 330.0;
+        // the pause button: TopRight (80, 12), Centre, its texture's size; a click (on press) scales it 1.1 → 1.2, hovering 1 → 1.2
+        let pause_on = free && self.pause.as_ref().is_some_and(|sp| {
+            let (hw, hh) = (sp.img.w as f32 * 0.625 / sp.scale as f32 / 2.0, sp.img.h as f32 * 0.625 / sp.scale as f32 / 2.0);
+            (mp.0 - (vw - 80.0)).abs() <= hw && (mp.1 - 12.0).abs() <= hh
+        });
+        if pause_on != self.pause_hov.0 { self.pause_hov = (pause_on, now) }
+        if pause_on { self.tip = Some((3, 0)) }
+        if pause_on && press { self.pause_click = now; return (sounds, Act::Pause) }
+        // the user panel at (W/2 − 100, 1)
+        self.user.pos.0 = vw / 2.0 - 100.0;
+        if self.user.update(now, if free { mp } else { (-1e6, -1e6) }, press, &mut sounds) && press { return (sounds, Act::User) }
         // the dropdowns take the click first (an open list lies over the rest)
         for (d, tt) in [(&mut self.team_type, true), (&mut self.scoring, false)] {
             if !d.enabled { continue }
@@ -210,6 +241,9 @@ impl MatchSetup {
             let lock = in_area && self.is_host && (mp.0 - (2.0 + 21.0 * k)).abs() <= 8.0 && (mp.1 - (y + 10.0)).abs() <= 8.0;
             let status = in_area && mp.0 >= 2.0 + 33.0 * k && mp.0 < 2.0 + 33.0 * k + 5.0 && mp.1 >= y && mp.1 < y + 20.0;
             let row = in_area && mp.0 >= 2.0 + 41.0 * k && mp.0 < 2.0 + (41.0 + 230.0) * k && mp.1 >= y && mp.1 < y + 20.0;
+            // (the lock icon's tooltip shows to everyone; only the host's clicks count)
+            let lock_any = in_area && (mp.0 - (2.0 + 21.0 * k)).abs() <= 8.0 && (mp.1 - (y + 10.0)).abs() <= 8.0;
+            if lock_any { self.tip = Some((0, s)) } else if status && m.team_mode() && m.user[s] == me && m.status[s] != slot::OPEN && m.status[s] != slot::LOCKED { self.tip = Some((1, s)) } else if row { self.tip = Some((2, s)) }
             if lock { hit = Some((0, s)) } else if status && m.team_mode() && m.user[s] == me { hit = Some((1, s)) } else if row { hit = Some((2, s)) }
             if row != self.hov[s].0 { self.hov[s] = (row, now) }
             if lock != self.lock_hov[s].0 { self.lock_hov[s] = (lock, now) }
@@ -224,6 +258,26 @@ impl MatchSetup {
         if in_area && i.wheel != 0.0 { let t = self.scroll.target(); self.scroll.go((t - i.wheel * 100.0 * 0.5).clamp(0.0, self.scroll.max), 0.0) }
         if self.drag.grab.is_none() { self.scroll.step(dt) }
         (sounds, act)
+    }
+
+    /// The hovered thing's tooltip (the slots' as `UpdatePending` sets them; a player's lock says "You are the host!" on your own slot
+    /// whoever the host is, as stable's does).
+    pub fn tooltip(&self, m: &Match, me: i32, user: &dyn Fn(i32) -> Option<UserInfo>) -> Option<String> {
+        let (what, s) = self.tip?;
+        let player = m.status[s] & slot::HAS_PLAYER != 0;
+        let l = |k: &str| self.l[k].clone();
+        Some(match what {
+            3 => l("MatchSetup_Pause"),
+            1 => l("MatchSetup_ChangeTeam"),
+            0 => match m.status[s] {
+                slot::OPEN => l("MatchSetup_LockThisSlot"),
+                slot::LOCKED => l("MatchSetup_UnlockThisSlot"),
+                _ if m.user[s] == me => l("MatchSetup_YouAreTheHost"),
+                _ => l("MatchSetup_KickAndLock"),
+            },
+            _ if player => { let u = user(m.user[s])?; l("MatchSetup_Player_Tooltip").replace("{0:0}", &(u.level as i32).to_string()).replace("{1:0.00}", &format!("{:.2}", u.accuracy)).replace("{2}", &u.location) }
+            _ => l("MatchSetup_MoveToThisSlot"),
+        }).filter(|t| !t.is_empty())
     }
 
     fn mods_at(&self, cv: &mut Canvas, k: usize, (x, y): (f32, f32), scale: f32, now: f64) {
@@ -325,5 +379,16 @@ impl MatchSetup {
         let (a, b) = if self.scoring.is_open() { (&self.team_type, &self.scoring) } else { (&self.scoring, &self.team_type) };
         a.draw(cv, now, &mut self.texts, 1.0);
         b.draw(cv, now, &mut self.texts, 1.0);
+        self.user.draw(cv, now, r);
+        // the pause button over the header band
+        if let Some(sp) = &self.pause {
+            let (on, at) = self.pause_hov;
+            let hp = ((now - at) / 100.0).clamp(0.0, 1.0) as f32;
+            let hover = if at == f64::MIN { 1.0 } else if on { 1.0 + 0.2 * ease_out(hp) } else { 1.2 - 0.2 * ease_out(hp) };
+            let cp = (now - self.pause_click) / 100.0;
+            let sc = if (0.0..1.0).contains(&cp) { 1.1 + 0.1 * ease_out(cp as f32) } else { hover };
+            sprite(cv, sp, (vw - 80.0) * r, 12.0 * r, r, 0.625 * sc, 0.0, (255, 255, 255), 1.0, false);
+        }
+        self.forms.draw(cv, now);
     }
 }
