@@ -245,6 +245,7 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
         if leaving.is_none() && ctx.preview_play.borrow().is_some() { leaving = Some(Action::Back); ctx.fade_out(false) }
         // the beatmap dialog's "Go to map": on to song select
         if leaving.is_none() && ctx.goto_set.get().is_some() { ctx.to_menu.set(false); leaving = Some(Action::Back); ctx.fade_out(false) }
+        if leaving.is_none() && ctx.multi_join.get() { leaving = Some(Action::Back); ctx.fade_out(false) }
         match ctx.open_files(win, &dropped, Screen::Rank) {
             Goto::Stay => {}
             g => { ctx.to_menu.set(g == Goto::Menu); if leaving.is_none() { leaving = Some(Action::Back); ctx.fade_out(false) } }
