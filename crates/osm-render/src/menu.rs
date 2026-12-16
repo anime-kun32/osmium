@@ -1590,7 +1590,9 @@ impl Menu {
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
         // (NXUX: they collapse into the screen's edges as far as they've faded, in and out)
-        let bh = 54.0 * ratio * if crate::nxux::on() { (bar_a / 0.4 * self.ui_a).clamp(0.0, 1.0) } else { 1.0 };
+        // (NXUX: 60 high, a little taller than stable's 54)
+        let full = if crate::nxux::on() { 60.0 } else { 54.0 } * ratio;
+        let bh = full * if crate::nxux::on() { (bar_a / 0.4 * self.ui_a).clamp(0.0, 1.0) } else { 1.0 };
         if crate::nxux::on() {
             // NXUX: each bar is two overlapping ones tilted -2° and 2°, their inner edges crossing at the screen's centre and reaching
             // the bar's height at the sides, so together they cover as deep as the bar did. One lies over the other (top bar: the one
@@ -1598,7 +1600,9 @@ impl Menu {
             // the shade of the two stacked, the one under it only where it sticks out (a wedge at the far side), at its own.
             let (cx, slope, hb) = (w as f32 / 2.0, 2f32.to_radians().tan(), h as f32);
             let cross = bh - cx * slope;
-            let (over_a, under_a) = (1.0 - (1.0 - bar_a) * (1.0 - bar_a), bar_a);
+            // (each layer at half the bar's alpha)
+            let under_a = bar_a / 2.0;
+            let over_a = 1.0 - (1.0 - under_a) * (1.0 - under_a);
             // the over bar's lower edge at the screen's left / right, and the under one's at the right
             let (left, right, under_right) = (cross + cx * slope, cross - (bw - cx) * slope, cross + (bw - cx) * slope);
             for flip in [false, true] {
@@ -1615,7 +1619,7 @@ impl Menu {
             cv.rect(0.0, h as f32 - bh, bw, h as f32, [0.0; 3], bar_a, false);
         }
         // (and what's in them goes with them: the top bar's things up, the bottom bar's down, by as much as the bar has collapsed)
-        let gone = 54.0 * ratio - bh;
+        let gone = full - bh;
         let bottom_from = cv.cmds.len();
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         // (not over lazer's Triangles intro, which shows nothing else)
