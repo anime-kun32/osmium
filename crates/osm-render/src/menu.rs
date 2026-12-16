@@ -448,9 +448,12 @@ struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, d
     /// behind the logo instead (`turn`)
     elastic: bool }
 
-/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on to flat, on OutBack (a
-/// slight overshoot that settles back) over 580 ms; buttons appearing together start this far apart, in order.
-const NXUX_MOVE_MS: f32 = 580.0;
+/// NXUX: buttons appear by turning in 3D about their left edge (behind the logo), from edge-on to flat, on OutBack (an
+/// overshoot that settles back) over 350 ms; buttons appearing together start this far apart, in order.
+const NXUX_MOVE_MS: f32 = 350.0;
+
+/// NXUX: the buttons' turn curve, OutBack with a larger overshoot (2.6, ~20% past flat, so the far end clearly swings out at you).
+fn nxux_back(x: f32) -> f32 { let (s, x) = (2.6, x.clamp(0.0, 1.0) - 1.0); x * x * ((s + 1.0) * x + s) + 1.0 }
 const NXUX_STAGGER_MS: f64 = 60.0;
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
@@ -1074,7 +1077,7 @@ impl Menu {
     fn turn(&self, i: usize, now: f64) -> f32 {
         let b = &self.btn[i];
         if !b.elastic || !b.vis { return 0.0 }
-        std::f32::consts::FRAC_PI_2 * (1.0 - crate::notice::out_back((now - b.since) / NXUX_MOVE_MS as f64) as f32)
+        std::f32::consts::FRAC_PI_2 * (1.0 - nxux_back(((now - b.since) / NXUX_MOVE_MS as f64) as f32))
     }
 
     /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
@@ -1893,8 +1896,8 @@ fn turned(cv: &mut Canvas, sp: &Sp, x0: f32, py: f32, ratio: f32, ang: f32, alph
     const SLICES: usize = 32;
     if alpha <= 0.0 { return }
     let (bw, bh) = (sp.img.w as f32 / sp.scale as f32 * 0.625 * ratio, sp.img.h as f32 / sp.scale as f32 * 0.625 * ratio);
-    // the eye 600 units in front of the screen
-    let focal = 600.0 * ratio;
+    // the eye 400 units in front of the screen: close, for a strong perspective
+    let focal = 400.0 * ratio;
     let (sin, cos) = ang.sin_cos();
     let at = |u: f32| { let k = focal / (focal + u * bw * sin).max(1.0); (x0 + u * bw * cos * k, k) };
     for j in 0..SLICES {
