@@ -3156,7 +3156,7 @@ impl SongSelect {
         let r = cv.h as f32 / 480.0;
         // while rolling the text isn't updated (returns): the map from before the roll
         let shown = self.roll.as_ref().map(|r| r.info).and_then(|(s, d)| self.sets.get(s)?.get(d));
-        let Some(d) = shown.or(self.selected()) else { return self.text(cv, "No beatmaps in Songs/", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
+        let Some(d) = shown.or(self.selected()) else { return self.text(cv, "No beatmaps available!", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
         let head = d.display_title_full(self.unicode);
         // (no creator: no line)
         let by = if d.creator.is_empty() { String::new() } else { self.l("SongSelection_BeatmapInfoCreator").replace("{0}", &d.creator) };

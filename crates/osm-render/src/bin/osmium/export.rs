@@ -1382,12 +1382,12 @@ impl Ctx<'_> {
             let _ = std::fs::remove_file(&*tmp);
             let mut n = self.notes.borrow_mut();
             if st.success() { n.show(&format!("Saved video to {}.", out.display()), [138, 43, 226], 6000.0, Some(format!("file:{}", out.display())), now, h) }
-            else { n.show_default("The video export failed (see Logs/render.log).", now, h) }
+            else { n.show_default("Video export failed. Please check Logs/render.log for details.", now, h) }
             false
         });
         // a lazer intro's download finished: a notification and sound like an osu!direct download's
         if let Some(name) = super::lazer_intro::take_finished() {
-            self.notes.borrow_mut().show(&format!("Finished downloading {name}. Restart osmium! to apply the change."), [255; 3], 3000.0, Some("restart".into()), now, h);
+            self.notes.borrow_mut().show(&format!("Finished downloading {name}. Please restart osmium! to apply the change."), [255; 3], 3000.0, Some("restart".into()), now, h);
             if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
                 if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
@@ -1397,11 +1397,11 @@ impl Ctx<'_> {
             Some((.., p)) => {
                 let (stage, pct) = p.lock().unwrap().unwrap_or((Stage::Render, 0));
                 let doing = if stage == Stage::Render { "Rendering" } else { "Compressing" };
-                notice.progress(&format!("{doing} MP4, please wait... ({pct}%)\nThis might slow down your computer."), now, h);
+                notice.progress(&format!("{doing} MP4, please wait... ({pct}%)\nThis might slow down your PC."), now, h);
             }
             // (else a lazer intro's download, while it runs)
             None => match super::lazer_intro::progress() {
-                Some(pct) => notice.progress(&format!("Downloading intro sequence ({pct}%)"), now, h),
+                Some(pct) => notice.progress(&format!("Downloading intro sequence... ({pct}%)"), now, h),
                 None => notice.end_progress(now),
             },
         }

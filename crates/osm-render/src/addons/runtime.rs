@@ -20,7 +20,7 @@ pub fn supported() -> bool { crate::extras::enabled() }
 /// An add-on built into the game: replaced assets only, no script; on until the player switches it off.
 struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])] }
 
-const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look & feel.",
+const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look and feel.",
     assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png")),
         ("menu-copyright", include_bytes!("../../assets/osmium-logo/menu-copyright.png")), ("menu-copyright@2x", include_bytes!("../../assets/osmium-logo/menu-copyright@2x.png")),
         ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png")),
@@ -593,8 +593,8 @@ impl Host {
                 if a.errors <= 3 { self.out.push(Out::Notify(format!("Add-on \"{}\" error: {short}", a.name), [255, 80, 80])) }
                 if a.errors >= MAX_ERRORS {
                     a.dead = true;
-                    self.out.push(Out::Notify(format!("Add-on \"{}\" kept failing and was switched off until the next start.", a.name), [255, 80, 80]));
-                    if let Some(l) = self.listing.iter_mut().find(|l| l.id == a.id) { l.error = Some(format!("switched off after errors: {short}")) }
+                    self.out.push(Out::Notify(format!("Add-on \"{}\" kept failing and has been disabled until the next start.", a.name), [255, 80, 80]));
+                    if let Some(l) = self.listing.iter_mut().find(|l| l.id == a.id) { l.error = Some(format!("disabled after errors: {short}")) }
                 }
                 None
             }
@@ -774,7 +774,7 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
         let flag = cfg(&format!("Addon.{id}"));
         if flag.is_none() {
             out.push(Out::Config(format!("Addon.{id}"), "0".into()));
-            out.push(Out::Notify(format!("New add-on found: \"{name}\". Turn it on in Options > Add-ons if you trust it."), [255, 200, 0]));
+            out.push(Out::Notify(format!("New add-on found: \"{name}\". Enable it in Options > Add-ons if you trust it."), [255, 200, 0]));
         }
         let enabled = flag_on(&id, cfg);
         h.flags.push((id.clone(), enabled));

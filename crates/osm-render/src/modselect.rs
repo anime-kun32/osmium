@@ -962,7 +962,7 @@ impl ModSelect {
                 cv.cmds.push(Cmd::Sprite { img: n.img.clone(), cx: nx * r, cy: cy * r, w, h: hh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: SPEED_PINK.map(|c| c as f32 / 255.0), alpha: a, additive: false });
             }
             // (the options panel's warning colour)
-            if let Some(t) = self.img("Plays at a speed other than 1.50x / 0.75x are not submitted or saved.", 12.0, cv.h, None).filter(|_| v != [1.5, 0.75][kind]) {
+            if let Some(t) = self.img("Plays at a speed other than 1.50x / 0.75x will not be submitted or saved.", 12.0, cv.h, None).filter(|_| v != [1.5, 0.75][kind]) {
                 quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (cy + 14.0) * r, [1.0, 198.0 / 255.0, 23.0 / 255.0], a)
             }
         }

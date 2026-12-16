@@ -1016,7 +1016,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                     }
                     CommentReply::Colour(c) => replay_overlay.set_colour(c),
                     // osmium's own: stable always has the Windows colour dialog
-                    CommentReply::NoPicker => ctx.notes.borrow_mut().show("No colour picker found. Install zenity or kdialog to pick a comment colour.", [255, 0, 0], 4000.0, None, now, h as f32),
+                    CommentReply::NoPicker => ctx.notes.borrow_mut().show("No colour picker found. Please install zenity or kdialog to select a comment colour.", [255, 0, 0], 4000.0, None, now, h as f32),
                 }
             }
             let input = osm_render::replay_overlay::In { mouse: (loaded_at.is_some() && !taken.mouse).then(|| win.get_mouse_pos()), buttons: if taken.mouse { 0 } else { win.mouse_buttons() },

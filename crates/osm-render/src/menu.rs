@@ -392,7 +392,7 @@ impl UserPanel {
             let img = |s: &str, size: f32| crate::select::gdi_text(face(size), s, px_of(size), true).map(Arc::new);
             let (name, info) = match &me {
                 // offline: the name plays are saved under, once one is given
-                None if !offline.is_empty() => (offline.clone(), "Click to change your name".to_string()),
+                None if !offline.is_empty() => (offline.clone(), "Click to change your name!".to_string()),
                 None => ("Guest".to_string(), "Click to sign in!".to_string()),
                 Some(m) => (m.name.clone(), m.info.clone().unwrap_or_else(|| m.stats.as_ref().map_or(String::new(), |s| crate::bancho::info_text(s, "Never played")))),
             };

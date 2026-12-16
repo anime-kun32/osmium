@@ -540,7 +540,7 @@ fn addons_section(t: &mut Tree) {
     for a in &list {
         let by = if a.author.is_empty() { String::new() } else { format!(" by {}", a.author) };
         let label = format!("{}{}{by}", a.name, if a.version.is_empty() { String::new() } else { format!(" v{}", a.version) });
-        let tip = if a.description.is_empty() { "Lets this add-on run. Only turn on add-ons you trust.".to_string() } else { a.description.clone() };
+        let tip = if a.description.is_empty() { "Lets this add-on run. Only enable add-ons you trust.".to_string() } else { a.description.clone() };
         t.check_lit(&label, &tip, interned(&format!("Addon.{}", a.id)), a.builtin);
         let row = t.items.len() - 1;
         let (cfg, button) = (format!("Addon.{}.", a.id), format!("addon:{}:", a.id));
@@ -557,7 +557,7 @@ fn addons_section(t: &mut Tree) {
     let mods = crate::addons::mods();
     if !mods.is_empty() {
         t.sub("Add-on mods", &["mods"], false);
-        t.label("Plays with add-on mods are not submitted or saved.".into(), YELLOW, false);
+        t.label("Plays with add-on mods will not be submitted or saved.".into(), YELLOW, false);
         for m in &mods { t.check_lit(&format!("{} ({}) - {}", m.name, m.acronym, m.addon), &m.description, interned(&m.key), false) }
     }
     let rulesets = crate::addons::rulesets();
@@ -655,7 +655,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
     if crate::extras::enabled() { t.drop("Threading mode:", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]) }
     // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
-    if crate::extras::enabled() { t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nThe game needs to restart in order for this change to take effect.", "HdrOutput", true) }
+    if crate::extras::enabled() { t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true) }
     adv_sub!("Options_Graphics_ScreenResolution", &[]);
     t.drop_late("Options_Graphics_SelectResolution", "", "", vec![]);
     t.check("Options_Graphics_Fullscreen", "Fullscreen", true);

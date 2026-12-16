@@ -26,7 +26,7 @@ pub(crate) fn run_editor(win: &mut Window, ctx: &Ctx, map_path: &Path) {
 /// shortcut: stable's taiko / catch compose modes and its mania one are not ported yet
 fn editable(ctx: &Ctx, bm: &osm_beatmap::Beatmap, h: f32) -> bool {
     let mode = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0);
-    if mode != 0 { ctx.notice.borrow_mut().show(&format!("Editing {} maps is not implemented yet", ["osu!", "osu!taiko", "osu!catch", "osu!mania"][mode.clamp(0, 3) as usize]), 2000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, h) }
+    if mode != 0 { ctx.notice.borrow_mut().show(&format!("Editing {} beatmaps isn't available yet.", ["osu!", "osu!taiko", "osu!catch", "osu!mania"][mode.clamp(0, 3) as usize]), 2000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, h) }
     mode == 0
 }
 
@@ -220,7 +220,7 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             let (base, k) = match p.sound { 0 => ("hitnormal", 0.8), 2 => ("hitwhistle", 0.85), 4 => ("hitfinish", 1.0), _ => ("hitclap", 0.85) };
             if let Some(s) = bank.find(p.set, base, p.index) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: (p.volume as f64 * k) as i32 as f32 / 100.0, pan: 0.0, rate: 1.0 }]) }
         }
-        if let Some(what) = out.not_ported { ctx.notice.borrow_mut().show(&format!("{what}: not implemented yet"), 1000.0, now, h as f32) }
+        if let Some(what) = out.not_ported { ctx.notice.borrow_mut().show(&format!("{what} isn't available yet."), 1000.0, now, h as f32) }
         if (out.left || out.test) && !leaving {
             if out.test { test = Some((ed.path.clone(), test_time(&ed))) }
             leaving = true;

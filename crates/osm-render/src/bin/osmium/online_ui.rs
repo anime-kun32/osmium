@@ -169,7 +169,7 @@ impl Ctx<'_> {
                     let tx = self.account_replies.0.clone();
                     // shortcut: like signing in, nothing goes to the official server; without a custom one the request isn't sent
                     if osm_render::bancho::server().is_none() || cfg!(target_os = "wasi") {
-                        if !check { self.notes.borrow_mut().show("No bancho server is set. Start osmium with --devserver <domain> (or OSMIUM_SERVER=<domain>) to create an account.", [255, 0, 0], 10000.0, None, now, h) }
+                        if !check { self.notes.borrow_mut().show("No Bancho server is set. Start osmium with --devserver <domain> (or OSMIUM_SERVER=<domain>) to create an account.", [255, 0, 0], 10000.0, None, now, h) }
                         let _ = tx.send((id, check, [username, email, password], Reply::NotSent));
                         continue;
                     }
@@ -195,7 +195,7 @@ impl Ctx<'_> {
             if typed.is_some() {
                 o.password = None;
                 let now = self.t0.elapsed().as_secs_f64() * 1000.0;
-                self.notes.borrow_mut().show("No bancho server is set. Start osmium with --devserver <domain> (or OSMIUM_SERVER=<domain>) to sign in.", [255, 0, 0], 10000.0, None, now, h);
+                self.notes.borrow_mut().show("No Bancho server is set. Start osmium with --devserver <domain> (or OSMIUM_SERVER=<domain>) to sign in.", [255, 0, 0], 10000.0, None, now, h);
             }
             return;
         }
