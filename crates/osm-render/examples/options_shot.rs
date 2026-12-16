@@ -11,6 +11,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let mut o = Options::new(inst, &skin, &b);
+    if std::env::var_os("OSM_NXUX").is_some() { osm_render::nxux::set(true) }
     o.cfg.set("Language", a.get(4).cloned().unwrap_or("en".into()));
     let i = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false };
     // wait for a download
@@ -26,7 +27,6 @@ fn main() {
     while t <= at { o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, mouse, wheel: if t == 400.0 { wheel } else { 0.0 }, ..i }, (w, h)); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
     if std::env::var_os("OSM_NXUX").is_some() {
-        osm_render::nxux::set(true);
         o.cfg.set("VolumeMusic", "50".into());
         for k in (0..w).step_by(40) { cv.rect(k as f32, 0.0, k as f32 + 20.0, h as f32, [255.0, 200.0, 60.0], 1.0, false) }
     }

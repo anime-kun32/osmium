@@ -100,6 +100,9 @@ impl BackButton {
         [x - w, 480.0 - h, x, 480.0]
     }
 
+    /// virtual x of the button's right edge
+    pub(crate) fn right(&self) -> f32 { self.rect()[2] }
+
     /// virtual y of the button's top edge
     pub(crate) fn top(&self) -> f32 { self.rect()[1] }
 

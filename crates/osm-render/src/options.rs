@@ -1201,7 +1201,8 @@ impl Options {
         if open == self.open { return }
         self.open = open;
         self.last_input = now;
-        if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
+        // (stable's first open scrolls the list in from above; NXUX opens it where it rests like every other time)
+        if open && std::mem::take(&mut self.first) && !crate::nxux::on() { self.scroll.go(-100.0, 0.5) }
         if !open { self.close_view(now); self.close_drop(now); self.drag = None; self.pan = DragPan::default(); self.pressed = None; self.focus_field(None, now, &mut vec![]) }
     }
 
@@ -1606,6 +1607,10 @@ impl Options {
         let (lo, hi) = self.pointer_area();
         let in_area = self.open && mx >= lo && mx < hi;
         if self.view.is_some() && press && !in_area && self.drop.is_none() { self.close_view(now); return (sounds, true) }
+        // NXUX: the darkened screen right of the panel takes the mouse while the panel is open; a press there closes the panel
+        // (an open dropdown's list closes first, as anywhere else)
+        let nxux = crate::nxux::on() && self.open;
+        if nxux && press && !inside && self.view.is_none() && self.drop.is_none() { crate::click::landed(); self.set_open(false, now); return (sounds, true) }
         // the Esc that closes the panel is still the panel's (else the menu behind sees it and exits)
         let was_open = self.open;
         // search box: typing goes there; Esc clears it first, then closes
@@ -1775,7 +1780,7 @@ impl Options {
             let d = (i.right_key as i32 - i.left_key as i32) as f64 * if int { 1.0 } else { 0.01 };
             if d != 0.0 { let v = self.value(j) + d; self.set_slider(j, v, true, true, &mut sounds) }
         } }
-        (sounds, inside || back_hov || (was_open && (i.escape || typing)))
+        (sounds, inside || back_hov || nxux || (was_open && (i.escape || typing)))
     }
 
     /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
@@ -2065,10 +2070,15 @@ impl Options {
         let h = cv.h as f32;
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
-        // NXUX: the panel, sidebar and back button slide in whole on the open curve instead of the column being revealed
-        let slide = crate::nxux::on().then(|| (1.0 - self.w / (COL + 1.0)) * -314.0);
+        // NXUX: the panel, the sidebar and the back button each slide in from off the left edge on the open curve (`shift`s below)
+        // instead of the column being revealed, over the rest of the screen darkened as they come
+        let slide = crate::nxux::on().then(|| 1.0 - self.w / (COL + 1.0));
         let (real_w, real_a) = (self.w, self.a);
-        if slide.is_some() { (self.w, self.a) = (COL + 1.0, 1.0) }
+        if let Some(k) = slide {
+            (self.w, self.a) = (COL + 1.0, 1.0);
+            let edge = 314.0 * (1.0 - k) * r;
+            cv.rect(edge, 0.0, cv.w as f32, h, [0.0; 3], 0.5 * (1.0 - k), false);
+        }
         let slide_from = cv.cmds.len();
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
@@ -2140,8 +2150,14 @@ impl Options {
             if let Some(g) = self.text(Face::Light, &label, 14.0, h, None) { let gh = g.h as f32 / r; self.put(cv, g, 45.0, y + pitch / 2.0 - gh / 2.0, 0.0, WHITE, side_a * dim, r) }
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
+        let back_from = cv.cmds.len();
         self.back.draw(cv, now, a);
-        if let Some(dx) = slide { shift(&mut cv.cmds[slide_from..], dx * r); (self.w, self.a) = (real_w, real_a) }
+        if let Some(k) = slide {
+            shift(&mut cv.cmds[slide_from..side_from], -k * 314.0 * r);
+            shift(&mut cv.cmds[side_from..back_from], -k * self.side * r);
+            shift(&mut cv.cmds[back_from..], -k * self.back.right() * r);
+            (self.w, self.a) = (real_w, real_a);
+        }
         self.draw_view(cv, now, a);
         cv.cursor = Some(cv.cmds.len());
         cv.cmds.extend(cursor);
