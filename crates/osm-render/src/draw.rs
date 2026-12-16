@@ -34,7 +34,7 @@ pub enum Cmd {
     /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUX's panels; 0: none).
     Blur(f32),
     /// Everything drawn so far redrawn in perspective onto these screen corners (top-left, top-right, bottom-right, bottom-left of
-    /// the frame), over black (NXUX's turned screen behind Options).
+    /// the frame), over itself as it was (NXUX's turned screen behind Options).
     Warp([(f32, f32); 4]),
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
@@ -243,7 +243,7 @@ impl Canvas {
                     for y in y0..y1.min(h) { let (a, z) = (y * w + x0.min(w), y * w + x1.min(w)); if a < z { buf[a..z].copy_from_slice(&b[a..z]) } }
                 }
                 Cmd::Warp(q) => {
-                    let src = std::mem::replace(&mut buf, vec![0; w * h]);
+                    let src = buf.clone();
                     let inv = quad_unmap(*q);
                     for y in 0..h { for x in 0..w {
                         let (s, t) = inv(x as f32 + 0.5, y as f32 + 0.5);
@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(c.raster(), sharp);
     }
 
-    /// A warp onto the frame's own corners leaves it as it was; onto its right half, squeezes it there over black.
+    /// A warp onto the frame's own corners leaves it as it was; onto its right half, squeezes it there over the frame as it was.
     #[test]
     fn warp_redraws_the_frame() {
         let mut c = Canvas::new(8, 4, 0);
@@ -473,7 +473,7 @@ mod tests {
         c.cmds.pop();
         c.cmds.push(Cmd::Warp([(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)]));
         let b = c.raster();
-        assert_eq!(b[0], 0);
+        assert_eq!(b[0] >> 16 & 255, 255);
         assert_eq!(b[4] >> 16 & 255, 255);
         assert_eq!(b[7], 0);
     }

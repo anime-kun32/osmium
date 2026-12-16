@@ -23,7 +23,8 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 
 /// What's drawn so far turned on a hinge at its right edge, its left side going away, so that its left edge lands at `left` px (the
 /// screen behind Options, meeting the panel's right edge as it comes in), pushed back and moved right to leave a 60-unit gap around
-/// its right edge (`open` of it), seen from 2 screen heights in front of the screen's centre, over black.
+/// its right edge (`open` of it), seen from 2 screen heights in front of the screen's centre. The gap shows the screen as it was;
+/// left of the turned screen is black (under the panel).
 pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     if !on() || open <= 0.0 { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
@@ -42,4 +43,5 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     let (mut lo, mut hi) = (0.0f32, 80f32.to_radians());
     for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(mid)[0].0 < left { lo = mid } else { hi = mid } }
     cv.cmds.push(Cmd::Warp(corners(lo)));
+    cv.rect(0.0, 0.0, left, h, [0.0; 3], 1.0, false);
 }

@@ -927,8 +927,6 @@ impl Gpu {
                         let copy = self.copy_frame(w, h);
                         let gl = &self.gl;
                         gl.disable(glow::SCISSOR_TEST);
-                        gl.clear_color(0.0, 0.0, 0.0, 1.0);
-                        gl.clear(glow::COLOR_BUFFER_BIT);
                         gl.use_program(Some(self.p2.id));
                         gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
                         gl.bind_texture(glow::TEXTURE_2D, Some(copy));
