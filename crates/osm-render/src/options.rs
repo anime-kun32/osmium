@@ -1576,8 +1576,10 @@ impl Options {
         // open / close slide: w → 275, alpha → 1, at 0.1 per 60 Hz frame
         let (tw, ta) = if self.open { (COL + 1.0, 1.0) } else { (0.0, 0.0) };
         if fr < 4.0 && (self.w > 0.0 || self.w != tw) {
-            self.w -= (self.w - tw) * 0.1 * fr;
-            self.a -= (self.a - ta) * 0.1 * fr;
+            // (NXUX: faster, 0.18; the screen behind turns with it)
+            let rate = if crate::nxux::on() { 0.18 } else { 0.1 };
+            self.w -= (self.w - tw) * rate * fr;
+            self.a -= (self.a - ta) * rate * fr;
             if self.w < 1.0 { (self.w, self.a) = (0.0, 0.0) }
         }
         let press = i.left && !self.prev_left;
