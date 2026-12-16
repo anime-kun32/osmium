@@ -2065,6 +2065,11 @@ impl Options {
         let h = cv.h as f32;
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
+        // NXUX: the panel, sidebar and back button slide in whole on the open curve instead of the column being revealed
+        let slide = crate::nxux::on().then(|| (1.0 - self.w / (COL + 1.0)) * -314.0);
+        let (real_w, real_a) = (self.w, self.a);
+        if slide.is_some() { (self.w, self.a) = (COL + 1.0, 1.0) }
+        let slide_from = cv.cmds.len();
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
@@ -2082,6 +2087,8 @@ impl Options {
         // sticky header: scrolls up to 90 then stays; the bar under it darkens with the scroll (α min(0.5, scroll/90))
         let stick = sy.clamp(0.0, 90.0);
         let cx = 40.0 + w / 2.0;
+        // (NXUX: what scrolls under the header blurred, coming in with the same scroll)
+        crate::nxux::blur_behind(cv, [40.0 * r, 0.0, (40.0 + COL) * r, (130.0 - stick) * r], (sy / 45.0).clamp(0.0, 1.0) * a);
         cv.rect(40.0 * r, 0.0, (40.0 + COL) * r, (130.0 - stick) * r, DARK, (sy / 90.0).clamp(0.0, 0.5) * a, false);
         let [t0, t1, t2] = self.title.clone();
         if let Some(t) = self.text(Face::Light, &t0, 20.0, h, None) { self.put(cv, t, cx, 40.0 - stick, 0.5, WHITE, a, r) }
@@ -2134,6 +2141,7 @@ impl Options {
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         self.back.draw(cv, now, a);
+        if let Some(dx) = slide { shift(&mut cv.cmds[slide_from..], dx * r); (self.w, self.a) = (real_w, real_a) }
         self.draw_view(cv, now, a);
         cv.cursor = Some(cv.cmds.len());
         cv.cmds.extend(cursor);
@@ -2224,6 +2232,18 @@ fn ring(x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4]) -> Vec<(f32, f32)> {
         for s in 0..=6 { let t = (a0 + 90.0 * s as f32 / 6.0).to_radians(); ring.push((ox + rr * t.cos(), oy + rr * t.sin())) }
     }
     ring
+}
+
+/// Moves what `cmds` draw `dx` px across (NXUX's panel slide; the options panel draws only sprites, triangles and clips).
+fn shift(cmds: &mut [Cmd], dx: f32) {
+    for c in cmds.iter_mut() {
+        match c {
+            Cmd::Sprite { cx, .. } => *cx += dx,
+            Cmd::Tris { pts, .. } => for p in pts.iter_mut() { p.0 += dx },
+            Cmd::Clip(Some(rc)) => { rc[0] += dx; rc[2] += dx }
+            _ => {}
+        }
+    }
 }
 
 fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {

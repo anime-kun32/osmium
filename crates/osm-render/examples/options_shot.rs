@@ -1,6 +1,6 @@
 // dev aid: render the options panel headless in a language (downloads `Localisation/<lang>.txt` into the install if missing), 1 s after it opened.
 // usage: options_shot <install> <w> <h> <out.ppm> [lang]  (OSM_LOGIN_ONLY=1: the sign-in panel shown after the intro;
-// OSM_SEARCH=<text>: typed into the search box; OSM_NXUX=1: NXUX on, over stripes to show its blur)
+// OSM_SEARCH=<text>: typed into the search box; OSM_NXUX=1: NXUX on, over stripes to show its blur; OSM_AT, OSM_WHEEL below)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{draw::Canvas, options::{In, Options}};
 fn main() {
@@ -19,7 +19,11 @@ fn main() {
     if std::env::var_os("OSM_LOGIN_ONLY").is_some() { o.open_login(0.0) } else { o.set_open(true, 0.0) }
     let mut t = 0.0;
     let typed = std::env::var("OSM_SEARCH").ok().map(|s| vec![osm_render::text_edit::Edit::typed(&s)]).unwrap_or_default();
-    while t <= 1000.0 { o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, ..i }, (w, h)); t += 16.0 }
+    // OSM_AT=<ms>: the moment shown (1000 by default); OSM_WHEEL=<notches>: scrolled over the column at 400 ms
+    let at: f64 = std::env::var("OSM_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(1000.0);
+    let wheel: f32 = std::env::var("OSM_WHEEL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let mouse = if wheel != 0.0 { (h as f32 * 0.5, h as f32 * 0.5) } else { i.mouse };
+    while t <= at { o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, mouse, wheel: if t == 400.0 { wheel } else { 0.0 }, ..i }, (w, h)); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
     if std::env::var_os("OSM_NXUX").is_some() {
         osm_render::nxux::set(true);
