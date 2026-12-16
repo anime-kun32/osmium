@@ -1,5 +1,5 @@
 //! NXUX, osmium's interface refresh (Options > Special > Graphics > "NXUX", cfg Nxux, off by default; never with `LEGACY=1`).
-//! So far: panels (Options, chat) blur what's behind them; Options' sliders and dropdowns get a reset button at their right end (`options.rs`). What's behind Options turns away a little as it opens.
+//! So far: the chat and the Options header blur what's behind them (the Options column is see-through); Options' sliders and dropdowns get a reset button at their right end (`options.rs`). What's behind Options turns away a little as it opens.
 use crate::draw::{Canvas, Cmd};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -21,20 +21,25 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
     if fade { cv.cmds.push(Cmd::Merge { alpha, additive: false }) }
 }
 
-/// What's drawn so far turned about the screen's right edge by `open` x 25°, its left side going away, and pushed back until it's
-/// `open` x 15% smaller (the screen behind Options as the panel comes in), seen from 2 screen heights in front of the screen's centre,
-/// then moved to the right with an even gap around its right edge, over black.
-pub fn turn_behind(cv: &mut Canvas, open: f32) {
+/// What's drawn so far turned on a hinge at its right edge, its left side going away, so that its left edge lands at `left` px (the
+/// screen behind Options, meeting the panel's right edge as it comes in), pushed back and moved right to leave a 4-unit gap around
+/// its right edge (`open` of it), seen from 2 screen heights in front of the screen's centre, over black.
+pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     if !on() || open <= 0.0 { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
-    let (sin, cos) = (open * 25f32.to_radians()).sin_cos();
     let eye = 2.0 * h;
-    // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper
-    let back = eye * (1.0 / (1.0 - 0.15 * open) - 1.0);
-    let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
-    // then moved right until its right edge is as far from the screen's as its top and bottom there
-    let (tr, br) = (at(w, 0.0), at(w, h));
-    let dx = w - tr.1 - tr.0;
-    let at = |x: f32, y: f32| { let (px, py) = at(x, y); (px + dx, py) };
-    cv.cmds.push(Cmd::Warp([at(0.0, 0.0), (tr.0 + dx, tr.1), (br.0 + dx, br.1), at(0.0, h)]));
+    let pad = 4.0 * h / 480.0 * open;
+    // pushed back until the right edge is `pad` short of the top and bottom
+    let back = eye * (h / (h - 2.0 * pad) - 1.0);
+    // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `pad` at the right
+    let corners = |ang: f32| {
+        let (sin, cos) = ang.sin_cos();
+        let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
+        let shift = w - pad - at(w, 0.0).0;
+        [at(0.0, 0.0), at(w, 0.0), at(w, h), at(0.0, h)].map(|(x, y)| (x + shift, y))
+    };
+    // the turn that puts the left edge at `left` (the further it turns, the further right that edge goes)
+    let (mut lo, mut hi) = (0.0f32, 80f32.to_radians());
+    for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(mid)[0].0 < left { lo = mid } else { hi = mid } }
+    cv.cmds.push(Cmd::Warp(corners(lo)));
 }

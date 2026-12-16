@@ -2078,7 +2078,7 @@ impl Options {
         let (real_w, real_a) = (self.w, self.a);
         if let Some(k) = slide {
             // NXUX: and turned away a little, its left side going back
-            crate::nxux::turn_behind(cv, 1.0 - k);
+            crate::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
             (self.w, self.a) = (COL + 1.0, 1.0);
             let edge = 314.0 * (1.0 - k) * r;
             cv.rect(edge, 0.0, cv.w as f32, h, [0.0; 3], 0.5 * (1.0 - k), false);
@@ -2089,8 +2089,8 @@ impl Options {
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
         let bg_a = (a * 4.0).min(1.0);
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
-        crate::nxux::blur_behind(cv, [0.0, 0.0, (40.0 + w).min(314.0) * r, h], bg_a);
-        cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false);
+        // (NXUX: none, the column is see-through; only the sidebar keeps its own)
+        if slide.is_none() { cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false) }
         let clip_from = cv.cmds.len();
         // hover highlight bar: (8,8,8) α0.7, 274 × (h + 10), OutBack 140 ms to the row; fades in 100 / out 500
         let bar = self.bar_at(now);
