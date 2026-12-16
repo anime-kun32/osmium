@@ -27,7 +27,9 @@ fn main() {
     m.status[5] = slot::LOCKED;
     let users = |id: i32| Some(UserInfo { name: ["peppy", "someone", "another"][(id as usize - 1).min(2)].into(), rank: id * 1234, ..Default::default() });
     let _ = ms.refresh(0.0, &m, 1, true);
-    ms.song(0.0, Some(("Title", "Artist // Creator\nInsane")), true, true, true);
+    // OSM_MISSING=1: the map isn't here
+    let d = osm_render::select::Diff { title: "Title".into(), artist: "Artist".into(), creator: "Creator".into(), version: "Insane".into(), stars: Some(5.3), grade: 4, played: true, ..Default::default() };
+    ms.song(0.0, if std::env::var_os("OSM_MISSING").is_some() { osm_render::match_setup::SongPanel::Missing { name: "Artist - Title [Insane]", known: false, has_id: true } } else { osm_render::match_setup::SongPanel::Found(&d) }, 0, false);
     let i = In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, edits: &[], escape: false, enter: false, taken: false, leaving: false };
     let mut t = 0.0;
     while t < 2000.0 { ms.update(t, &i, (w, h), &m, 1); t += 16.0 }

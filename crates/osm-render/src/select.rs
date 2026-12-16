@@ -3162,8 +3162,6 @@ impl SongSelect {
         let blue = [173.0, 216.0, 230.0];
         let speed_col = if mods & DT != 0 { pink } else if mods & HT != 0 { blue } else { WHITE };
         let diff_col = if mods & HR != 0 { pink } else if mods & EZ != 0 { blue } else { WHITE };
-        let arrow = if mods & DT != 0 { "▴" } else if mods & HT != 0 { "▾" } else { "" };
-        let adj = |v: f64, ratio: f64| osm_beatmap::difficulty::adjust(v, ratio, mods);
         let r = cv.h as f32 / 480.0;
         // while rolling the text isn't updated (returns): the map from before the roll
         let shown = self.roll.as_ref().map(|r| r.info).and_then(|(s, d)| self.sets.get(s)?.get(d));
@@ -3173,17 +3171,11 @@ impl SongSelect {
         let by = if d.creator.is_empty() { String::new() } else { self.l("SongSelection_BeatmapInfoCreator").replace("{0}", &d.creator) };
         let len = d.length_ms / rate;
         let (min, sec) = ((len / 60000.0) as i64, ((len % 60000.0) / 1000.0) as i64);
-        let b = |v: f64| (v * rate).round();
-        let bpm = if d.bpm.0 == d.bpm.1 { format!("{}", b(d.bpm.0)) } else { format!("{}-{} ({})", b(d.bpm.0), b(d.bpm.1), b(d.bpm.2)) };
+        let bpm = bpm_text(d, rate);
         let l3 = self.l("SongSelection_BeatmapInfo").replace("{0:00}", &format!("{min:02}")).replace("{1:00}", &format!("{sec:02}")).replace("{2:0}", &bpm)
             .replace("{3}", &(d.circles + d.sliders + d.spinners).to_string());
         let l4 = self.l("SongSelection_BeatmapInfo2").replace("{0}", &d.circles.to_string()).replace("{1}", &d.sliders.to_string()).replace("{2}", &d.spinners.to_string());
-        let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
-        let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.mania_keys_with(mods)) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
-        l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
-        // the rating (its absolute value, 0 without one: always shown) floored to 2 decimals (stable's FloorToDecimalPlaces), then "0.##"
-        let s = mod_stars(d, mods);
-        l5 += &format!("Star Rating: {}★", f((s * 100.0).floor() / 100.0));
+        let l5 = info_text(d, mods);
         let sign = |v: i32| if v > 0 { "+" } else { "" };
         let l6 = (d.offsets != (0, 0)).then(|| self.l("SongSelection_CustomOffset").replace("{0}", sign(d.offsets.0)).replace("{1}", &d.offsets.0.to_string())
             .replace("{2}", sign(d.offsets.1)).replace("{3}", &d.offsets.1.to_string()));
@@ -3205,7 +3197,7 @@ impl SongSelect {
 
 }
 
-fn decode_file(p: &Path) -> Option<Arc<Image>> {
+pub(crate) fn decode_file(p: &Path) -> Option<Arc<Image>> {
     let b = std::fs::read(p).ok()?;
     osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b)).map(Arc::new)
 }
@@ -3361,7 +3353,7 @@ fn widescreen_needs_a_whole_pixel_of_margin() {
 
 /// Texture `sp` at virtual (x, y) with origin (ax, ay) of its size, `scale` × its 0.625-per-texel size.
 #[allow(clippy::too_many_arguments)]
-fn put(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, (ax, ay): (f32, f32), scale: f32, rgb: [f32; 3], alpha: f32, r: f32) {
+pub(crate) fn put(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, (ax, ay): (f32, f32), scale: f32, rgb: [f32; 3], alpha: f32, r: f32) {
     if alpha <= 0.0 { return }
     let k = 0.625 * scale / sp.scale as f32 * r;
     let (tw, th) = crate::skinned::drawn_texels(sp);
@@ -3381,7 +3373,27 @@ fn put_add(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, anchor: (f32, f32), scale: 
 /// (full alpha at once, scale 0.6 · max(0.5, min(1, stars − j) + 0.04·j) · 0.6, 0 past the rating) popping in from 0 with OutBack
 /// over 500 ms, star j starting (j + 1)·80 + 50 ms after the extras appeared; spaced by the star's width × 0.6, centred on y + 18.
 #[allow(clippy::too_many_arguments)]
-fn draw_stars(cv: &mut Canvas, star: &Sp, x0: f32, y: f32, stars: f64, age: f64, rgb: [f32; 3], fade: f32, r: f32) {
+/// A map's BPM as `Beatmap.RangeToString` shows it at `rate`: "min-max (common)", one number when constant.
+pub(crate) fn bpm_text(d: &Diff, rate: f64) -> String {
+    let b = |v: f64| (v * rate).round();
+    if d.bpm.0 == d.bpm.1 { format!("{}", b(d.bpm.0)) } else { format!("{}-{} ({})", b(d.bpm.0), b(d.bpm.1), b(d.bpm.2)) }
+}
+
+/// `Beatmap.InfoText`'s first line with `mods`: "CS:{} AR:{} OD:{} HP:{} Star Rating: {}★" (mania "Keys:{}", taiko no CS / AR; "▴" / "▾" after
+/// the values under DT / HT).
+pub(crate) fn info_text(d: &Diff, mods: i32) -> String {
+    use crate::modselect::{DT, HT};
+    let arrow = if mods & DT != 0 { "▴" } else if mods & HT != 0 { "▾" } else { "" };
+    let adj = |v: f64, ratio: f64| osm_beatmap::difficulty::adjust(v, ratio, mods);
+    let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
+    let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.mania_keys_with(mods)) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
+    l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
+    // the rating (its absolute value, 0 without one: always shown) floored to 2 decimals (stable's FloorToDecimalPlaces), then "0.##"
+    let s = mod_stars(d, mods);
+    l5 + &format!("Star Rating: {}★", f((s * 100.0).floor() / 100.0))
+}
+
+pub(crate) fn draw_stars(cv: &mut Canvas, star: &Sp, x0: f32, y: f32, stars: f64, age: f64, rgb: [f32; 3], fade: f32, r: f32) {
     let sw = star.img.w as f32 / star.scale as f32 * 0.625 * 0.6;
     let num = stars.min(10.0);
     for j in 0..10 {

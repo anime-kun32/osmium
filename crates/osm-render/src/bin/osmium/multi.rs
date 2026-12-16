@@ -320,17 +320,20 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
         // the map's panel and whether it's here (`UpdateSong`); its music plays from the start
         if std::mem::take(&mut ctx.multi.borrow_mut().song_dirty) {
             let m = ctx.multi.borrow().current.clone().unwrap_or(m.clone());
-            if m.beatmap_md5.is_empty() { ms.song(now, None, false, false, false) } else {
-                let found = ctx.sets.borrow().iter().flatten().find(|d| d.md5 == m.beatmap_md5).map(|d| (d.path.clone(), d.title.clone(), format!("{} // {}\n{}", d.artist, d.creator, d.version)));
+            let unicode = ctx.opts.borrow().cfg.bool("ShowUnicode", false);
+            if m.beatmap_md5.is_empty() { ms.song(now, osm_render::match_setup::SongPanel::Changing, m.mode, unicode) } else {
+                let found = ctx.sets.borrow().iter().flatten().find(|d| d.md5 == m.beatmap_md5).cloned();
                 let known = m.beatmap_id > 0 && ctx.sets.borrow().iter().flatten().any(|d| d.ids[0] == m.beatmap_id);
+                use osm_render::match_setup::SongPanel;
                 match &found {
-                    Some((path, title, sub)) => {
-                        ms.song(now, Some((title, sub)), true, true, true);
+                    Some(d) => {
+                        ms.song(now, SongPanel::Found(d), m.mode, unicode);
+                        let path = &d.path;
                         *ctx.multi_map.borrow_mut() = Some(path.clone());
                         if track.as_ref().is_none_or(|t| &t.path != path) { loader.request(path, false) }
                     }
                     None => {
-                        ms.song(now, Some((&m.beatmap_name, "")), false, known, m.beatmap_id > 0);
+                        ms.song(now, SongPanel::Missing { name: &m.beatmap_name, known, has_id: m.beatmap_id > 0 }, m.mode, unicode);
                         if let Some(mut e) = engine.take() { e.stop() }
                         *track = None;
                     }
@@ -495,7 +498,16 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
         dark += (0.4 - dark) * 0.04;
         let mut cv = osm_render::draw::Canvas::new(w, hh, 0);
         draw_menu_bg(&mut cv, &bg.0, dark, parallax.then(|| win.get_mouse_pos()));
+        ms.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
         ms.draw(&mut cv, now, &m, me(), &|id| ctx.multi_user(id));
+        // a missing panel thumbnail (stable's web sprite: b.ppy.sh/thumb/<set>l.jpg into Data/bt), renamed into place once whole
+        if let Some((set, path)) = ms.thumb_request.take() {
+            std::thread::spawn(move || {
+                let b = http_get(&format!("{}/thumb/{set}l.jpg", osm_render::bancho::web("b")))?;
+                let tmp = path.with_extension("part");
+                std::fs::create_dir_all(path.parent()?).and_then(|_| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, &path)).ok()
+            });
+        }
         ctx.present(win, cv);
         ctx.limit(win);
     }

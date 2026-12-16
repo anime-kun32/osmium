@@ -59,7 +59,48 @@ pub use crate::lobby::In;
 struct ModShow { mods: i32, at: f64, gone: Option<(i32, f64)> }
 
 /// The map's panel: title line, second line, background colour, since (it slides in from x + 300 over 500 ms).
-struct Panel { title: String, sub: String, colour: [u8; 3], at: f64, clickable: bool }
+/// The map's panel: song select's panel as a single item (stable's `BeatmapTreeItem`, `SingleItem`), CentreLeft at (W − 40, 165) sliding to
+/// (W − 340, 165) over 500 ms (ease out). The whole panel fades in over 200 ms; with a map here it shows its extras (state 2: difficulty
+/// name, mode / grade icons fading in over 300, the stars), else only the title and " // " + the reason (an empty artist).
+struct Panel {
+    title: String, artist: String, version: String, artist_bold: bool,
+    /// the map, when it's here (stars, grade, thumbnail, the tooltip's facts)
+    map: Option<crate::select::Diff>,
+    /// the mode icon (the match's mode unless the map is another mode's)
+    mode: usize,
+    /// the colour shown until it's first hovered, the one a hover starts from and returns to (the item's `BackgroundColour`), the
+    /// hover's colour (none: no hover effect)
+    colour: [u8; 4], unselected: [u8; 4], hover: Option<[u8; 3]>, touched: bool,
+    at: f64, clickable: bool,
+    /// the thumbnail (`Data/bt/<set>l.jpg`): when it started being drawn and when it loaded
+    thumb: Option<Arc<osm_assets::Image>>, thumb_t: [f64; 2], thumb_asked: bool,
+}
+
+/// What the map's panel shows (`UpdateSong`).
+pub enum SongPanel<'a> {
+    /// the host is picking a map
+    Changing,
+    /// not here (`known`: an older version is; `has_id`: it can be downloaded)
+    Missing { name: &'a str, known: bool, has_id: bool },
+    Found(&'a crate::select::Diff),
+}
+
+/// The panel's skin parts (`BeatmapTreeItem.LoadSkinElements`).
+struct TreeTex { bg: Option<Sp>, star: Option<Sp>, modes: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, text: [f32; 3] }
+
+impl TreeTex {
+    fn new(skin: &SkinLookup) -> Self {
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
+        Self { bg: get("menu-button-background"), star: get("star"),
+            modes: ["osu", "taiko", "fruits", "mania"].map(|m| skin.find_in(&format!("mode-{m}-small"), osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale })),
+            ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
+            text: ini.colour("SongSelectInactiveText").map_or([255.0; 3], |(r, g, b)| [r as f32, g as f32, b as f32]) }
+    }
+}
+
+const ORANGE: [u8; 4] = [233, 104, 0, 240];
+const PINK: [u8; 4] = [235, 73, 153, 240];
 
 pub struct MatchSetup {
     texts: Texts, caps: Option<(Sp, Sp, Sp)>, boxes: (Option<Sp>, Option<Sp>), icons: HashMap<&'static str, Sp>, mod_icons: Vec<(i32, Sp)>,
@@ -69,7 +110,13 @@ pub struct MatchSetup {
     name: TextBox, name_reset: bool,
     scroll: Scroll, drag: Drag,
     hov: [(bool, f64); SLOTS], lock_hov: [(bool, f64); SLOTS], press: Option<(u8, usize)>,
-    shows: Vec<ModShow>, panel: Option<Panel>, panel_hov: bool,
+    shows: Vec<ModShow>, panel: Option<Panel>, panel_hov: (bool, f64), tree: TreeTex,
+    /// the mouse is over the panel (its tooltip shows for anyone)
+    panel_over: bool,
+    /// a missing thumbnail to download: (set id, file)
+    pub thumb_request: Option<(i32, std::path::PathBuf)>,
+    /// cfg `SongSelectThumbnails`
+    pub thumbs: bool,
     header2: String, players: String, start_label: String, all_ready: bool, is_host: bool,
     forms: Forms,
     /// the pause button's sprite, hover (on, since) and last click; the hovered thing with a tooltip (0 lock, 1 status, 2 row, 3 pause)
@@ -86,7 +133,8 @@ impl MatchSetup {
             "MatchSetup_SlotOpen", "MatchSetup_Locked", "MatchSetup_NoMap", "MatchSetup_Playing", "MatchSetup_StartGame", "MatchSetup_ForceStartGame",
             "MatchSetup_NotReady", "MatchSetup_TeamMode", "MatchSetup_WinCondition", "MatchSetup_HostIsChangingTheMap", "MatchSetup_PleaseWait",
             "MatchSetup_UpdateToLatest", "MatchSetup_DownloadThisMap", "MatchSetup_YouDontHaveThisMap", "MatchSetup_Pause", "MatchSetup_ChangeTeam",
-            "MatchSetup_MoveToThisSlot", "MatchSetup_LockThisSlot", "MatchSetup_UnlockThisSlot", "MatchSetup_KickAndLock", "MatchSetup_Player_Tooltip"];
+            "MatchSetup_MoveToThisSlot", "MatchSetup_LockThisSlot", "MatchSetup_UnlockThisSlot", "MatchSetup_KickAndLock", "MatchSetup_Player_Tooltip",
+            "MatchSetup_BeatmapInfo", "MatchSetup_NeverPlayed"];
         let l: HashMap<&'static str, String> = keys.into_iter().map(|k| (k, l(k))).collect();
         let icons = ["lobby-lock", "lobby-unlock", "lobby-boot", "lobby-crown"].into_iter().filter_map(|n| builtin(n).map(|s| (n, s))).collect();
         let small = |k: &str| Button::new(l[k].clone(), YELLOW_GREEN, 0.0, 0.0, 80.0, 18.0);
@@ -101,12 +149,12 @@ impl MatchSetup {
             free_mods: Checkbox::new((0.0, 196.0), l["MatchSetup_FreeMods"].clone(), false), team_type: dropdown(&TEAM_TYPES), scoring: dropdown(&SCORINGS),
             name, name_reset: true, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: (SLOTS as f32 * 25.0 - 200.0).max(0.0) }, drag: Drag::default(),
             hov: [(false, f64::MIN); SLOTS], lock_hov: [(false, f64::MIN); SLOTS], press: None,
-            shows: (0..=SLOTS).map(|_| ModShow { mods: 0, at: f64::MIN, gone: None }).collect(), panel: None, panel_hov: false,
+            shows: (0..=SLOTS).map(|_| ModShow { mods: 0, at: f64::MIN, gone: None }).collect(), panel: None, panel_hov: (false, f64::MIN), tree: TreeTex::new(skin), panel_over: false, thumb_request: None, thumbs: true,
             header2: l["MatchSetup_YouAreAPlayer"].clone(), players: String::new(), start_label: l["MatchSetup_Ready"].clone(), all_ready: false, is_host: false,
             l, forms: Forms::new(skin, res), user: crate::menu::UserPanel::new(skin, res, (0.0, 1.0)), pause: builtin("editor-button-pause"), pause_hov: (false, f64::MIN), pause_click: f64::MIN, tip: None, prev_buttons: 0, prev_t: 0.0, vw: 640.0 }
     }
 
-    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) { self.caps = button_caps(skin); self.user = crate::menu::UserPanel::new(skin, res, self.user.pos) }
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) { self.caps = button_caps(skin); self.user = crate::menu::UserPanel::new(skin, res, self.user.pos); self.tree = TreeTex::new(skin) }
 
     /// The name box has the keyboard.
     pub fn typing(&self) -> bool { self.name.focused || self.forms.is_open() }
@@ -147,15 +195,48 @@ impl MatchSetup {
         sounds
     }
 
-    /// `UpdateSong`: the map's panel. `title` None: the host is changing the map; `found`: the map is here; `known`: an older
-    /// version of it is (`UpdateToLatest`), `has_id`: it can be downloaded.
-    pub fn song(&mut self, now: f64, title: Option<(&str, &str)>, found: bool, known: bool, has_id: bool) {
-        let (t, sub, colour, clickable) = match title {
-            None => (self.l["MatchSetup_HostIsChangingTheMap"].clone(), self.l["MatchSetup_PleaseWait"].clone(), [169; 3], false),
-            Some((t, sub)) if found => (t.to_string(), sub.to_string(), [235, 160, 62], true),
-            Some((t, _)) => (t.to_string(), self.l[if known { "MatchSetup_UpdateToLatest" } else if has_id { "MatchSetup_DownloadThisMap" } else { "MatchSetup_YouDontHaveThisMap" }].clone(), ORANGE_RED, has_id),
-        };
-        self.panel = Some(Panel { title: t, sub, colour, at: now, clickable });
+    /// `UpdateSong`: the map's panel. Changing: dark grey, no hover. Missing: OrangeRed, the artist line bold, hovering (when it can be
+    /// downloaded) fades from the item's own colour (orange: stable's hover starts from it, so the panel stays orange once hovered) to
+    /// YellowGreen over 100 ms. Here: orange (pink if never played), its extras, hovering → orange (255, 165, 0). `mode`: the match's.
+    pub fn song(&mut self, now: f64, what: SongPanel, mode: u8, unicode: bool) {
+        let unselected = |played: bool| if played { ORANGE } else { PINK };
+        let l = |k: &str| self.l[k].clone();
+        let blank = |title: String, reason: String, colour: [u8; 4], hover: Option<[u8; 3]>, clickable: bool| Panel { title, artist: format!(" // {reason}"), version: String::new(),
+            artist_bold: false, map: None, mode: mode as usize & 3, colour, unselected: ORANGE, hover, touched: false, at: now, clickable, thumb: None, thumb_t: [f64::NAN; 2], thumb_asked: false };
+        self.panel = Some(match what {
+            SongPanel::Changing => blank(l("MatchSetup_HostIsChangingTheMap"), l("MatchSetup_PleaseWait"), [169, 169, 169, 255], None, false),
+            SongPanel::Missing { name, known, has_id } => Panel { artist_bold: true,
+                ..blank(name.to_string(), l(if known { "MatchSetup_UpdateToLatest" } else if has_id { "MatchSetup_DownloadThisMap" } else { "MatchSetup_YouDontHaveThisMap" }),
+                    [ORANGE_RED[0], ORANGE_RED[1], ORANGE_RED[2], 255], has_id.then_some(YELLOW_GREEN), has_id) },
+            SongPanel::Found(d) => {
+                // mania (a mania map, or an osu! map in a mania match) adds the key count, "↓" for OD 4 and below
+                let version = if d.mode == 3 || d.mode == 0 && mode == 3 { format!("{} ({}K{})", d.version, d.mania_keys_with(0), if d.od.round_ties_even() <= 4.0 { "↓" } else { "" }) } else { d.version.clone() };
+                Panel { title: d.title_auto(unicode).to_string(), artist: format!("{} // {}", d.artist_auto(unicode), d.creator), version, artist_bold: false, map: Some(d.clone()),
+                    mode: if d.mode != 0 { d.mode as usize & 3 } else { mode as usize & 3 }, colour: unselected(d.played), unselected: unselected(d.played), hover: Some([255, 165, 0]),
+                    touched: false, at: now, clickable: true, thumb: None, thumb_t: [f64::NAN; 2], thumb_asked: false }
+            }
+        });
+        self.panel_hov = (false, f64::MIN);
+    }
+
+    /// Whether the match's map is here (the panel shows it).
+    fn has_song(&self) -> bool { self.panel.as_ref().is_some_and(|p| p.map.is_some()) }
+
+    /// The panel's tooltip (`UpdateBeatmapTooltip`): BPM, length and last play (with `mods`' speed), then the map's info line.
+    fn panel_tooltip(&self, mods: i32) -> Option<String> {
+        let d = self.panel.as_ref()?.map.as_ref()?;
+        let rate = osm_beatmap::score::rate(mods);
+        let len = d.length_ms / rate;
+        // (DateTime ticks: last played after 2000-01-01, as a short date)
+        let played = (d.last_played > 630_822_816_000_000_000).then(|| {
+            let days = (d.last_played / 10_000_000 - 62_135_596_800).div_euclid(86_400);
+            let (y, m, dd) = civil(days);
+            format!("{m}/{dd}/{y}")
+        }).unwrap_or_else(|| "Never".into());
+        let info = self.l.get("MatchSetup_BeatmapInfo").cloned().unwrap_or_default().replace("\\n", "\n")
+            .replace("{0}", &crate::select::bpm_text(d, rate)).replace("{1:00}", &format!("{:02}", (len / 60000.0) as i64))
+            .replace("{2:00}", &format!("{:02}", ((len % 60000.0) / 1000.0) as i64)).replace("{3}", &played);
+        Some(format!("{info}\n{}", crate::select::info_text(d, mods)))
     }
 
     /// One frame: the sounds to play and what to do.
@@ -206,8 +287,7 @@ impl MatchSetup {
             if let Some(v) = pick { act = if tt { Act::TeamType(v as u8) } else { Act::Scoring(v as u8) } }
             if took { return (sounds, act) }
         }
-        let has_song = self.panel.as_ref().is_some_and(|p| p.colour != ORANGE_RED && p.clickable);
-        if has_song && self.start.update(now, mp, press, release, free, &mut sounds) { act = Act::Ready }
+        if self.has_song() && self.start.update(now, mp, press, release, free, &mut sounds) { act = Act::Ready }
         if self.leave.update(now, mp, press, release, free, &mut sounds) { act = Act::Leave }
         let free_mods_on = m.special & crate::multi::FREE_MOD != 0;
         if self.is_host {
@@ -217,9 +297,16 @@ impl MatchSetup {
         }
         if (self.is_host || free_mods_on) && self.mods.update(now, mp, press, release, free, &mut sounds) { act = Act::ChangeMods }
         // the map panel: the host's opens song select, a missing map downloads
-        let panel_on = free && self.panel.as_ref().is_some_and(|p| p.clickable && (self.is_host || p.colour == ORANGE_RED)) && { let (x, y) = (vw - 340.0, 165.0); mp.0 >= x && mp.0 < x + 340.0 && mp.1 >= y - 23.0 && mp.1 < y + 23.0 };
-        if panel_on != self.panel_hov { self.panel_hov = panel_on; if panel_on { sounds.push("click-short") } }
-        if release && panel_on { act = if self.panel.as_ref().is_some_and(|p| p.colour == ORANGE_RED) { Act::Download } else { Act::ChangeBeatmap } }
+        // (the panel's background sprite: `menu-button-background` CentreLeft at its sliding x, y 165)
+        let px = vw - 340.0 + 300.0 * (1.0 - ease_out(self.panel.as_ref().map_or(1.0, |p| ((now - p.at) / 500.0).clamp(0.0, 1.0) as f32)));
+        let (bw, bh) = self.tree.bg.as_ref().map_or((340.0, 46.0), |b| (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625));
+        self.panel_over = free && self.panel.is_some() && mp.0 >= px && mp.0 < px + bw && (mp.1 - 165.0).abs() < bh / 2.0;
+        let panel_on = self.panel_over && self.panel.as_ref().is_some_and(|p| p.clickable && (self.is_host || p.map.is_none()));
+        if panel_on != self.panel_hov.0 {
+            self.panel_hov = (panel_on, now);
+            if panel_on { sounds.push("click-short"); if let Some(p) = &mut self.panel { p.touched |= p.hover.is_some() } }
+        }
+        if release && panel_on { act = if self.has_song() { Act::ChangeBeatmap } else { Act::Download } }
         // the game name: the host's to edit; Enter (or a click elsewhere) commits it
         if press && free {
             let on = self.is_host && self.name.hit(mp);
@@ -263,6 +350,11 @@ impl MatchSetup {
     /// The hovered thing's tooltip (the slots' as `UpdatePending` sets them; a player's lock says "You are the host!" on your own slot
     /// whoever the host is, as stable's does).
     pub fn tooltip(&self, m: &Match, me: i32, user: &dyn Fn(i32) -> Option<UserInfo>) -> Option<String> {
+        // the map's panel: its facts with the mods in play (the match's and the own free ones)
+        if self.panel_over {
+            let own = m.slot_of(me).map_or(0, |i| m.slot_mods[i] as i32);
+            return self.panel_tooltip(m.mods as i32 | own);
+        }
         let (what, s) = self.tip?;
         let player = m.status[s] & slot::HAS_PLAYER != 0;
         let l = |k: &str| self.l[k].clone();
@@ -278,6 +370,60 @@ impl MatchSetup {
             _ if player => { let u = user(m.user[s])?; l("MatchSetup_Player_Tooltip").replace("{0:0}", &(u.level as i32).to_string()).replace("{1:0.00}", &format!("{:.2}", u.accuracy)).replace("{2}", &u.location) }
             _ => l("MatchSetup_MoveToThisSlot"),
         }).filter(|t| !t.is_empty())
+    }
+
+    /// The map's panel (`BeatmapTreeItem` at depth 0.6): see `Panel`.
+    fn draw_panel(&mut self, cv: &mut Canvas, now: f64, vw: f32, h: f32) {
+        let r = h / 480.0;
+        let Some(p) = self.panel.as_mut() else { return };
+        let x = vw - 340.0 + 300.0 * (1.0 - ease_out(((now - p.at) / 500.0).clamp(0.0, 1.0) as f32));
+        let y = 165.0;
+        let fade = ((now - p.at) / 200.0).clamp(0.0, 1.0) as f32;
+        let extras_a = ((now - p.at) / 300.0).clamp(0.0, 1.0) as f32;
+        let (on, at) = self.panel_hov;
+        let c = match (p.touched, p.hover) {
+            (true, Some(hc)) => {
+                let k = ((now - at) / 100.0).clamp(0.0, 1.0) as f32;
+                let k = if on { k } else { 1.0 - k };
+                let to = [hc[0], hc[1], hc[2], 255];
+                std::array::from_fn::<f32, 4, _>(|j| p.unselected[j] as f32 + (to[j] as f32 - p.unselected[j] as f32) * k)
+            }
+            _ => p.colour.map(f32::from),
+        };
+        if let Some(bg) = &self.tree.bg { crate::select::put(cv, bg, x, y, (0.0, 0.5), 1.0, [c[0], c[1], c[2]], c[3] / 255.0 * fade, r) }
+        let extras = p.map.is_some();
+        // the thumbnail (a map with a set id, thumbnails on): drawn 500 ms before it loads (missing: downloaded first), then fading in over
+        // 400 ms, additive and dark grey (50) as an unexpanded panel's
+        let thumb = p.map.as_ref().and_then(|d| d.thumb.clone().filter(|_| self.thumbs && d.ids[1] > 0));
+        if let (Some(file), true) = (&thumb, p.thumb.is_none()) {
+            if p.thumb_t[0].is_nan() { p.thumb_t[0] = now }
+            if now - p.thumb_t[0] >= 500.0 {
+                if file.exists() { p.thumb = crate::select::decode_file(file); p.thumb_t[1] = now }
+                else if !std::mem::replace(&mut p.thumb_asked, true) { self.thumb_request = p.map.as_ref().map(|d| (d.ids[1], file.clone())) }
+            }
+        }
+        if let Some(img) = &p.thumb {
+            let sz = 0.625 * 1.425 * 0.5;
+            let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
+            let a = ((now - p.thumb_t[1]) / 400.0).clamp(0.0, 1.0) as f32 * fade;
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [50.0 / 255.0; 3], alpha: a, additive: true });
+        }
+        let num2 = if thumb.is_some() { 75.0 } else { 5.0 };
+        // the icons push the texts right once the extras show (the mode icon is always there)
+        let shift = 5.0 + if extras { 20.0 } else { 3.0 };
+        let tc = self.tree.text;
+        let tc8 = tc.map(|v| v as u8);
+        if extras {
+            if let Some(sp) = &self.tree.modes[p.mode] { crate::select::put(cv, sp, x + 5.0 + num2 + 1.0, y - 13.0, (0.0, 0.5), 0.8, tc, extras_a, r) }
+            if let Some(sp) = p.map.as_ref().and_then(|d| self.tree.ranks.get(&d.grade)) { crate::select::put(cv, sp, x + 5.0 + num2 - 1.0, y + 14.0, (0.0, 0.5), 1.0, [255.0; 3], extras_a, r) }
+        }
+        for (s, size, style, dx, dy, a) in [(&p.title, 16.0, 0, 0.0, -16.0, fade), (&p.artist, 12.0, p.artist_bold as u8, 1.0, -4.0, fade), (&p.version, 12.0, 1, 1.0, 7.0, if extras { extras_a } else { 0.0 })] {
+            if s.is_empty() || a <= 0.0 { continue }
+            if let Some(img) = self.texts.img(s, size, style, false, h) { put(cv, &img, (x + num2 + shift + dx, y + dy), (0.0, 0.5), tc8, a) }
+        }
+        if let (true, Some(star), Some(d)) = (extras, &self.tree.star, &p.map) {
+            crate::select::draw_stars(cv, star, x + shift + num2, y + 18.0, d.stars.unwrap_or(0.0), now - p.at, tc, 1.0, r);
+        }
     }
 
     fn mods_at(&self, cv: &mut Canvas, k: usize, (x, y): (f32, f32), scale: f32, now: f64) {
@@ -359,21 +505,12 @@ impl MatchSetup {
             self.free_mods.draw(cv, now, (&self.boxes.0, &self.boxes.1), &mut self.texts, 1.0);
         }
         if self.is_host || m.special & crate::multi::FREE_MOD != 0 { self.mods.draw(cv, &self.caps, &mut self.texts, now, 1.0) }
-        // shortcut: the map's panel is a plain box with two lines, not song select's beatmap panel (BeatmapTreeItem: thumbnail, stars,
-        // hover colour); port that panel here when song select's is shareable
-        if let Some(p) = &self.panel {
-            let x = vw - 340.0 + 300.0 * (1.0 - ease_out(((now - p.at) / 500.0).clamp(0.0, 1.0) as f32));
-            let c = if self.panel_hov { if p.colour == ORANGE_RED { YELLOW_GREEN } else { [255, 165, 0] } } else { p.colour };
-            // (song select's panels are CentreLeft: centred on y 165)
-            cv.rect(x * r, 142.0 * r, (x + 340.0) * r, 188.0 * r, c.map(f32::from), 0.8, false);
-            if let Some(img) = self.texts.img(&p.title, 16.0, 1, true, h) { put(cv, &img, (x + 8.0, 144.0), (0.0, 0.0), WHITE, 1.0) }
-            if let Some(img) = self.texts.img(&p.sub, 11.0, 0, true, h) { put(cv, &img, (x + 8.0, 161.0), (0.0, 0.0), WHITE, 1.0) }
-        }
+        self.draw_panel(cv, now, vw, h);
         self.mods_at(cv, 0, (vw - 310.0, 235.0), 1.0, now);
         for (key, y) in [("MatchSetup_TeamMode", 220.0), ("MatchSetup_WinCondition", 240.0)] {
             if let Some(img) = self.texts.img(&self.l[key], 12.0, 1, true, h) { put(cv, &img, (vw - 115.0, y), (1.0, 0.0), WHITE, 1.0) }
         }
-        if self.panel.as_ref().is_some_and(|p| p.colour != ORANGE_RED && p.clickable) { self.start.draw(cv, &self.caps, &mut self.texts, now, 1.0) }
+        if self.has_song() { self.start.draw(cv, &self.caps, &mut self.texts, now, 1.0) }
         self.leave.draw(cv, &self.caps, &mut self.texts, now, 1.0);
         // the open dropdown over everything
         let (a, b) = if self.scoring.is_open() { (&self.team_type, &self.scoring) } else { (&self.scoring, &self.team_type) };
@@ -391,4 +528,16 @@ impl MatchSetup {
         }
         self.forms.draw(cv, now);
     }
+}
+
+/// Days since 1970-01-01 → (year, month, day) (proleptic Gregorian).
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + (m <= 2) as i64, m, d)
 }
