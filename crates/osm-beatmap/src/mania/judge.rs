@@ -92,7 +92,7 @@ pub struct Judge {
     keys: Vec<bool>, keys_last: Vec<bool>, next_sound: Vec<Option<usize>>,
     // score
     score: i32, score_d: f64, combo: i32, combo_add: f64, counts: [i32; 6],
-    pub hp: f64, pub fail: Option<i32>, recoveries: i32, pub recovered: std::sync::Arc<Vec<i32>>, pub replay: bool, pub replay_to_end: bool,
+    pub hp: f64, pub fail: Option<i32>, recoveries: i32, pub recovered: std::sync::Arc<Vec<i32>>, pub replay: bool, pub replay_to_end: bool, pub continuous: bool, pub emptied: Option<i32>,
     pub events: Vec<Event>, pub play: ManiaPlay, update: u32,
     /// each note's HP after the calibration's last pass reached it (stable's `MaxHp`)
     pub max_hp: Arc<Vec<f64>>,
@@ -116,7 +116,7 @@ impl Judge {
             score_mult: if n_total > 0 { 500000.0 / n_total as f64 * super::mod_multiplier(bm, mods) } else { 0.0 },
             keys: vec![false; columns], keys_last: vec![false; columns], next_sound: vec![None; columns],
             score: 0, score_d: 0.0, combo: 0, combo_add: 100.0, counts: [0; 6], hp: 200.0, fail: None,
-            recoveries: if mods & 0x20 == 0 && mods & 2 != 0 { 2 } else { 0 }, recovered: Default::default(), replay: false, replay_to_end: false,
+            recoveries: if mods & 0x20 == 0 && mods & 2 != 0 { 2 } else { 0 }, recovered: Default::default(), replay: false, replay_to_end: false, continuous: false, emptied: None,
             events: vec![], play: ManiaPlay { columns, windows: w, v2, preempt, vis: Arc::new(vec![NoteVis::default(); notes.len()]), long_lights: Arc::new(vec![vec![]; columns]), open_lights: vec![None; columns], ..Default::default() },
             update: 0, max_hp: Default::default(), perfect: mods & 0x4000 != 0, notes };
         let (mul, max_hp) = j.calibrate(bm);
@@ -509,7 +509,7 @@ impl Judge {
                 self.recoveries -= 1;
                 if self.hp < 160.0 { self.hp = (self.hp + 160.0).min(200.0) }
                 std::sync::Arc::make_mut(&mut self.recovered).push(t);
-            } else { self.fail = Some(t) }
+            } else if self.continuous { self.emptied = Some(t) } else { self.fail = Some(t) }
         }
         let score = self.current_score();
         let c = self.counts;

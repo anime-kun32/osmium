@@ -173,6 +173,14 @@ impl Scoreboard {
         }
     }
 
+    /// A multiplayer row's new score (stable's `HandleUpdate` from the player's score frame): re-sorted when it changed.
+    pub fn set_row(&mut self, name: &str, score: i32, max_combo: i32, now: f64, h: f32) {
+        let Some(e) = self.entries.iter_mut().find(|e| !e.tracking && e.name == name) else { return };
+        if e.score == score { return }
+        (e.score, e.combo) = (score, max_combo);
+        self.reorder(now, h);
+    }
+
     /// `Reorder`: sort (score down, then name, then creation), a burst + white flash when the player moved up, then `Reposition`.
     fn reorder(&mut self, now: f64, h: f32) {
         self.entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| crate::select::cmp_text(&a.name, &b.name)).then(a.order.cmp(&b.order)));

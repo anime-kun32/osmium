@@ -248,6 +248,27 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let mode_n = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { map_mode.clamp(0, 3) };
     // the play's seed (a replay keeps its own); osmium's add-on mods take it too
     if replay.is_none() && ctx.mods.get() & osm_render::modselect::AUTO == 0 && std::env::var_os("OSM_PLAY_AUTO").is_none() { PLAY_SEED.store(ctx.t0.elapsed().as_millis() as i32, Relaxed) }
+    // a multiplayer match's play (stable's versus Player): the match's seed, the server's load / skip / finish handshakes
+    let mut versus = (replay.is_none() && test.is_none() && ctx.multi.borrow().status == osm_render::multi::Status::Playing).then(|| {
+        PLAY_SEED.store(ctx.multi.borrow().seed, Relaxed);
+        let (v, fx) = osm_render::multi::Versus::new(&ctx.multi.borrow());
+        ctx.multi_apply(fx, h as f32);
+        v
+    });
+    // (sent once the map loaded)
+    let mut versus_loaded = false;
+    let mut versus_ghosts = 0;
+    let mut versus_emptied = None;
+    // the other players in the match (slot → name), the board's rows
+    let versus_names: std::collections::HashMap<u8, String> = match (&versus, &ctx.multi.borrow().current) {
+        (Some(_), Some(m)) => {
+            let me = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
+            (0..osm_render::multi::SLOTS).filter(|&i| m.status[i] & osm_render::multi::slot::PLAYING != 0 && m.user[i] >= 0 && m.user[i] != me)
+                .map(|i| (i as u8, ctx.multi_user(m.user[i]).map_or_else(|| format!("#{}", m.user[i]), |u| u.name))).collect()
+        }
+        _ => Default::default(),
+    };
+    let versus_on = versus.is_some();
     // osmium's add-ons may change the map (their mods' and "beatmap" handlers), not for the editor's test play. A watched replay runs
     // the add-on mods its .osr recorded, with their settings (none: no add-on mod), instead of the player's
     let replay_addons = replay.as_ref().and(ctx.watch_osr.borrow().as_deref()).and_then(|b| osm_db::parse_osr(b).ok())
@@ -326,7 +347,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let catch_colours: Vec<(u8, u8, u8)> = if !vs.skin_off && bm.has_colours { (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect() }
         else { Some(ctx.sprites().ini.combo_colours()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)]) };
     let catch_opts = catch.then(|| osm_beatmap::judge::CatchOpts { combo_colours: catch_colours.len() });
-    let mut session = Session::new(&bm, mods, Opts { version: lazer_version, window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, test: test.is_some(), ..Opts::default() });
+    let mut session = Session::new(&bm, mods, Opts { version: lazer_version, window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, test: test.is_some(), continuous: versus.is_some(), ..Opts::default() });
     // stable's mania converter throws on some maps (a slider without repeats), its catch converter on sliders over a minute: the map can't load
     if let Some(e) = session.mania_load_error().or(session.catch_load_error()) {
         eprintln!("map not loaded: {e}");
@@ -667,7 +688,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // the live row: the watched score's player ("osu!" for Auto), else the sign-in name
         let player = if replaying || generated { replay_player.clone() } else { o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string() };
         let board = (status >= 4 && rank_type != "Local").then(|| ctx.leaderboards.borrow().boards.get(&(md5.clone(), mode_n as u8)).cloned()).flatten();
-        let saved: Vec<Saved> = match board.filter(|b| !b.scores.is_empty()) {
+        let saved: Vec<Saved> = if versus_on { versus_names.values().map(|n| Saved { name: n.clone(), ..Default::default() }).collect() } else { match board.filter(|b| !b.scores.is_empty()) {
             Some(b) => {
                 let row = |e: &osm_render::leaderboard::Entry| Saved { name: e.score.player.clone(), score: e.score.score, max_combo: e.score.max_combo as i32, rank: e.rank, ..Default::default() };
                 let own = |e: &osm_render::leaderboard::Entry| Saved { fixed_rank: true, colour: Some([255.0, 69.0, 0.0, 150.0]), ..row(e) };
@@ -692,13 +713,15 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             None => std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
                 .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, sc)| sc.into_iter().filter(|s| s.mode as i32 == mode_n).enumerate()
                 .map(|(i, s)| Saved { name: s.player, score: s.score, max_combo: s.max_combo as i32, rank: i as i32 + 1, ..Default::default() }).collect()).unwrap_or_default(),
-        };
+        } };
         // rank texts follow the ranking setting itself (an unranked map's local board under Top included)
-        let ranks = Ranks { blank_low: !matches!(rank_type.as_str(), "Local" | "Friends"), replay: replaying || generated, auto: generated || mods & osm_render::modselect::AUTO != 0 };
+        let ranks = Ranks { blank_low: !versus_on && !matches!(rank_type.as_str(), "Local" | "Friends"), replay: replaying || generated, auto: generated || mods & osm_render::modselect::AUTO != 0 };
         let visible = replaying || generated || o.cfg.bool("ScoreboardVisible", true);
         let hint = visible.then(|| o.l("Player_ToggleScoreboard").replace("{0}", o.binds.key(TOGGLE_SCOREBOARD)));
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else if catch { (0.0, 100.0) } else if taiko { (0.0, 264.0) } else { (0.0, 205.0) }, visible, hint, now, h)
+        // a match's board: from y 150 (taiko 265)
+        let at = if versus_on { if taiko { (0.0, 265.0) } else { (0.0, 150.0) } } else if mania { (0.0, 135.0) } else if catch { (0.0, 100.0) } else if taiko { (0.0, 264.0) } else { (0.0, 205.0) };
+        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, at, visible, hint, now, h)
     };
     let mut board = None;
     // the play's max combo so far and how many events it has looked at
@@ -1296,7 +1319,33 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         if prev_vol > if loaded { 0.0 } else { 0.4 } { prev_vol -= 0.02 * (now - prev_t) * 60.0 / 1000.0 }
         prev_t = now;
         if let Some(e) = &mut preview { if prev_vol <= 0.0 { e.stop(); preview = None } else { e.music_volume(prev_vol as f32) } }
-        if loaded_at.is_none() && loaded && prev_vol <= 0.0 && load_spinner.gone(now) && !visual.as_ref().is_some_and(|v| v.is_open()) {
+        // a match play tells the server it loaded, then waits for every player
+        let mut versus_fx = vec![];
+        if let Some(v) = &versus { if loaded && !std::mem::replace(&mut versus_loaded, true) { versus_fx.extend(v.loaded()) } }
+        let all_loaded = versus.as_mut().is_none_or(|v| v.update(&ctx.multi.borrow(), now, &mut versus_fx));
+        if let Some(v) = versus.as_mut() {
+            // the latest score frame, the bar emptying (the play goes on), the other players' frames on the board
+            if rec.ghosts.len() > versus_ghosts { versus_ghosts = rec.ghosts.len(); v.score(rec.ghosts.last().unwrap().clone(), now, &mut versus_fx) }
+            let emptied = session.emptied();
+            v.hp(emptied.is_some() && std::mem::replace(&mut versus_emptied, emptied) != emptied, session.hp(), &mut versus_fx);
+            let events = std::mem::take(&mut ctx.multi.borrow_mut().play_events);
+            for e in events {
+                match e {
+                    osm_render::multi::Incoming::Score(slot, f) => if let (Some(b), Some(name)) = (board.as_mut(), versus_names.get(&slot)) { b.set_row(name, f.score, f.max_combo as i32, now, h as f32) },
+                    osm_render::multi::Incoming::Abort if !to_rank && !ctx.fading_out() => { to_rank = true; ctx.fade_out(true) }
+                    // shortcut: failed / skipped / quit marks on the other players' rows (stable's extended scoreboard entries) aren't drawn, port them with that scoreboard
+                    _ => {}
+                }
+            }
+            // a lost connection goes to the main menu
+            if !ctx.online.borrow().connected && !ctx.fading_out() {
+                versus_fx.push(osm_render::multi::Effect::Notify(osm_render::multi::Text::Key("Lobby_Bancho_Fail"), None, 0.0));
+                versus_fx.push(osm_render::multi::Effect::ToMenu);
+                ctx.fade_out(true);
+            }
+        }
+        ctx.multi_apply(versus_fx, h as f32);
+        if loaded_at.is_none() && loaded && all_loaded && prev_vol <= 0.0 && load_spinner.gone(now) && !visual.as_ref().is_some_and(|v| v.is_open()) {
             loaded_at = Some(now + if replaying || generated || test.is_some() { 0.0 } else { rng().next_range(0, 600) as f64 });
             ctx.bg_loading.set(false);
             // a replay with mods: its buttons move down for the mod icons
@@ -1315,6 +1364,19 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // the boss key's pause request: the pause toggle without Esc's other uses (dropped before the audio starts, as in stable)
         // (the comment box's focus asks for the same toggle)
         let boss = (ctx.boss_pause.take() || std::mem::take(&mut want_pause)) && started && !done && fail.is_none() && paused_at.is_none();
+        // a match play has no pause: Esc asks to leave (stable's versus `TogglePause`)
+        let esc = if let (Some(v), true) = (versus.as_mut(), esc && !ctx.fading_out()) {
+            let mut fx = vec![];
+            let exit = v.esc(&mut ctx.multi.borrow_mut(), loaded_at.is_some(), now, &mut fx);
+            ctx.multi_apply(fx, h as f32);
+            match exit {
+                osm_render::multi::Exit::Stay => {}
+                osm_render::multi::Exit::ToSetup => { ctx.multi_goto.set(Some(super::multi::MultiGoto::Setup)); ctx.fade_out(true) }
+                osm_render::multi::Exit::ToLobby => ctx.fade_out(true),
+            }
+            false
+        } else { esc };
+        let boss = boss && versus.is_none();
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
@@ -1327,7 +1389,12 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             else if paused_at.is_none() && music_time(&engine) >= quit_at as f64 || esc && (done || auto.is_some() || loaded_at.is_none()) { ctx.fade_out(true) }
             // and the storyboard ended (its last command time − 500)
             // (Cinema goes back to song select)
-            else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = !cinema; ctx.fade_out(true) }
+            else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 && versus.as_mut().is_none_or(|v| {
+                let mut fx = vec![];
+                let go = v.passed(&ctx.multi.borrow(), now, &mut fx);
+                ctx.multi_apply(fx, h as f32);
+                go
+            }) { to_rank = !cinema; ctx.fade_out(true) }
             else if (esc || boss) && !no_pause_wait && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 // a bottom-right notification (dark red, 100 ms per character)
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
@@ -1564,6 +1631,16 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 s.update(now, t, (mx, my), click, skip_key, (w, h), rng().next_range(0, 300) as f64, double).then_some(double)
             }
             None => (outro_now && skip_key && fail.is_none() && !ctx.fading_out()).then_some(false),
+        };
+        // a match play asks the server to skip; the skip happens once every player asked
+        let skipped = match versus.as_mut() {
+            Some(v) if !outro_now && (skipped.is_some() || v.granted(&ctx.multi.borrow())) => {
+                let mut fx = vec![];
+                let go = v.skip(&ctx.multi.borrow(), t < skip_boundary && started && paused_at.is_none(), &mut fx);
+                ctx.multi_apply(fx, h as f32);
+                go.then_some(false)
+            }
+            _ => skipped,
         };
         if let Some(double) = skipped {
             play_ui(&["menuhit"]);
@@ -2006,7 +2083,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let mut own_osr = None;
     if !(replaying || generated) && test.is_none() {
         // stable's Pass: set on completion, so leaving after it (Esc, quick retry) still submits a pass
-        let passed = (passed || to_rank) && fail.is_none() && session.failed().is_none();
+        let passed = (passed || to_rank) && fail.is_none() && session.failed().is_none() && versus.as_ref().is_none_or(|v| !v.failed);
         let failed_at = session.failed();
         let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j) }, mods);
         if mania { s.mods = osm_beatmap::mania::canonical_key_mods(&bm, mods) }

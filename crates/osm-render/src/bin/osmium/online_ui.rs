@@ -71,7 +71,7 @@ impl Ctx<'_> {
             Screen::Menu => CS::Menu { idle: self.menu_idle.get() },
             Screen::Play => { let (_, watching) = self.ripple_play.get(); let (skippable, paused) = self.chat_play.get();
                 CS::Play { playing: self.playing.get(), paused, skippable, watching, cinema: self.mods.get() & osm_render::modselect::CINEMA != 0 } }
-            Screen::Rank => CS::Rank, Screen::Direct => CS::Direct, Screen::Import => CS::Import, _ => CS::Other,
+            Screen::Rank => CS::Rank, Screen::Direct => CS::Direct, Screen::Import => CS::Import, Screen::Multi => CS::Multi, _ => CS::Other,
         };
         let (me, me_id) = osm_render::bancho::ME.read().unwrap().as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.id));
         let connected = self.online.borrow().connected;
@@ -81,6 +81,7 @@ impl Ctx<'_> {
             active: win.focused(), idle_ms: now - self.last_input.get(), mouse_taken: blocked };
         let f = self.chat.borrow_mut().update(now, &ci, &mut o.cfg);
         self.online.borrow().net.set_chat_open(self.chat.borrow().visible());
+        self.online.borrow().net.set_in_play(self.screen.get() == Screen::Play);
         for n in &f.sounds { if *n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         self.chat_out(f.out, win, now, o);
         (f.keys_taken, f.mouse_taken, f.wheel_taken, f.in_bounds, f.tooltip)
@@ -230,6 +231,7 @@ impl Ctx<'_> {
         if mouse != ui.mouse || win.mouse_buttons() != 0 || !win.edits().is_empty() || win.first_xna_pressed().is_some() { ui.net.activity() }
         ui.mouse = mouse;
         let me_id = bancho::ME.read().unwrap().as_ref().map(|m| m.id);
+        let mut multi_fx = vec![];
         for e in ui.net.poll() {
             // avatars go to the users list (where profile dialogs draw them from); yours also to the user panel below
             let e = match e {
@@ -272,6 +274,7 @@ impl Ctx<'_> {
                     o.focus_password(now);
                 }
                 online::Event::Disconnected => {
+                    self.multi.borrow_mut().disconnected();
                     let l = if o.has_login() { options::Login::Connecting([255, 192, 0]) } else { bancho::update_me(|m| *m = None); options::Login::Form };
                     o.set_login(l);
                 }
@@ -318,9 +321,14 @@ impl Ctx<'_> {
                     }
                 }
                 online::Event::SubmitRetry(minutes) => { let t = o.l("Score_SubmissionFailed").replace("{0}", &minutes.to_string()); self.notes.borrow_mut().show_default(&t, now, h) }
+                // match packets (applied once the options are free again)
+                online::Event::Multi(p) => multi_fx.extend(self.multi.borrow_mut().incoming(p, self.screen.get() == Screen::Play, me_id.unwrap_or(0))),
                 _ => {}
             }
         }
+        drop(ui);
+        self.multi_apply(multi_fx, h);
+        let mut ui = self.online.borrow_mut();
         let st = self.status_now(mode);
         // song select sends every change (a new mode, the mods); elsewhere the server hears only when the action changes
         let select = mode == volume::Mode::Select;
@@ -352,9 +360,11 @@ impl Ctx<'_> {
         let mods = self.mods.get() as u32;
         match (mode, self.now_playing.borrow().as_ref()) {
             (volume::Mode::Play, Some((title, md5, id, gm, watching))) => Status {
-                action: if watching.is_some() { action::WATCHING } else { action::PLAYING },
+                action: if watching.is_some() { action::WATCHING } else if self.multi.borrow().status == osm_render::multi::Status::Playing { action::MULTIPLAYING } else { action::PLAYING },
                 text: watching.as_ref().map_or(title.clone(), |p| format!("{p} play {title}")), checksum: md5.clone(), mods, mode: *gm, beatmap_id: *id },
             _ if self.in_direct.get() => Status { action: action::OSU_DIRECT, mods, mode: last_play_mode(self) as u8, ..Status::default() },
+            // shortcut: stable's lobby / match setup statuses also carry the current map's title, MD5 and id
+            _ if self.screen.get() == Screen::Multi => Status { action: if self.multi.borrow().status == osm_render::multi::Status::Lobby { action::LOBBY } else { action::MULTIPLAYER }, mods, mode: last_play_mode(self) as u8, ..Status::default() },
             _ => Status { action: action::IDLE, mods, mode: last_play_mode(self) as u8, ..Status::default() },
         }
     }

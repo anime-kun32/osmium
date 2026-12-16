@@ -93,7 +93,7 @@ pub struct Judge {
     hpdr: f64, mul: f64, mulb: f64, pub rate: f64, dm: i32, mm: f64, v2: Option<V2>,
     score: i32, combo: i32, counts: [i32; 6],
     pub hp: f64, hp_t: i32, pub drain: Vec<(i32, i32, f64)>,
-    pub fail: Option<i32>, recoveries: i32, pub recovered: std::sync::Arc<Vec<i32>>, pub replay: bool, pub replay_to_end: bool,
+    pub fail: Option<i32>, recoveries: i32, pub recovered: std::sync::Arc<Vec<i32>>, pub replay: bool, pub replay_to_end: bool, pub continuous: bool, pub emptied: Option<i32>,
     pub events: Vec<Event>, catches: Vec<Catch>, glows: Vec<(i32, f32, bool)>, update: u32, final_score: Option<i32>,
     /// the key overlay's lamps (left, right, dash, an unused fourth): press spans (down, up; up = i32::MAX while held)
     pub overlay: std::sync::Arc<[Vec<(i32, i32)>; 4]>,
@@ -121,7 +121,7 @@ impl Judge {
             hpdr: d("HPDrainRate", 5.0), mul: 1.0, mulb: 1.0, rate: 0.05,
             dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, bm.object_count, score::drain_seconds(bm)),
             mm: mod_multiplier(mods), v2: None, score: 0, combo: 0, counts: [0; 6], hp: 200.0, hp_t: i32::MIN, drain: crate::judge::drain_intervals(bm, &spans),
-            fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay: false, replay_to_end: false,
+            fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay: false, replay_to_end: false, continuous: false, emptied: None,
             events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, overlay: Default::default(), max_hp: Default::default(), objs };
         j.calibrate(bm);
         if mods & score::Mods::HALF_TIME != 0 { j.rate *= score::rate(mods) }
@@ -371,7 +371,7 @@ impl Judge {
                 self.recoveries -= 1;
                 if self.hp < 160.0 { self.hp = (self.hp + 160.0).min(200.0) }
                 std::sync::Arc::make_mut(&mut self.recovered).push(t);
-            } else { self.fail = Some(t) }
+            } else if self.continuous { self.emptied = Some(t) } else { self.fail = Some(t) }
         }
         self.push(code, i, t)
     }

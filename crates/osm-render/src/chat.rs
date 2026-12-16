@@ -212,7 +212,25 @@ const ACTIONS: [&str; 14] = ["Idle", "Afk", "Playing", "Editing", "Modding", "Mu
 
 /// Where the game is, for the buttons' visibility (stable's `GameBase.Mode`, plus what play is doing).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Screen { Menu { idle: bool }, Play { playing: bool, paused: bool, skippable: bool, watching: bool, cinema: bool }, Rank, Direct, Import, Other }
+pub enum Screen { Menu { idle: bool }, Play { playing: bool, paused: bool, skippable: bool, watching: bool, cinema: bool }, Rank, Direct, Import, /// the multiplayer lobby / match setup
+    Multi, Other }
+
+/// What the game asks of the chat (multiplayer's channels and visibility).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Want { Open(String), Remove(String), Show, Hide }
+
+impl Chat {
+    /// A user as multiplayer shows them (None: not known yet; their presence is asked for).
+    pub fn user_info(&self, id: i32) -> Option<crate::lobby::UserInfo> {
+        let u = self.users.get(&id).filter(|u| !u.name.is_empty())?;
+        Some(crate::lobby::UserInfo { name: u.name.clone(), rank: u.rank(), level: u.stats.as_ref().map_or(1.0, |s| bancho::level(s.total_score)),
+            accuracy: u.stats.as_ref().map_or(0.0, |s| s.accuracy * 100.0), friend: self.friends.contains(&id), country: u.pres.as_ref().map_or(0, |p| p.country),
+            location: u.location().to_string(), avatar: u.avatar.clone() })
+    }
+
+    /// Queue a request for the next update.
+    pub fn want(&mut self, w: Want) { self.wants.push(w) }
+}
 
 /// The keys the chat listens to this frame (presses; `repeat`: auto-repeats of PageUp / PageDown / Up / Down).
 #[derive(Clone, Copy, Default)]
@@ -352,6 +370,8 @@ pub struct Chat {
     online_fade: Fade, btn_vis: bool, force_hide: bool, link_hov: (bool, f64), send_shown: String,
     /// cfg HighlightWords / IgnoreList as last loaded (stable reloads them when they change)
     lists_seen: (String, String),
+    /// the game's requests (`want`), applied at the next update
+    wants: Vec<Want>,
 }
 
 /// The channel list: search text, row hover, scroll, opened at.
@@ -394,7 +414,7 @@ impl Chat {
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
             users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: Default::default(), users_scrolled: -1.0, users_thumb_vis: Fade::new(false), users_thumb_drawn: None, users_thumb_hov: (false, false), users_a: 0.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
             mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(),
-            h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, np: None, np_last: (String::new(), f64::NEG_INFINITY), seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
+            h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, np: None, np_last: (String::new(), f64::NEG_INFINITY), seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(), wants: vec![],
         };
         c.load_settings(cfg);
         let osu = c.add_channel("#osu", true, false, cfg, 0.0);
@@ -1204,8 +1224,7 @@ impl Chat {
 impl Chat {
     fn allowed(&self, v: u8, i: &In) -> bool {
         // hiding is only refused in the multiplayer lobby and match setup (with no dialog or the options over them)
-        // shortcut: neither screen exists yet, so it is always allowed; refuse it there once they do
-        if v == 0 { return true }
+        if v == 0 { return !(i.screen == Screen::Multi && !i.dialog && !i.options_open) }
         if self.vis == 0 { return i.logged_in && i.connected && !i.dialog }
         true
     }
@@ -1286,6 +1305,15 @@ pub fn channels_cfg(chat: &Chat, saved: &str) -> String {
 impl Chat {
     pub fn update(&mut self, now: f64, i: &In, cfg: &mut Cfg) -> Frame {
         let mut f = Frame::default();
+        for w in std::mem::take(&mut self.wants) {
+            match w {
+                // `SwapChannel(AddChannel(name, false, true))`
+                Want::Open(n) => if let Some(k) = self.add_channel(&n, false, true, cfg, now) { self.swap_channel(k, cfg, now) },
+                Want::Remove(n) => if let Some(k) = self.find(&n) { self.remove_channel(k, false, false, cfg, now) },
+                Want::Show => self.show(i, now, &mut f),
+                Want::Hide => self.hide(i, now, &mut f),
+            }
+        }
         let dt = if self.last.is_nan() { 0.0 } else { (now - self.last).clamp(0.0, 1000.0) as f32 };
         self.last = now;
         // (a frame without the users area drawn leaves nobody seen)

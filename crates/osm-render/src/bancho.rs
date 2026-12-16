@@ -159,13 +159,17 @@ impl<'a> Reader<'a> {
     fn take<const N: usize>(&mut self) -> Option<[u8; N]> { let s = self.b.get(self.p..self.p + N)?.try_into().ok()?; self.p += N; Some(s) }
     pub fn u8(&mut self) -> Option<u8> { self.take::<1>().map(|b| b[0]) }
     pub fn i16(&mut self) -> Option<i16> { self.take().map(i16::from_le_bytes) }
+    pub fn u16(&mut self) -> Option<u16> { self.take().map(u16::from_le_bytes) }
+    pub fn f64(&mut self) -> Option<f64> { self.take().map(f64::from_le_bytes) }
     pub fn i32(&mut self) -> Option<i32> { self.take().map(i32::from_le_bytes) }
     pub fn u32(&mut self) -> Option<u32> { self.take().map(u32::from_le_bytes) }
     pub fn i64(&mut self) -> Option<i64> { self.take().map(i64::from_le_bytes) }
     pub fn f32(&mut self) -> Option<f32> { self.take().map(f32::from_le_bytes) }
     /// stable's string: a 0 byte = null (empty here), any other marker = ULEB128 length + UTF-8
-    pub fn str(&mut self) -> Option<String> {
-        if self.u8()? == 0 { return Some(String::new()) }
+    pub fn str(&mut self) -> Option<String> { self.opt_str().map(Option::unwrap_or_default) }
+    /// a string that may be null
+    pub fn opt_str(&mut self) -> Option<Option<String>> {
+        if self.u8()? == 0 { return Some(None) }
         let (mut n, mut shift) = (0usize, 0);
         loop {
             let b = self.u8()?;
@@ -176,7 +180,7 @@ impl<'a> Reader<'a> {
         }
         let s = self.b.get(self.p..self.p + n)?;
         self.p += n;
-        Some(String::from_utf8_lossy(s).into_owned())
+        Some(Some(String::from_utf8_lossy(s).into_owned()))
     }
 }
 
@@ -185,7 +189,10 @@ pub mod action {
     pub const IDLE: u8 = 0;
     pub const AFK: u8 = 1;
     pub const PLAYING: u8 = 2;
+    pub const MULTIPLAYER: u8 = 5;
     pub const WATCHING: u8 = 6;
+    pub const LOBBY: u8 = 11;
+    pub const MULTIPLAYING: u8 = 12;
     pub const OSU_DIRECT: u8 = 13;
 }
 

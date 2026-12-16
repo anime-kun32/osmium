@@ -120,7 +120,7 @@ pub struct Judge {
     first_note: Option<usize>, last_scoring: Option<i32>,
     // score / HP
     hpdr: f64, od: f64, mul: f64, peppy: i32, mm: f64, v2: Option<V2>, score: i32, combo: i32, max_combo: i32, counts: [i32; 6],
-    pub hp: f64, pub fail: Option<i32>, recoveries: i32, pub recovered: std::sync::Arc<Vec<i32>>, pub replay: bool, pub replay_to_end: bool,
+    pub hp: f64, pub fail: Option<i32>, recoveries: i32, pub recovered: std::sync::Arc<Vec<i32>>, pub replay: bool, pub replay_to_end: bool, pub continuous: bool, pub emptied: Option<i32>,
     pub events: Vec<Event>, drums: Vec<Drum>, update: u32, final_score: Option<i32>, completed: bool,
     /// total hits a perfect play has (stable's `TotalHitsPossible`)
     pub hits_possible: i32,
@@ -150,7 +150,7 @@ impl Judge {
         let mut j = Self { preempt: super::Scroll::new(bm).preempt(bm), w300: range(od, 50.0, 35.0, 20.0, mods) as i32, w100: range(od, 120.0, 80.0, 50.0, mods) as i32, w50: range(od, 135.0, 95.0, 70.0, mods) as i32,
             range: (0, 0), first_note: objs.iter().position(|o| o.kind == TaikoKind::Circle), last_scoring: None,
             hpdr, od, mul, peppy, mm: score::mod_multiplier(mods, false), v2: None, score: 0, combo: 0, max_combo: 0, counts: [0; 6],
-            hp: 0.0, fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay: false, replay_to_end: false,
+            hp: 0.0, fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay: false, replay_to_end: false, continuous: false, emptied: None,
             events: vec![], drums: vec![], update: 0, final_score: None, completed: false,
             hits_possible: if v2_on { n as i32 } else { objs.iter().filter(|o| o.kind != TaikoKind::Roll).count() as i32 }, kiai, st, mods, objs };
         if v2_on { j.v2 = Some(j.v2_maxima()) }
@@ -511,7 +511,7 @@ impl Judge {
             std::sync::Arc::make_mut(&mut self.recovered).push(t);
             return;
         }
-        self.fail = Some(t);
+        if self.continuous { self.emptied = Some(t) } else { self.fail = Some(t) }
     }
 
     /// The play reached its end (200 ms past the last object): a pass needs the bar over half full, else (without No Fail / Relax)

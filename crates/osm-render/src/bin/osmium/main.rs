@@ -23,6 +23,7 @@ mod platform;
 mod menu_screen;
 mod lazer_intro;
 mod direct_screen;
+mod multi;
 mod wizard;
 mod edit;
 mod select_screen;
@@ -282,7 +283,12 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
     perf_scan: Arc<AtomicBool>, perf_found: Mutex<mpsc::Receiver<&'static str>>,
     /// osmium's add-ons: what they asked for before the next frame; an add-on's ruleset is playing
-    addons_out: RefCell<Vec<osm_render::addons::Out>>, in_ruleset: std::cell::Cell<bool> }
+    addons_out: RefCell<Vec<osm_render::addons::Out>>, in_ruleset: std::cell::Cell<bool>,
+    /// multiplayer: the session (lobby / match state), where its packets send the game, a match asking for its password, users
+    /// whose presence and avatar were asked for, the chat was open when the lobby opened (stable's `chatOpenOnStart`), the map the
+    /// lobby opened with (stable's `BeatmapManager.Current`)
+    multi: RefCell<osm_render::multi::Session>, multi_goto: std::cell::Cell<Option<multi::MultiGoto>>, multi_ask: RefCell<Option<osm_render::multi::Match>>,
+    multi_asked: RefCell<Vec<i32>>, multi_chat_open: std::cell::Cell<bool>, multi_map: RefCell<Option<PathBuf>> }
 
 /// The screen setup (stable's `GameBase.SetScreenSize` / `ResizeGL` / `OsuGlControl.ResetViewport`): how the window shows the game, the game's
 /// size, and its top-left in the window (letterboxing).
@@ -830,6 +836,7 @@ fn game_main() {
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), keep_rates: Default::default(), object_k: std::cell::Cell::new(1.0), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx), addons_out: RefCell::new(addons_out), in_ruleset: Default::default(),
+        multi: Default::default(), multi_goto: Default::default(), multi_ask: Default::default(), multi_asked: Default::default(), multi_chat_open: Default::default(), multi_map: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), edit_next: Default::default(), edit_select: Default::default(), test_time: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), open_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), watch_date: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
@@ -1023,7 +1030,8 @@ enum Goto { Stay, Select, Menu }
 
 /// The screen `Ctx::open_files` runs in
 #[derive(PartialEq, Clone, Copy, Debug)]
-enum Screen { Menu, Select, Play, Rank, Import, Direct, Wizard }
+enum Screen { Menu, Select, Play, Rank, Import, Direct, Wizard, /// the multiplayer lobby / match setup
+    Multi }
 
 /// 2 idle, 1 fading in, 0 fading out, 3 faded out (screen change due)
 #[derive(Clone, Copy, PartialEq)]

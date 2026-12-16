@@ -71,13 +71,17 @@ pub enum Event {
     Submitted((String, u8), Option<osm_render::submit::Reply>, bool, bool, Option<String>),
     /// a submission try failed: the next is in this many minutes (only said for waits of 10 minutes or more)
     SubmitRetry(u64),
+    /// a multiplayer packet
+    Multi(osm_render::multi::Incoming),
 }
 
 pub struct Online { tx: Option<Sender<Cmd>>, rx: Option<Receiver<Event>>, t0: Instant, activity: Arc<AtomicU64>, thread: Option<std::thread::JoinHandle<()>>,
     /// the chat is open (the poll interval stays shorter)
-    chat_open: Arc<std::sync::atomic::AtomicBool> }
+    chat_open: Arc<std::sync::atomic::AtomicBool>,
+    /// a Player is open (the poll interval stays at 1 s)
+    in_play: Arc<std::sync::atomic::AtomicBool> }
 
-impl Default for Online { fn default() -> Self { Self { tx: None, rx: None, t0: Instant::now(), activity: Default::default(), thread: None, chat_open: Default::default() } } }
+impl Default for Online { fn default() -> Self { Self { tx: None, rx: None, t0: Instant::now(), activity: Default::default(), thread: None, chat_open: Default::default(), in_play: Default::default() } } }
 
 impl Online {
     /// Starts the connection thread when a custom server is set. `id_dir`: where the install id is kept.
@@ -91,9 +95,10 @@ impl Online {
         let (t0, activity) = (Instant::now(), Arc::new(AtomicU64::new(0)));
         let (hash, ids) = (client_hash(id_dir), unique_ids(id_dir));
         let (act, chat_open) = (activity.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
-        let open = chat_open.clone();
-        let thread = std::thread::spawn(move || { let mut c = Client::new(endpoints, hash, etx, act, t0); (c.chat_open, c.unique_ids) = (open, ids); c.run(crx) });
-        Self { tx: Some(ctx), rx: Some(erx), t0, activity, thread: Some(thread), chat_open }
+        let (open, in_play) = (chat_open.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let play = in_play.clone();
+        let thread = std::thread::spawn(move || { let mut c = Client::new(endpoints, hash, etx, act, t0); (c.chat_open, c.in_play, c.unique_ids) = (open, play, ids); c.run(crx) });
+        Self { tx: Some(ctx), rx: Some(erx), t0, activity, thread: Some(thread), chat_open, in_play }
         }
         #[cfg(target_os = "wasi")]
         { let _ = id_dir; Self::default() }
@@ -112,6 +117,7 @@ impl Online {
     pub fn idle_ms(&self) -> f64 { self.t0.elapsed().as_millis() as f64 - self.activity.load(Relaxed) as f64 }
     /// The chat's visibility (stable polls at most every 1.5 s, longer when idle, while it is open).
     pub fn set_chat_open(&self, open: bool) { self.chat_open.store(open, Relaxed) }
+    pub fn set_in_play(&self, on: bool) { self.in_play.store(on, Relaxed) }
     /// Sign out on the way out (stable's `BanchoClient.Exit`), waiting up to 2 s for it.
     pub fn exit(&mut self) {
         let Some(tx) = self.tx.take() else { return };
@@ -226,7 +232,7 @@ mod net {
         sent: Option<u8>, status: Status,
         agent: ureq::Agent,
         /// the chat is open; presences to ask for, asked for and not back yet; the last full presence request (ms)
-        pub(super) chat_open: Arc<std::sync::atomic::AtomicBool>, pending: Vec<i32>, asked: Vec<i32>, last_all: f64,
+        pub(super) chat_open: Arc<std::sync::atomic::AtomicBool>, pub(super) in_play: Arc<std::sync::atomic::AtomicBool>, pending: Vec<i32>, asked: Vec<i32>, last_all: f64,
         /// the last request queued was a ping; the poll interval last used; when the last chat message shows (ms)
         last_was_ping: bool, interval: f64, chat_shown: f64,
         /// the user's permission flags (4: supporter); the machine's ids for score submission
@@ -240,7 +246,7 @@ mod net {
                 connected: false, authenticated: false, initialized: false, pending_disconnect: false, ready: false, pending_verification: false, instant_reconnect: false,
                 queue: vec![], last_send: 0.0, ping_timeout: 300000.0, error_retry: 3000.0, fail_count: 0, first_fail: true, consecutive_pings: 0, fast_read: false, failing: false,
                 restarting: false, protocol: 0, sent: None, status: Status::default(), agent,
-                chat_open: Default::default(), pending: vec![], asked: vec![], last_all: f64::NEG_INFINITY, last_was_ping: false, interval: 1000.0, chat_shown: 0.0,
+                chat_open: Default::default(), in_play: Default::default(), pending: vec![], asked: vec![], last_all: f64::NEG_INFINITY, last_was_ping: false, interval: 1000.0, chat_shown: 0.0,
                 privileges: 0, unique_ids: String::new() }
         }
 
@@ -475,7 +481,8 @@ mod net {
             // 1 s, longer the longer the user is idle and the more empty pings in a row, at most 36 s; 0 after a big answer
             // (at most 1.5 s, longer when idle, while the chat is open)
             let idle = (self.idle() / 10000.0).floor();
-            let most = if self.chat_open.load(Relaxed) { 1500.0 * (1.0 + idle) } else { 36000.0 };
+            // (with a Player open at most 500: the 1 s floor, as stable's)
+            let most = if self.in_play.load(Relaxed) { 500.0 } else if self.chat_open.load(Relaxed) { 1500.0 * (1.0 + idle) } else { 36000.0 };
             let mut interval = 1000.0 * (1.0 + idle) * 2f64.powi(self.consecutive_pings.min(6) as i32);
             interval = interval.clamp(1000.0, most.max(1000.0));
             if self.fast_read { interval = 0.0 }
@@ -518,6 +525,7 @@ mod net {
                     if let Some(p) = bancho::decode(id, payload, self.protocol) { self.emit(Event::Chat(p, delay)) }
                     continue;
                 }
+                if let Some(m) = osm_render::multi::decode(id, payload) { self.emit(Event::Multi(m)); continue }
                 let Some(p) = bancho::decode(id, payload, self.protocol) else { continue };
                 self.handle(p);
                 if !self.connected { break }

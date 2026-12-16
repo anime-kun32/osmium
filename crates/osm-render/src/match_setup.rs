@@ -1,0 +1,329 @@
+//! Multiplayer match setup (stable's `MatchSetup` mode). Virtual units, 480 high; W = the widescreen width, k = W / 640 (stable's
+//! `WidthWidescreenRatio`):
+//! - a black band (0, 0) to (W, 52): "Match Setup" 30 pt at (0, 0), "You are the host!" / "You are a player." 16 pt at (4, 26).
+//! - "Current Players (used/open)" 18 pt at (21k, 60); the slots in a scroll area (2, 85) 285k × 200, one per 25: the lock / boot /
+//!   crown icon Centre at (21k, 10), the status block (33k) 5 × 20, the row (41k) 230k × 20 (white alpha 50, 0.2 → 0.4 on hover over
+//!   60 ms, coloured by its status), the name 18 pt at (42k), its rank 12 pt right-aligned to 271k, its free mods (half size) from
+//!   (170k, 10).
+//! - right side: "Game Name" 18 pt at (W − 335, 62) with Change Password... (host) at (W − 226, 62), the name box at (W − 330, 85);
+//!   "Beatmap" at (W − 335, 112) with Change... (host) at (W − 256, 112), the map's panel at (W − 340, 165); "Mods" at (W − 335, 196)
+//!   with Change... at (W − 288, 196) and Free Mods (host) at (W − 200, 196), the match's mods from (W − 310, 235); Team Mode: /
+//!   Win Condition: 12 pt bold right-aligned at (W − 115, 220 / 240) with their dropdowns at (W − 110, ...), 90 wide.
+//! - Leave Match (W/2 − 310k, 285) and Ready! (W/2 + 10k, 285), 300k × 30.
+use crate::dialog::button_caps;
+use crate::draw::{Canvas, Cmd};
+use crate::lobby::{Button, TextBox, UserInfo, SCORINGS, TEAM_TYPES};
+use crate::multi::{slot, Match, SLOTS};
+use crate::options::{Drag, Scroll};
+use crate::skinned::{ease_out, sprite, Sp};
+use crate::text_edit::Edit;
+use crate::widgets::{put, Checkbox, Dropdown, Texts};
+use osm_assets::{Resources, SkinLookup};
+use std::{collections::HashMap, sync::Arc};
+
+const WHITE: [u8; 3] = [255; 3];
+const YELLOW_GREEN: [u8; 3] = [154, 205, 50];
+const ORANGE_RED: [u8; 3] = [255, 69, 0];
+const LIGHT_BLUE: [u8; 3] = [173, 216, 230];
+const LIGHT_GRAY: [u8; 3] = [211; 3];
+
+/// What match setup asks of the game.
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    None,
+    /// Leave Match, or Esc a second time
+    Leave,
+    /// the first Esc ("Hit 'Escape' once more to leave this match.")
+    EscapeOnce,
+    Ready,
+    /// a slot's row / lock / status block was clicked
+    Slot(usize), Lock(usize), Team,
+    /// the host committed a new game name
+    Name(String),
+    TeamType(u8), Scoring(u8), FreeMods(bool),
+    ChangePassword, ChangeBeatmap, ChangeMods,
+    /// the map panel of a missing map was clicked
+    Download,
+}
+
+/// One frame's input (as the lobby's).
+pub use crate::lobby::In;
+
+/// A mod display (`showMods`): the mods shown since `at`, and the old ones falling away since `gone.1`.
+struct ModShow { mods: i32, at: f64, gone: Option<(i32, f64)> }
+
+/// The map's panel: title line, second line, background colour, since (it slides in from x + 300 over 500 ms).
+struct Panel { title: String, sub: String, colour: [u8; 3], at: f64, clickable: bool }
+
+pub struct MatchSetup {
+    texts: Texts, caps: Option<(Sp, Sp, Sp)>, boxes: (Option<Sp>, Option<Sp>), icons: HashMap<&'static str, Sp>, mod_icons: Vec<(i32, Sp)>,
+    l: HashMap<&'static str, String>,
+    start: Button, leave: Button, password: Button, beatmap: Button, mods: Button,
+    free_mods: Checkbox, team_type: Dropdown, scoring: Dropdown,
+    name: TextBox, name_reset: bool,
+    scroll: Scroll, drag: Drag,
+    hov: [(bool, f64); SLOTS], lock_hov: [(bool, f64); SLOTS], press: Option<(u8, usize)>,
+    shows: Vec<ModShow>, panel: Option<Panel>, panel_hov: bool,
+    header2: String, players: String, start_label: String, all_ready: bool, is_host: bool,
+    prev_buttons: i32, prev_t: f64, vw: f32,
+}
+
+impl MatchSetup {
+    pub fn new(skin: &SkinLookup, res: &[&Resources], l: impl Fn(&str) -> String) -> Self {
+        let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let keys = ["MatchSetup_Header", "MatchSetup_YouAreAPlayer", "MatchSetup_YouAreTheHost", "MatchSetup_Ready", "MatchSetup_LeaveMatch", "MatchSetup_GameName",
+            "MatchSetup_ChangePassword", "MatchSetup_Beatmap", "MatchSetup_ChangeBeatmap", "MatchSetup_Mods", "MatchSetup_FreeMods", "MatchSetup_CurrentPlayers",
+            "MatchSetup_SlotOpen", "MatchSetup_Locked", "MatchSetup_NoMap", "MatchSetup_Playing", "MatchSetup_StartGame", "MatchSetup_ForceStartGame",
+            "MatchSetup_NotReady", "MatchSetup_TeamMode", "MatchSetup_WinCondition", "MatchSetup_HostIsChangingTheMap", "MatchSetup_PleaseWait",
+            "MatchSetup_UpdateToLatest", "MatchSetup_DownloadThisMap", "MatchSetup_YouDontHaveThisMap"];
+        let l: HashMap<&'static str, String> = keys.into_iter().map(|k| (k, l(k))).collect();
+        let icons = ["lobby-lock", "lobby-unlock", "lobby-boot", "lobby-crown"].into_iter().filter_map(|n| builtin(n).map(|s| (n, s))).collect();
+        let small = |k: &str| Button::new(l[k].clone(), YELLOW_GREEN, 0.0, 0.0, 80.0, 18.0);
+        let dropdown = |opts: &[&str]| { let mut d = Dropdown::new((0.0, 0.0), 90.0); d.opts = opts.iter().enumerate().map(|(i, s)| (s.to_string(), i as i32)).collect(); d.select(0); d };
+        let mut name = TextBox::new("", (0.0, 85.0), 320.0, 16.0);
+        name.limit = 50;
+        Self { texts: Texts::new(res), caps: button_caps(skin), boxes: Checkbox::boxes(skin), icons,
+            mod_icons: crate::ranking::MODS.iter().filter_map(|&(b, n)| builtin(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
+            start: Button::new(l["MatchSetup_Ready"].clone(), [99, 139, 228], 0.0, 285.0, 300.0, 30.0),
+            leave: Button::new(l["MatchSetup_LeaveMatch"].clone(), [235, 160, 62], 0.0, 285.0, 300.0, 30.0),
+            password: small("MatchSetup_ChangePassword"), beatmap: small("MatchSetup_ChangeBeatmap"), mods: small("MatchSetup_ChangeBeatmap"),
+            free_mods: Checkbox::new((0.0, 196.0), l["MatchSetup_FreeMods"].clone(), false), team_type: dropdown(&TEAM_TYPES), scoring: dropdown(&SCORINGS),
+            name, name_reset: true, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: (SLOTS as f32 * 25.0 - 200.0).max(0.0) }, drag: Drag::default(),
+            hov: [(false, f64::MIN); SLOTS], lock_hov: [(false, f64::MIN); SLOTS], press: None,
+            shows: (0..=SLOTS).map(|_| ModShow { mods: 0, at: f64::MIN, gone: None }).collect(), panel: None, panel_hov: false,
+            header2: l["MatchSetup_YouAreAPlayer"].clone(), players: String::new(), start_label: l["MatchSetup_Ready"].clone(), all_ready: false, is_host: false,
+            l, prev_buttons: 0, prev_t: 0.0, vw: 640.0 }
+    }
+
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.caps = button_caps(skin) }
+
+    /// The name box has the keyboard.
+    pub fn typing(&self) -> bool { self.name.focused }
+
+    /// stable's `UpdatePending` pass over a changed match: the texts, the Ready / Start / Not Ready label (with its sounds), the host's
+    /// controls, the mods. Returns the sounds.
+    pub fn refresh(&mut self, now: f64, m: &Match, me: i32, is_host: bool) -> Vec<&'static str> {
+        let mut sounds = vec![];
+        self.players = format!("{} ({}/{})", self.l["MatchSetup_CurrentPlayers"], m.used(), m.open());
+        if !self.name.focused { self.name.text = m.name.clone() }
+        self.team_type.select(m.team_type as i32);
+        self.scoring.select(m.scoring as i32);
+        self.free_mods.set(m.special & crate::multi::FREE_MOD != 0, now);
+        let all_ready = m.ready() == m.used();
+        if all_ready != self.all_ready { self.all_ready = all_ready; if all_ready { sounds.push("match-confirm") } }
+        let own = m.slot_of(me).map_or(slot::OPEN, |k| m.status[k]);
+        if own == slot::READY && is_host && m.ready() > 1 && m.valid_teams() {
+            self.start_label = if all_ready { self.l["MatchSetup_StartGame"].clone() } else { format!("{} ({}/{})", self.l["MatchSetup_ForceStartGame"], m.ready(), m.used()) };
+        } else if own == slot::NOT_READY {
+            if self.start_label != self.l["MatchSetup_Ready"] { self.start_label = self.l["MatchSetup_Ready"].clone(); sounds.push("match-notready") }
+        } else if self.start_label != self.l["MatchSetup_NotReady"] { self.start_label = self.l["MatchSetup_NotReady"].clone(); sounds.push("match-ready") }
+        self.start.label = self.start_label.clone();
+        if is_host != self.is_host || self.header2.is_empty() {
+            self.is_host = is_host;
+            self.header2 = self.l[if is_host { "MatchSetup_YouAreTheHost" } else { "MatchSetup_YouAreAPlayer" }].clone();
+        }
+        self.team_type.enabled = is_host;
+        self.scoring.enabled = is_host && m.team_type != crate::multi::team_type::TAG_COOP;
+        self.free_mods.enabled = is_host;
+        // the mods (`UpdateMods`): the match's, then each slot's free ones
+        for (k, mods) in std::iter::once(m.mods as i32).chain(m.slot_mods.iter().map(|&s| s as i32 & crate::multi::FREE_MOD_ALLOWED)).enumerate() {
+            let s = &mut self.shows[k];
+            if s.mods != mods || s.at == f64::MIN { s.gone = (s.at != f64::MIN).then_some((s.mods, now)); (s.mods, s.at) = (mods, now) }
+        }
+        sounds
+    }
+
+    /// `UpdateSong`: the map's panel. `title` None: the host is changing the map; `found`: the map is here; `known`: an older
+    /// version of it is (`UpdateToLatest`), `has_id`: it can be downloaded.
+    pub fn song(&mut self, now: f64, title: Option<(&str, &str)>, found: bool, known: bool, has_id: bool) {
+        let (t, sub, colour, clickable) = match title {
+            None => (self.l["MatchSetup_HostIsChangingTheMap"].clone(), self.l["MatchSetup_PleaseWait"].clone(), [169; 3], false),
+            Some((t, sub)) if found => (t.to_string(), sub.to_string(), [235, 160, 62], true),
+            Some((t, _)) => (t.to_string(), self.l[if known { "MatchSetup_UpdateToLatest" } else if has_id { "MatchSetup_DownloadThisMap" } else { "MatchSetup_YouDontHaveThisMap" }].clone(), ORANGE_RED, has_id),
+        };
+        self.panel = Some(Panel { title: t, sub, colour, at: now, clickable });
+    }
+
+    /// One frame: the sounds to play and what to do.
+    pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize), m: &Match, me: i32) -> (Vec<&'static str>, Act) {
+        let r = h as f32 / 480.0;
+        self.vw = w as f32 / r;
+        let vw = crate::width_scaled(self.vw);
+        let k = vw / 640.0;
+        let mp = (i.mouse.0 / r, i.mouse.1 / r);
+        let (press, release) = (i.buttons & 1 != 0 && self.prev_buttons & 1 == 0 && !i.taken && !i.leaving, i.buttons & 1 == 0 && self.prev_buttons & 1 != 0);
+        self.prev_buttons = i.buttons;
+        let dt = (now - self.prev_t) as f32;
+        self.prev_t = now;
+        let free = !i.taken && !i.leaving;
+        let mut sounds = vec![];
+        let mut act = Act::None;
+        // places follow the width
+        self.start.rect = [vw / 2.0 + 10.0 * k, 285.0, 300.0 * k, 30.0];
+        self.leave.rect = [vw / 2.0 - 310.0 * k, 285.0, 300.0 * k, 30.0];
+        self.password.rect[0..2].copy_from_slice(&[vw - 226.0, 62.0]);
+        self.beatmap.rect[0..2].copy_from_slice(&[vw - 256.0, 112.0]);
+        self.mods.rect[0..2].copy_from_slice(&[vw - 288.0, 196.0]);
+        self.free_mods.pos = (vw - 200.0, 196.0);
+        self.team_type.pos = (vw - 110.0, 220.0);
+        self.scoring.pos = (vw - 110.0, 240.0);
+        self.name.pos.0 = vw - 330.0;
+        // the dropdowns take the click first (an open list lies over the rest)
+        for (d, tt) in [(&mut self.team_type, true), (&mut self.scoring, false)] {
+            if !d.enabled { continue }
+            let (pick, took) = d.update(now, mp, press && free, &mut sounds);
+            if let Some(v) = pick { act = if tt { Act::TeamType(v as u8) } else { Act::Scoring(v as u8) } }
+            if took { return (sounds, act) }
+        }
+        let has_song = self.panel.as_ref().is_some_and(|p| p.colour != ORANGE_RED && p.clickable);
+        if has_song && self.start.update(now, mp, press, release, free, &mut sounds) { act = Act::Ready }
+        if self.leave.update(now, mp, press, release, free, &mut sounds) { act = Act::Leave }
+        let free_mods_on = m.special & crate::multi::FREE_MOD != 0;
+        if self.is_host {
+            if self.password.update(now, mp, press, release, free, &mut sounds) { act = Act::ChangePassword }
+            if self.beatmap.update(now, mp, press, release, free, &mut sounds) { act = Act::ChangeBeatmap }
+            if release && free && self.free_mods.hit(mp, 80.0) { act = Act::FreeMods(!self.free_mods.on); sounds.push(if self.free_mods.on { "check-off" } else { "check-on" }) }
+        }
+        if (self.is_host || free_mods_on) && self.mods.update(now, mp, press, release, free, &mut sounds) { act = Act::ChangeMods }
+        // the map panel: the host's opens song select, a missing map downloads
+        let panel_on = free && self.panel.as_ref().is_some_and(|p| p.clickable && (self.is_host || p.colour == ORANGE_RED)) && { let (x, y) = (vw - 340.0, 165.0); mp.0 >= x && mp.0 < x + 340.0 && mp.1 >= y - 23.0 && mp.1 < y + 23.0 };
+        if panel_on != self.panel_hov { self.panel_hov = panel_on; if panel_on { sounds.push("click-short") } }
+        if release && panel_on { act = if self.panel.as_ref().is_some_and(|p| p.colour == ORANGE_RED) { Act::Download } else { Act::ChangeBeatmap } }
+        // the game name: the host's to edit; Enter (or a click elsewhere) commits it
+        if press && free {
+            let on = self.is_host && self.name.hit(mp);
+            if self.name.focused && !on { self.name.focused = false; act = Act::Name(self.name.text.clone()) }
+            if on && !self.name.focused { self.name.focused = true; self.name_reset = m.name.contains("(room #") }
+        }
+        if self.name.focused {
+            if self.name_reset && i.edits.iter().any(|e: &Edit| !e.text.is_empty()) { self.name.text.clear(); self.name_reset = false }
+            self.name.typed(i.edits);
+            if i.enter { self.name.focused = false; act = Act::Name(self.name.text.clone()) }
+            if i.escape { self.name.focused = false; self.name.text = m.name.clone() }
+        } else if i.escape && !i.leaving { act = Act::EscapeOnce }
+        // the slots: lock (Centre (21k, 10), its texture's size), status block, row; clicks on release over what was pressed
+        let area = [2.0, 85.0, 2.0 + 285.0 * k, 285.0];
+        let in_area = free && mp.0 >= area[0] && mp.0 < area[2] && mp.1 >= area[1] && mp.1 < area[3];
+        let mut hit: Option<(u8, usize)> = None;
+        for s in 0..SLOTS {
+            let y = 85.0 + s as f32 * 25.0 - self.scroll.pos;
+            let lock = in_area && self.is_host && (mp.0 - (2.0 + 21.0 * k)).abs() <= 8.0 && (mp.1 - (y + 10.0)).abs() <= 8.0;
+            let status = in_area && mp.0 >= 2.0 + 33.0 * k && mp.0 < 2.0 + 33.0 * k + 5.0 && mp.1 >= y && mp.1 < y + 20.0;
+            let row = in_area && mp.0 >= 2.0 + 41.0 * k && mp.0 < 2.0 + (41.0 + 230.0) * k && mp.1 >= y && mp.1 < y + 20.0;
+            if lock { hit = Some((0, s)) } else if status && m.team_mode() && m.user[s] == me { hit = Some((1, s)) } else if row { hit = Some((2, s)) }
+            if row != self.hov[s].0 { self.hov[s] = (row, now) }
+            if lock != self.lock_hov[s].0 { self.lock_hov[s] = (lock, now) }
+        }
+        if press { self.press = hit }
+        if release {
+            if let (Some(p), true) = (self.press.take(), self.drag.grab.is_none()) {
+                if Some(p) == hit { act = match p.0 { 0 => Act::Lock(p.1), 1 => Act::Team, _ => Act::Slot(p.1) } }
+            }
+        }
+        self.drag.update(&mut self.scroll, i.buttons, if press { 1 } else { 0 }, mp, press && in_area, i.taken, area, None, dt);
+        if in_area && i.wheel != 0.0 { let t = self.scroll.target(); self.scroll.go((t - i.wheel * 100.0 * 0.5).clamp(0.0, self.scroll.max), 0.0) }
+        if self.drag.grab.is_none() { self.scroll.step(dt) }
+        (sounds, act)
+    }
+
+    fn mods_at(&self, cv: &mut Canvas, k: usize, (x, y): (f32, f32), scale: f32, now: f64) {
+        let r = cv.h as f32 / 480.0;
+        let s = &self.shows[k];
+        let draw = |cv: &mut Canvas, mods: i32, t0: f64, out: Option<f64>| {
+            let names = crate::ranking::mod_slots(mods);
+            let mut n = 0;
+            for &(bit, _) in crate::ranking::MODS.iter().filter(|m| names.contains(&m.1)) {
+                let Some((_, icon)) = self.mod_icons.iter().find(|i| i.0 == bit) else { n += 1; continue };
+                let p = ease_out(((now - t0 - 200.0 * n as f64) / 400.0).clamp(0.0, 1.0) as f32);
+                let (mut a, sc, mut dy) = (p, scale * (2.0 - p), 0.0);
+                if let Some(o) = out { let q = ((now - o) / 400.0).clamp(0.0, 1.0) as f32; a *= 1.0 - q; dy = 20.0 * q * q }
+                if a > 0.0 { sprite(cv, icon, (x + 20.0 * scale * n as f32) * r, (y + dy) * r, r, 0.625 * sc, 0.0, (255, 255, 255), a, false) }
+                n += 1;
+            }
+        };
+        if let Some((mods, t)) = s.gone { draw(cv, mods, f64::MIN, Some(t)) }
+        draw(cv, s.mods, s.at, None);
+    }
+
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64, m: &Match, me: i32, user: &dyn Fn(i32) -> Option<UserInfo>) {
+        let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
+        let vw = crate::width_scaled(cv.w as f32 / r);
+        let k = vw / 640.0;
+        cv.rect(0.0, 0.0, vw * r, 52.0 * r, [0.0; 3], 1.0, false);
+        if let Some(img) = self.texts.img(&self.l["MatchSetup_Header"], 30.0, 0, true, h) { put(cv, &img, (0.0, 0.0), (0.0, 0.0), WHITE, 1.0) }
+        if let Some(img) = self.texts.img(&self.header2, 16.0, 0, true, h) { put(cv, &img, (4.0, 26.0), (0.0, 0.0), WHITE, 1.0) }
+        if let Some(img) = self.texts.img(&self.players, 18.0, 0, true, h) { put(cv, &img, (21.0 * k, 60.0), (0.0, 0.0), WHITE, 1.0) }
+        // the slots
+        cv.cmds.push(Cmd::Clip(Some([2.0 * r, 85.0 * r, (2.0 + 285.0 * k) * r, 285.0 * r])));
+        for s in 0..SLOTS {
+            let y = 85.0 + s as f32 * 25.0 - self.scroll.pos;
+            if y > 285.0 || y + 25.0 < 85.0 { continue }
+            let st = m.status[s];
+            let (bg, block) = match st {
+                slot::OPEN => (WHITE, WHITE), slot::LOCKED => ([0; 3], [0; 3]), slot::NOT_READY => ([214, 255, 151], WHITE), slot::READY => (YELLOW_GREEN, YELLOW_GREEN),
+                slot::NO_MAP => (ORANGE_RED, ORANGE_RED), slot::PLAYING => (LIGHT_BLUE, LIGHT_BLUE), _ => (WHITE, WHITE),
+            };
+            let block = if m.team_mode() && st != slot::OPEN && st != slot::LOCKED { if m.team[s] == crate::multi::Team::Blue { [0, 0, 255] } else { [255, 0, 0] } } else { block };
+            let (on, at) = self.hov[s];
+            let p = ((now - at) / 60.0).clamp(0.0, 1.0) as f32;
+            let ra = if at == f64::MIN { 50.0 / 255.0 } else if on { 50.0 / 255.0 + (0.4 - 50.0 / 255.0) * p } else { 0.4 + (0.2 - 0.4) * p };
+            cv.rect((2.0 + 41.0 * k) * r, y * r, (2.0 + (41.0 + 230.0) * k) * r, (y + 20.0) * r, bg.map(f32::from), ra, false);
+            cv.rect((2.0 + 33.0 * k) * r, y * r, (2.0 + 33.0 * k + 5.0) * r, (y + 20.0) * r, block.map(f32::from), 1.0, false);
+            let id = m.user[s];
+            let u = (id >= 0 && st & slot::HAS_PLAYER != 0).then(|| user(id)).flatten();
+            let (name, info) = match (st, &u) {
+                (slot::OPEN, _) => (self.l["MatchSetup_SlotOpen"].clone(), String::new()),
+                (slot::LOCKED, _) => (self.l["MatchSetup_Locked"].clone(), String::new()),
+                (_, Some(u)) => {
+                    let suffix = match st { slot::NO_MAP => format!(" {}", self.l["MatchSetup_NoMap"]), slot::PLAYING => format!(" {}", self.l["MatchSetup_Playing"]), _ => String::new() };
+                    (u.name.clone() + &suffix, if st != slot::PLAYING && u.rank > 0 { format!("#{}", u.rank) } else { String::new() })
+                }
+                _ => (String::new(), String::new()),
+            };
+            if let Some(img) = self.texts.img(&name, 18.0, 0, true, h) { put(cv, &img, (2.0 + 42.0 * k, y), (0.0, 0.0), WHITE, 1.0) }
+            if let Some(img) = self.texts.img(&info, 12.0, 0, false, h) { put(cv, &img, (2.0 + 194.0 * k + 77.0, y + 3.0), (1.0, 0.0), WHITE, 1.0) }
+            // the icon: lock / unlock for empty slots, the host's crown, a boot for the host to kick with (else unlock), grey for players
+            let icon = if st == slot::LOCKED { "lobby-lock" } else if id >= 0 && id == m.host { "lobby-crown" } else if st & slot::HAS_PLAYER != 0 && self.is_host { "lobby-boot" } else { "lobby-unlock" };
+            if let Some(sp) = self.icons.get(icon) {
+                let (on, at) = self.lock_hov[s];
+                let p = ((now - at) / 100.0).clamp(0.0, 1.0) as f32;
+                let ang = 0.1 * if at == f64::MIN { 0.0 } else if on { p } else { 1.0 - p };
+                let c = if self.is_host { WHITE } else { LIGHT_GRAY };
+                sprite(cv, sp, (2.0 + 21.0 * k) * r, (y + 10.0) * r, r, 0.625, ang, (c[0], c[1], c[2]), 1.0, false);
+            }
+            self.mods_at(cv, 1 + s, (2.0 + 170.0 * k, y + 10.0), 0.5, now);
+            let _ = me;
+        }
+        cv.cmds.push(Cmd::Clip(None));
+        // the right side
+        for (key, y) in [("MatchSetup_GameName", 62.0), ("MatchSetup_Beatmap", 112.0), ("MatchSetup_Mods", 196.0)] {
+            if let Some(img) = self.texts.img(&self.l[key], 18.0, 0, true, h) { put(cv, &img, (vw - 335.0, y), (0.0, 0.0), WHITE, 1.0) }
+        }
+        self.name.draw(cv, &mut self.texts, now, 1.0);
+        if self.is_host {
+            for b in [&self.password, &self.beatmap] { b.draw(cv, &self.caps, &mut self.texts, now, 1.0) }
+            self.free_mods.draw(cv, now, (&self.boxes.0, &self.boxes.1), &mut self.texts, 1.0);
+        }
+        if self.is_host || m.special & crate::multi::FREE_MOD != 0 { self.mods.draw(cv, &self.caps, &mut self.texts, now, 1.0) }
+        // shortcut: the map's panel is a plain box with two lines, not song select's beatmap panel (BeatmapTreeItem: thumbnail, stars,
+        // hover colour); port that panel here when song select's is shareable
+        if let Some(p) = &self.panel {
+            let x = vw - 340.0 + 300.0 * (1.0 - ease_out(((now - p.at) / 500.0).clamp(0.0, 1.0) as f32));
+            let c = if self.panel_hov { if p.colour == ORANGE_RED { YELLOW_GREEN } else { [255, 165, 0] } } else { p.colour };
+            // (song select's panels are CentreLeft: centred on y 165)
+            cv.rect(x * r, 142.0 * r, (x + 340.0) * r, 188.0 * r, c.map(f32::from), 0.8, false);
+            if let Some(img) = self.texts.img(&p.title, 16.0, 1, true, h) { put(cv, &img, (x + 8.0, 144.0), (0.0, 0.0), WHITE, 1.0) }
+            if let Some(img) = self.texts.img(&p.sub, 11.0, 0, true, h) { put(cv, &img, (x + 8.0, 161.0), (0.0, 0.0), WHITE, 1.0) }
+        }
+        self.mods_at(cv, 0, (vw - 310.0, 235.0), 1.0, now);
+        for (key, y) in [("MatchSetup_TeamMode", 220.0), ("MatchSetup_WinCondition", 240.0)] {
+            if let Some(img) = self.texts.img(&self.l[key], 12.0, 1, true, h) { put(cv, &img, (vw - 115.0, y), (1.0, 0.0), WHITE, 1.0) }
+        }
+        if self.panel.as_ref().is_some_and(|p| p.colour != ORANGE_RED && p.clickable) { self.start.draw(cv, &self.caps, &mut self.texts, now, 1.0) }
+        self.leave.draw(cv, &self.caps, &mut self.texts, now, 1.0);
+        // the open dropdown over everything
+        let (a, b) = if self.scoring.is_open() { (&self.team_type, &self.scoring) } else { (&self.scoring, &self.team_type) };
+        a.draw(cv, now, &mut self.texts, 1.0);
+        b.draw(cv, now, &mut self.texts, 1.0);
+    }
+}

@@ -449,8 +449,10 @@ pub struct Opts {
     pub start: i32,
     /// the editor's test play: it never fails
     pub test: bool,
+    /// a multiplayer play: an empty bar doesn't end it (stable's continuous play), `Session::emptied` tells when it emptied
+    pub continuous: bool,
 }
-impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None, catch: None, taiko: false, start: 0, test: false } } }
+impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None, catch: None, taiko: false, start: 0, test: false, continuous: false } } }
 
 /// How a catch play is set up: how many combo colours it has (the banana conversion draws one at random).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -513,7 +515,7 @@ struct Run {
     /// game updates run so far
     update: u32,
     /// Easy's lives left, the times they were used; a replay's last frame was reached (or `Opts::replay_to_end`)
-    recoveries: i32, recovered: std::sync::Arc<Vec<i32>>, replay_to_end: bool, test: bool,
+    recoveries: i32, recovered: std::sync::Arc<Vec<i32>>, replay_to_end: bool, test: bool, continuous: bool, emptied: Option<i32>,
     /// ScoreV2's score processor (None: classic scoring)
     v2: Option<ScoreV2>,
     /// Target Practice (None: a normal play), and where the cursor was at the click being judged
@@ -561,7 +563,7 @@ impl Run {
                 self.recoveries -= 1;
                 if self.hp < 160.0 { self.hp = (self.hp + 160.0).min(200.0) }
                 std::sync::Arc::make_mut(&mut self.recovered).push(t);
-            } else { self.fail = Some(t) }
+            } else if self.continuous { self.emptied = Some(t) } else { self.fail = Some(t) }
         }
         if counts {
             match code {
@@ -1214,13 +1216,13 @@ impl Session {
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: Default::default(), spins: vec![], shakes: Default::default(), tracking: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
-            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay_to_end: opts.replay_to_end, test: opts.test, lazer: lz };
+            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: Default::default(), replay_to_end: opts.replay_to_end, test: opts.test, continuous: opts.continuous, emptied: None, lazer: lz };
         let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default(), shared_lazer: Default::default(), lazer_frames: false };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
             let mut j = mania::judge::Judge::new(bm, mods, notes, stage.columns, mo.relative_speed, mo.hit_position);
-            j.replay_to_end = opts.replay_to_end;
+            (j.replay_to_end, j.continuous) = (opts.replay_to_end, opts.continuous);
             // Auto marks notes that end before the play's start (0) as hit: they are never judged
             if mods & 0x800 != 0 { j.skip_before(start) }
             let n = j.notes();
@@ -1234,7 +1236,7 @@ impl Session {
             let width = catch::catcher_width(bm, mods, opts.window_height);
             let (objs, load_error) = match catch::objects(bm, mods, width, co.combo_colours) { Ok(o) => (o, None), Err(e) => (vec![], Some(e)) };
             let mut j = catch::judge::Judge::new(bm, mods, objs, width);
-            j.replay_to_end = opts.replay_to_end;
+            (j.replay_to_end, j.continuous) = (opts.replay_to_end, opts.continuous);
             if mods & 0x800 != 0 { j.skip_before(start) }
             let o = j.objects();
             (session.t_start, session.t_end) = (o.first().map_or(0, |x| x.start) - j.preempt() - 1, o.iter().map(|x| x.start).max().unwrap_or(0) + 500);
@@ -1245,7 +1247,7 @@ impl Session {
         } else if opts.taiko {
             let objs = taiko::objects(bm, mods, mods & score::Mods::SCORE_V2 != 0);
             let mut j = taiko::judge::Judge::new(bm, mods, objs);
-            j.replay_to_end = opts.replay_to_end;
+            (j.replay_to_end, j.continuous) = (opts.replay_to_end, opts.continuous);
             if mods & 0x800 != 0 { j.skip_before(start) }
             let o = j.objects();
             (session.t_start, session.t_end) = (o.first().map_or(0, |x| x.start) - j.preempt() - 1, o.iter().map(|x| x.end).max().unwrap_or(0) + 500);
@@ -1311,6 +1313,8 @@ impl Session {
         f.get_or_insert(t);
     }
     pub fn failed(&self) -> Option<i32> { if let Some(c) = &self.catch { return c.j.fail } if let Some(c) = &self.taiko { return c.j.fail } self.mania.as_ref().map_or(self.r.fail, |m| m.j.fail) }
+    /// a multiplayer play (`Opts::continuous`): song time the bar last emptied with no Easy lives left (stable's fail that the play goes on through)
+    pub fn emptied(&self) -> Option<i32> { if let Some(c) = &self.catch { return c.j.emptied } if let Some(c) = &self.taiko { return c.j.emptied } self.mania.as_ref().map_or(self.r.emptied, |m| m.j.emptied) }
     /// Easy lives used so far, and the real HP now
     pub fn recoveries(&self) -> usize { if let Some(c) = &self.catch { return c.j.recovered.len() } if let Some(c) = &self.taiko { return c.j.recovered.len() } self.mania.as_ref().map_or(self.r.recovered.len(), |m| m.j.recovered.len()) }
     pub fn hp(&self) -> f64 { if let Some(c) = &self.catch { return c.j.hp } if let Some(c) = &self.taiko { return c.j.hp } self.mania.as_ref().map_or(self.r.hp, |m| m.j.hp) }

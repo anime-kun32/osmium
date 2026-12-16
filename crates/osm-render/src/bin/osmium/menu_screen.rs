@@ -175,6 +175,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let mut open_select = back_to.is_some();
     // osu!direct chosen: opens instead of song select once the menu faded out
     let (mut direct_next, mut open_direct) = (false, false);
+    let mut multi_next = false;
     // reopened after a play: song select stays on the map just played; opened from the menu: a random map
     let mut after_play = back_to.is_some();
     // the intro's music starts with its transition (below)
@@ -298,6 +299,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         m.music_over_dialog = jump.taking_input();
         // (the Exit button forces the prompt while the chat is open)
         m.confirm_exit = ctx.exit_needs_confirm(ctx.chat.borrow().visible());
+        m.connected = ctx.online.borrow().connected;
         m.snow_on = ctx.opts.borrow().cfg.bool("MenuSnow", false);
         m.parallax_on = ctx.opts.borrow().cfg.bool("MenuParallax", true);
         let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out() || jump.taking_input() || !win.mouse_inside());
@@ -343,6 +345,16 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
             menu::Action::ToggleFps => { let mut o = ctx.opts.borrow_mut(); let on = o.cfg.bool("FpsCounter", false); o.cfg.set("FpsCounter", if on { "0" } else { "1" }.into()) }
             menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
+            // stable's `multiplayer_OnClick`: the lobby when connected, else a centre message
+            menu::Action::Multiplayer => if !ctx.online.borrow().connected {
+                let t = ctx.opts.borrow().l("Lobby_Bancho_Fail");
+                ctx.notice.borrow_mut().show(&t, 3000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, h as f32);
+            } else if !ctx.fading_out() {
+                multi_next = true;
+                ctx.multi_chat_open.set(ctx.chat.borrow().visible());
+                *ctx.multi_map.borrow_mut() = track.as_ref().map(|t| t.path.clone());
+                ctx.fade_out(false)
+            },
             menu::Action::Exit => {}
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),
             menu::Action::User => ctx.user_panel(true),
@@ -486,6 +498,10 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         let mut reenter = false;
         if ctx.faded() && std::mem::take(&mut wizard_next) {
             if let Some(t) = &track { run_offset_wizard(win, ctx, t, &mut engine, false, track_offsets.as_ref().map_or(0, |c| c.1), Some(m.bg())) }
+            if !win.is_open() { return None }
+            reenter = true;
+        } else if ctx.faded() && std::mem::take(&mut multi_next) {
+            super::multi::run_multi(win, ctx, &play, &sfx, bank, m.bg(), &mut track, &mut engine);
             if !win.is_open() { return None }
             reenter = true;
         } else if ctx.faded() { if std::mem::take(&mut reload_menu) { reenter = true } else if std::mem::take(&mut direct_next) { open_direct = true } else { open_select = true } }

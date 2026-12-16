@@ -38,6 +38,8 @@ pub enum Action { None, Solo, /// the Edit button: song select for the editor
     ToggleFps,
     /// a feature this port doesn't have yet (multiplayer): "Not implemented"
     NotImplemented,
+    /// Multiplayer: the lobby (when connected)
+    Multiplayer,
     /// the user panel was clicked: sign in, or the profile
     User,
     /// the ppy logo was clicked: open the project's page (unless the chat is showing)
@@ -568,6 +570,8 @@ pub struct Menu {
     exit_at: Option<f64>,
     /// cfg `ConfirmExit` (default off): the Exit button asks too; Esc / Q always ask
     pub confirm_exit: bool,
+    /// signed in with a connection (stable's `BanchoClient.Connected`): Multiplayer opens the lobby, else it only says why not
+    pub connected: bool,
     /// the Jump To window is open: it has the input (`taken`), but the music controls over it still take the mouse and show at full alpha
     pub music_over_dialog: bool,
     /// last played music level (0..1), for the kiai-less glow
@@ -746,7 +750,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            floating: Default::default(), white_logo: None, shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
+            floating: Default::default(), white_logo: None, shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, connected: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, triangles: None, welcome_intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01), perm_bits: 0, perms: [(false, f64::MIN, 0.0); 2], perm_hover: None, perm_seen: None }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -1141,7 +1145,9 @@ impl Menu {
                 "exit" => { this.start_exit(now, sounds); *action = Action::Exit }
                 // Opens the options panel (expanded)
                 "options" => *action = Action::Options,
-                _ => *action = Action::NotImplemented, // multiplayer
+                // stable's `multiplayer_OnClick`: not connected, only the centre message (the buttons stay)
+                "multiplayer" => { *action = Action::Multiplayer; if this.connected { this.start_collapse(now, idx) } }
+                _ => *action = Action::NotImplemented,
             }
         };
         // buttons: hover + click (front-most first). The logo (depth 0.98) is above the buttons (0.8), so it takes the mouse first.

@@ -684,7 +684,7 @@ impl Run {
         let pf = self.mods & Mods::PERFECT != 0 && (relevant(min) || relevant(max) || relevant(res)) && res != max;
         let can_fail = self.mods & Mods::NO_FAIL == 0 && (!self.replay || self.replay_to_end) && !self.test;
         if (low || sd || pf) && can_fail {
-            if lz.retries > 0 { lz.retries -= 1; self.hp = 200.0; std::sync::Arc::make_mut(&mut self.recovered).push(t) } else { self.fail = Some(t) }
+            if lz.retries > 0 { lz.retries -= 1; self.hp = 200.0; std::sync::Arc::make_mut(&mut self.recovered).push(t) } else if self.continuous { self.emptied = Some(t) } else { self.fail = Some(t) }
         }
         // score
         if res.affects_combo() { if res.is_hit() { self.combo += 1 } else { self.combo = 0 } }
