@@ -458,10 +458,16 @@ const NXUX_MOVE_MS: f64 = 800.0;
 fn nxux_turn_progress(t: f64) -> f32 {
     if t <= 0.0 { return 0.0 }
     let x = (t / NXUX_MOVE_MS) as f32;
-    if x < NXUX_TROUGH { return out_elastic(x) }
-    let (low, k) = (out_elastic(NXUX_TROUGH), ((x - NXUX_TROUGH) / (NXUX_REST - NXUX_TROUGH)).min(1.0));
-    low + (1.0 - low) * (1.0 - (k * std::f32::consts::PI).cos()) / 2.0
+    // edge-on to flat as OutElastic has it (it first reaches flat 7.5% in); the swings after that scaled by `NXUX_BOUNCE`
+    if x < 0.075 { return out_elastic(x) }
+    let p = if x < NXUX_TROUGH { out_elastic(x) } else {
+        let (low, k) = (out_elastic(NXUX_TROUGH), ((x - NXUX_TROUGH) / (NXUX_REST - NXUX_TROUGH)).min(1.0));
+        low + (1.0 - low) * (1.0 - (k * std::f32::consts::PI).cos()) / 2.0
+    };
+    1.0 + (p - 1.0) * NXUX_BOUNCE
 }
+/// How much of OutElastic's swing past flat and back the turn keeps: 0.6, ~20° past flat at most instead of ~34°.
+const NXUX_BOUNCE: f32 = 0.6;
 /// Where OutElastic's swing back bottoms out (~12° short of flat), as a share of the turn.
 const NXUX_TROUGH: f32 = 0.2847;
 /// Where the rise from there reaches flat.
