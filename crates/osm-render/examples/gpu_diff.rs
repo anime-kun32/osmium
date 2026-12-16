@@ -16,6 +16,11 @@ fn main() {
     if let Some((m, r)) = std::env::var("OSM_BLOOM").ok().and_then(|v| { let (m, r) = v.split_once(',')?; Some((m.parse().ok()?, r.parse().ok()?)) }) {
         cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: m, alpha: 1.0, redtint: r, additive: false });
     }
+    // OSM_BLUR=<sigma>: append a blur clipped to the frame's left third (NXUX's panel backdrop)
+    if let Some(s) = std::env::var("OSM_BLUR").ok().and_then(|v| v.parse::<f32>().ok()) {
+        use osm_render::draw::Cmd;
+        cv.cmds.extend([Cmd::Clip(Some([0.0, 0.0, w as f32 / 3.0, h as f32])), Cmd::Blur(s), Cmd::Clip(None)]);
+    }
     let mut win = Window::new("gpu_diff", w, h, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), std::env::var_os("OSM_HDR").is_some(), &builtin).expect("window");
     let (gw, gh) = win.get_size();
     assert_eq!((gw, gh), (w, h), "window size differs from the request (HiDPI scaling?)");

@@ -64,7 +64,7 @@ pub struct Gpu {
     /// `Cmd::Hold`'s copy of the frame and its size
     held: Option<(glow::Texture, usize, usize)>,
     /// `Cmd::Blur`'s program and scratch target (Err: the program didn't build here)
-    blur: Option<Result<(glow::Program, Option<(glow::Framebuffer, glow::Texture, usize, usize)>), ()>>,
+    blur: Option<Result<(glow::Program, Option<BlurTargets>), ()>>,
     /// the motion blur accumulator (`blend_yuv420`): half-float target, its texture, the weighted-copy program, its size (Err: no
     /// half-float render target or program here)
     accum: Option<Result<(glow::Framebuffer, glow::Texture, glow::Program, usize, usize), ()>>,
@@ -160,6 +160,13 @@ unsafe fn target_texture(gl: &glow::Context, w: u32, h: u32, float: bool) -> (gl
     gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
     (f, t)
 }
+
+/// How much `Cmd::Blur` shrinks the frame before blurring: by 2 once σ is 4 px or more (the blur hides the lost detail), else not.
+fn blur_scale(sigma: f32) -> usize { if sigma >= 4.0 { 2 } else { 1 } }
+
+/// `Cmd::Blur`'s two scratch targets (across, then down) at the blur's resolution, and the frame size they were made for.
+#[derive(Clone, Copy)]
+struct BlurTargets { across: (glow::Framebuffer, glow::Texture), down: (glow::Framebuffer, glow::Texture), w: usize, h: usize, scale: usize }
 
 /// The offline renders' YUV pass (`Gpu::read_yuv420`).
 struct ToYuv { prog: glow::Program, size: Option<glow::UniformLocation>, plane: Option<glow::UniformLocation>, linear: Option<glow::UniformLocation>, targets: Vec<(glow::Framebuffer, glow::Texture)>, at: (usize, usize) }
@@ -834,6 +841,14 @@ impl Gpu {
                     let (a, b, c, d) = (q(-1.0, -1.0), q(1.0, -1.0), q(1.0, 1.0), q(-1.0, 1.0));
                     ops.push(Op::Blur { sigma: *s, first: (verts.len() / 8) as i32 });
                     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                    // then the result drawn back up over the frame, a whole-frame quad (the targets' row 0 is the bottom of the screen: flip v;
+                    // they may reach a pixel past the frame's right / top edge)
+                    let k = blur_scale(*s);
+                    let (um, vm) = (w as f32 / (w.div_ceil(k) * k) as f32, h as f32 / (h.div_ceil(k) * k) as f32);
+                    let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
+                    let (fw, fh) = (w as f32, h as f32);
+                    let (a, b, c, d) = (q(0.0, 0.0, 0.0, vm), q(fw, 0.0, um, vm), q(fw, fh, um, 0.0), q(0.0, fh, 0.0, 0.0));
+                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                 },
                 Cmd::Clip(r) => ops.push(Op::Clip(r.map(|[x0, y0, x1, y1]| [x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]))),
                 Cmd::Sprite { .. } | Cmd::Tris { .. } => {}
@@ -1065,7 +1080,10 @@ impl Gpu {
     }
 
     /// The frame so far copied into the copy texture bloom uses (bound, on texture unit 0; scissoring off).
-    fn copy_frame(&mut self, w: usize, h: usize) -> glow::Texture {
+    fn copy_frame(&mut self, w: usize, h: usize) -> glow::Texture { self.copy_frame_part(w, h, [0, 0, w as i32, h as i32]) }
+
+    /// `copy_frame` of only `[x, y, w, h]` (GL px, from the bottom): the rest of the copy keeps what it had.
+    fn copy_frame_part(&mut self, w: usize, h: usize, [px, py, pw, ph]: [i32; 4]) -> glow::Texture {
         unsafe {
             let gl = &self.gl;
             if !matches!(self.frame, Some((_, fw, fh)) if (fw, fh) == (w, h)) {
@@ -1079,7 +1097,7 @@ impl Gpu {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(copy));
             gl.disable(glow::SCISSOR_TEST);
-            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32);
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, px, py, px, py, pw, ph);
             copy
         }
     }
@@ -1133,8 +1151,9 @@ void main(void) {
         self.apply_clip();
     }
 
-    /// `Cmd::Blur`: the frame so far copied out (bloom's copy texture), blurred across into a scratch target, then down back into the
-    /// frame (25 taps a pass, σ/4 px apart: ±3σ; linear filtering between them).
+    /// `Cmd::Blur`: only what the clip needs, at a reduced resolution once σ is wide enough not to show it (`blur_scale`): the frame
+    /// copied out around the clip (σ x 3 each way), blurred across into a small target (bilinear taps average each 2x2 block on the
+    /// way down), then down into a second one, then drawn back up under the clip (25 taps a pass, σ/4 px apart: ±3σ).
     fn blur(&mut self, w: usize, h: usize, sigma: f32, first: i32) {
         unsafe {
             if self.blur.is_none() {
@@ -1143,36 +1162,56 @@ uniform sampler2D u_Tex; uniform vec2 u_Size; uniform vec2 u_Step;
 void main(void) {
     vec2 uv = gl_FragCoord.xy / u_Size;
     vec3 c = vec3(0.0); float sum = 0.0;
-    for (int k = -12; k <= 12; k++) { float x = float(k) / 4.0; float wt = exp(-0.5 * x * x); c += texture2D(u_Tex, uv + u_Step * float(k) / u_Size).rgb * wt; sum += wt; }
+    for (int k = -12; k <= 12; k++) { float x = float(k) / 4.0; float wt = exp(-0.5 * x * x); c += texture2D(u_Tex, uv + u_Step * float(k)).rgb * wt; sum += wt; }
     gl_FragColor = vec4(c / sum, 1.0);
 }
 ";
                 self.blur = Some(link(&self.gl, YUV_VS, FS).map_err(|e| eprintln!("osmium: blur shader: {e}")).map(|p| (p, None)));
             }
-            let Some(Ok((prog, scratch))) = self.blur.as_mut() else { return };
+            let Some(Ok((prog, targets))) = self.blur.as_mut() else { return };
             let prog = *prog;
+            let k = blur_scale(sigma);
+            let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
             let gl = &self.gl;
-            if !matches!(scratch, Some((.., sw, sh)) if (*sw, *sh) == (w, h)) {
-                if let Some((f, t, ..)) = scratch.take() { gl.delete_framebuffer(f); gl.delete_texture(t) }
-                let (f, t) = target_texture(gl, w as u32, h as u32, false);
-                *scratch = Some((f, t, w, h));
+            if !matches!(targets, Some(t) if (t.w, t.h, t.scale) == (w, h, k)) {
+                if let Some(t) = targets.take() { for (f, x) in [t.across, t.down] { gl.delete_framebuffer(f); gl.delete_texture(x) } }
+                *targets = Some(BlurTargets { across: target_texture(gl, sw as u32, sh as u32, false), down: target_texture(gl, sw as u32, sh as u32, false), w, h, scale: k });
             }
-            let (sf, st, ..) = scratch.unwrap();
-            let copy = self.copy_frame(w, h);
+            let t = targets.unwrap();
+            // the area to blur (GL px, from the bottom) and how far the taps reach
+            let [rx, ry, rw, rh] = self.clip.unwrap_or([0, 0, w as i32, h as i32]);
+            let pad = (3.0 * sigma).ceil() as i32 + 2;
+            let part = |x0: i32, y0: i32, x1: i32, y1: i32, (mw, mh): (i32, i32)| { let (x0, y0) = (x0.clamp(0, mw), y0.clamp(0, mh)); [x0, y0, x1.clamp(0, mw) - x0, y1.clamp(0, mh) - y0] };
+            let copy = self.copy_frame_part(w, h, part(rx - pad, ry - pad, rx + rw + pad, ry + rh + pad, (w as i32, h as i32)));
+            // the same area in the small targets, a texel of margin for the bilinear reads around it
+            let ki = k as i32;
+            let small = |x0: i32, y0: i32, x1: i32, y1: i32| part(x0.div_euclid(ki) - 1, y0.div_euclid(ki) - 1, x1 / ki + 2, y1 / ki + 2, (sw as i32, sh as i32));
             let gl = &self.gl;
             gl.disable(glow::BLEND);
+            gl.enable(glow::SCISSOR_TEST);
             gl.use_program(Some(prog));
             gl.uniform_1_i32(gl.get_uniform_location(prog, "u_Tex").as_ref(), 0);
-            gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Size").as_ref(), w as f32, h as f32);
-            // across, into the scratch target; then down, back into the frame
-            for (dst, src, step) in [(Some(sf), copy, (sigma / 4.0, 0.0)), (self.out, st, (0.0, sigma / 4.0))] {
-                // the across pass everywhere (the down pass reads around the clip), the down pass only inside it
-                if dst == self.out { self.apply_clip() }
-                gl.bind_framebuffer(glow::FRAMEBUFFER, dst);
+            gl.viewport(0, 0, sw as i32, sh as i32);
+            // u_Size: the small target's pixel → the source's texture coordinates; u_Step: σ/4 frame px in them
+            let step = sigma / 4.0;
+            for (dst, src, size, st, sc) in [
+                (t.across.0, copy, (w as f32 / k as f32, h as f32 / k as f32), (step / w as f32, 0.0), small(rx, ry - pad, rx + rw, ry + rh + pad)),
+                (t.down.0, t.across.1, (sw as f32, sh as f32), (0.0, step / (sh * k) as f32), small(rx, ry, rx + rw, ry + rh)),
+            ] {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(dst));
+                gl.scissor(sc[0], sc[1], sc[2], sc[3]);
                 gl.bind_texture(glow::TEXTURE_2D, Some(src));
-                gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Step").as_ref(), step.0, step.1);
+                gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Size").as_ref(), size.0, size.1);
+                gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Step").as_ref(), st.0, st.1);
                 gl.draw_arrays(glow::TRIANGLES, first, 6);
             }
+            // back up into the frame under the clip, one bilinear read a pixel
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
+            gl.viewport(0, 0, w as i32, h as i32);
+            gl.use_program(Some(self.p2.id));
+            gl.bind_texture(glow::TEXTURE_2D, Some(t.down.1));
+            gl.scissor(rx, ry, rw, rh);
+            gl.draw_arrays(glow::TRIANGLES, first + 6, 6);
             gl.enable(glow::BLEND);
         }
         self.apply_clip();
