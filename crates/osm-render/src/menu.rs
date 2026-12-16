@@ -1904,7 +1904,7 @@ impl Menu {
     /// NXUX: the logo's 3D turn while the menu is open (None: facing front), seen from the screen's centre (`cx`, `cy`).
     fn turned_view(&self, cx: f32, cy: f32, lcx: f32, lcy: f32, ratio: f32) -> Option<Turned> {
         let turn = NXUX_LOGO_TURN * self.logo_turn.0;
-        (crate::nxux::on() && turn.abs() > 1e-4).then(|| Turned { centre: (lcx, lcy), eye: (cx, cy), focal: 400.0 * ratio, sin_cos: turn.sin_cos() })
+        (crate::nxux::on() && turn.abs() > 1e-4).then(|| Turned { centre: (lcx, lcy), eye: (cx, cy), focal: NXUX_LOGO_EYE * ratio, sin_cos: turn.sin_cos() })
     }
 
     /// Buttons, shockwaves and the logo.
@@ -1992,8 +1992,11 @@ impl Menu {
 const NXUX_LOGO_TURN: f32 = 0.28;
 /// NXUX: the logo's thickness (units, ~1/10 of its width: a solid slab, as the intro's logo in its close-ups).
 const NXUX_LOGO_DEPTH: f32 = 30.0;
+/// NXUX: how far in front of the screen the logo is seen from (units): far, so the letters' sides show about as much at either
+/// end of the logo (from 400 the leftmost letter showed nearly half again as much side as the rightmost)
+const NXUX_LOGO_EYE: f32 = 1200.0;
 /// NXUX: how far the logo's letters stand out from its face (units).
-const NXUX_LETTER_HEIGHT: f32 = 10.0;
+const NXUX_LETTER_HEIGHT: f32 = 14.0;
 /// NXUX: the logo turn spring's rate (1/s): critically damped, ~90% of the way in 300 ms.
 const NXUX_TURN_SPRING: f32 = 13.0;
 
