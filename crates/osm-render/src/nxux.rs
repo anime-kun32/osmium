@@ -22,15 +22,15 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 }
 
 /// What's drawn so far turned on a hinge at its right edge, its left side going away, so that its left edge lands at `left` px (the
-/// screen behind Options, 30 units clear of the panel's right edge as it swings open), pushed back until its right edge is 85 units
-/// short of the top and bottom and moved right to leave a 30-unit gap there (`open` of each), seen from 2 screen heights in front of the screen's centre. Around it: the same
+/// screen behind Options, 30 units clear of the panel's right edge as it swings open), pushed back until its right edge is 70 units
+/// short of the top and bottom and moved right to leave a 30-unit gap there (`open` of each), seen from 5 screen heights in front of the screen's centre. Around it: the same
 /// screen flat, heavily blurred and darkened (`open` of each), and a soft shadow under it.
 pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) {
     if !on() || open <= 0.0 { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
-    let eye = 2.0 * h;
+    let eye = 5.0 * h;
     let unit = h / 480.0;
-    let (side, tall, left) = (30.0 * unit * open, 85.0 * unit * open, left + 30.0 * unit * open);
+    let (side, tall, left) = (30.0 * unit * open, 70.0 * unit * open, left + 30.0 * unit * open);
     // pushed back until the right edge is `tall` short of the top and bottom
     let back = eye * (h / (h - 2.0 * tall) - 1.0);
     // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
