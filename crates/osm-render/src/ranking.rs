@@ -304,7 +304,9 @@ pub struct VsResults { pub board: crate::scoreboard::Scoreboard, pub scores: Has
 
 /// The versus results' own parts: the results, the shown player's slot and whether that score passed, the winner banner and avatar,
 /// the mod icons of the shown score (from when), the hint line.
-struct VsView { r: VsResults, shown: u8, pass: bool, winner: Option<(Option<Sp>, Option<Arc<Image>>)>, mods: Vec<Option<Sp>>, mods_at: f64, hint: Option<Arc<Image>>, team: Option<team::TeamView> }
+struct VsView { r: VsResults, shown: u8, pass: bool, winner: Option<(Option<Sp>, Option<Arc<Image>>)>, mods: Vec<Option<Sp>>, mods_at: f64, hint: Option<Arc<Image>>, team: Option<team::TeamView>,
+    /// the left panel as last drawn, and the previous score's, fading out from when (`LoadScore`: 100 ms)
+    left: Vec<(f32, Cmd)>, old_left: (Vec<(f32, Cmd)>, f64) }
 
 
 /// the guest name box's length limit
@@ -468,7 +470,7 @@ impl Ranking {
         let winner = (!r.team_mode && !r.tag && order.len() > 1 && order[0].1 != order[1].1).then(|| (get("ranking-winner"), r.board.vs_avatar_of(order[0].0)));
         let own = r.board.vs_own().map_or(0, |o| o.0);
         let hint = self.bold.as_ref().filter(|_| !r.tag).and_then(|f| crate::select::text_image(f, "Click a player tab to view their score! Hit F2 to export your replay.", 14.0 * h as f32 / 768.0 * 4.0 / 3.0)).map(Arc::new);
-        self.vs = Some(VsView { r, shown: own, pass: true, winner, mods: vec![], mods_at: now, hint, team });
+        self.vs = Some(VsView { r, shown: own, pass: true, winner, mods: vec![], mods_at: now, hint, team, left: vec![], old_left: (vec![], f64::MIN) });
         self.show_player(own, skin, res, now, h as f32);
         self
     }
@@ -489,6 +491,7 @@ impl Ranking {
         if v.r.tag { names.sort_by_key(|n| MODS.iter().find(|m| m.1 == *n).map_or(0, |m| m.0)) }
         v.mods = names.iter().map(|n| get(&format!("selection-mod-{n}"))).collect();
         (v.shown, v.pass, v.mods_at) = (slot, pass, now);
+        v.old_left = (std::mem::take(&mut v.left), now);
         let loc = HashMap::new();
         let f = Self::new(sc, skin, res, self.t0 - 300.0, true, false, None, 0.0, DialogText { local_rank: -1, name: "", loc: &loc, online: None });
         (self.s, self.items, self.grade, self.grade_at, self.segs) = (f.s, f.items, f.grade, f.grade_at, f.segs);
@@ -896,6 +899,7 @@ impl Ranking {
         if let Some(v) = &self.vs { if let Some(t) = &v.team { self.draw_team(t, &mut out, now, vw, r) } }
         if let Some(p) = self.panel.as_ref().filter(|_| !team) { out.push((0.2, sprite(p, (0.0, 64.0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
         if let Some(g) = self.graph.as_ref().filter(|_| !team) { out.push((0.8, sprite(g, (160.0, 380.0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
+        let left0 = out.len();
         for it in self.items.iter().filter(|_| !team) {
             if let Some(sp) = &it.sp {
                 let p = ease_in(self.tf(now, it.at, 300.0));
@@ -915,6 +919,7 @@ impl Ranking {
             char::from(b'0' + osm_beatmap::random::shared().next_range(0, 9) as u8)
         }).collect();
         if !team { self.score_text(&mut out, 0.8, &digits, (220.0, 94.0), (0.5, 0.5), 0.625 * 1.3, -2.0, true, 1.0, r) }
+        let mut left: Vec<(f32, Cmd)> = out[left0..].to_vec();
         // the versus results' grade (`RankingVs.LoadRanking`): on the left at (180, 250), 1.4 → 1 and to 0.4 alpha over 1000 ms (ease in);
         // better than B also a copy at (180, 270) growing 1 → 2 and fading 0.4 → 0 over the next 400 (ease out); none for a fail
         if let Some(v) = self.vs.as_ref().filter(|v| v.r.tag) {
@@ -927,12 +932,14 @@ impl Ranking {
         }
         if let Some(v) = self.vs.as_ref().filter(|v| !team && !v.r.tag) {
             if let (Some(g), true) = (&self.grade, v.pass && self.s.grade() != "F") {
+                let g0 = out.len();
                 let p = ease_in(self.tf(now, self.grade_at, 1000.0));
                 out.push((0.3, sprite(g, (180.0, 250.0), false, (0.5, 0.5), 1.4 - 0.4 * p, 0.0, [255.0; 3], 0.4 * p, false)));
                 if matches!(self.s.grade(), "XH" | "SH" | "X" | "S" | "A") && (self.skipped || now >= self.grade_at + 1000.0) {
                     let q = ease_out(self.tf(now, self.grade_at + 1000.0, 400.0));
                     out.push((0.9, sprite(g, (180.0, 270.0), false, (0.5, 0.5), 1.0 + q, 0.0, [255.0; 3], 0.4 * (1.0 - q), false)));
                 }
+                left.extend(out[g0..].iter().cloned());
             }
             // the shown score's mods with the match's (`ShowModSprites` at (W − 335, 380))
             for (i, m) in v.mods.iter().enumerate() {
@@ -958,6 +965,14 @@ impl Ranking {
                 let a = if self.skipped || now >= self.grade_at + 1000.0 { 1.0 - q } else { 0.0 };
                 out.push((0.91, sprite(g, (120.0, 200.0), true, (0.5, 0.5), 1.0 + 0.05 * q, 0.0, [255.0; 3], a, true)));
             }
+        }
+        if let Some(v) = self.vs.as_mut() {
+            // the previous score's left panel fades out over 100 ms under the new one
+            let fade = 1.0 - ((now - v.old_left.1) / 100.0).clamp(0.0, 1.0) as f32;
+            if fade > 0.0 {
+                out.extend(v.old_left.0.iter().cloned().map(|(d, mut c)| { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } = &mut c { *alpha *= fade } (d - 1e-6, c) }));
+            }
+            v.left = left;
         }
         // local pp (not in stable) under the grade, fading in with it
         if let (Some(pp), None) = (self.s.pp, &self.vs) { self.draw_pp(&mut out, pp, self.tf(now, self.grade_at, 400.0), vw, h as f32) }

@@ -70,6 +70,8 @@ struct Row {
     id: i32, y: (f32, f32, f64), alpha: Fade, hov: (bool, f64), found: Option<bool>, bg: [u8; 3], filtered: bool, gone: bool,
     /// per non-host slot: avatar background (colour, alpha)
     slots: [([u8; 3], f32, Fade); SLOTS - 1],
+    /// per avatar (the host's first): its user and when their picture came in (NaN until then)
+    avatars: [(i32, f64); SLOTS],
 }
 
 impl Row {
@@ -220,7 +222,7 @@ impl Lobby {
             let k = match self.rows.iter().position(|r| r.id == l.m.id && !r.gone) { Some(k) => k, None => {
                 if !pass { continue }
                 self.rows.push(Row { id: l.m.id, y: (y, y, now), alpha: Fade::new(0.0), hov: (false, f64::MIN), found: None, bg: WHITE, filtered: true, gone: false,
-                    slots: std::array::from_fn(|_| (WHITE, 0.0, Fade::new(0.0))) });
+                    slots: std::array::from_fn(|_| (WHITE, 0.0, Fade::new(0.0))), avatars: [(-1, f64::NAN); SLOTS] });
                 self.rows.len() - 1
             } };
             let row = &mut self.rows[k];
@@ -435,18 +437,25 @@ impl Lobby {
                 sprite(cv, &bg, (x + n as f32 * 33.0 * size + 251.4) * r, (y + 34.4) * r, r, 0.58 * size, 0.0, (s.0[0], s.0[1], s.0[2]), sa, false);
             }
         }
+        // avatars fit 63 / 36 texels (`LoadAvatarInto`'s max dimension, × 0.625 on screen); a picture coming in grows from 0 over
+        // 200 ms (ease out) and fades in over 500 (200 while the row is filtered out)
         let mut n = 0;
+        let filtered = self.rows[k].filtered;
         for i in 0..SLOTS {
             let id = m.user[i];
-            let (pos, fit) = if id == m.host { ((x + 210.0, y + 24.0), 63.0) } else {
+            let (pos, fit, at) = if id == m.host { ((x + 210.0, y + 24.0), 63.0 * 0.625, 0) } else {
                 let p = (x + n as f32 * 33.0 * size + 251.4, y + 34.4);
                 n += 1;
                 if n > SLOTS - 1 { break }
-                (p, 36.0 * size)
+                (p, 36.0 * 0.625 * size, n)
             };
             if id < 0 { continue }
+            let av = &mut self.rows[k].avatars[at];
+            if av.0 != id { *av = (id, f64::NAN) }
             if let Some(img) = user(id).and_then(|u| u.avatar) {
-                let k = fit / img.w.max(img.h) as f32;
+                if av.1.is_nan() { av.1 = now }
+                let (grow, a) = (ease_out(prog(now, av.1, 200.0)), a * prog(now, av.1, if filtered { 200.0 } else { 500.0 }));
+                let k = fit * grow / img.w.max(img.h) as f32;
                 let (aw, ah) = (img.w as f32 * k, img.h as f32 * k);
                 cv.cmds.push(Cmd::Sprite { img, cx: pos.0 * r, cy: pos.1 * r, w: aw * r, h: ah * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
             }
