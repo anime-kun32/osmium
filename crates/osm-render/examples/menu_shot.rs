@@ -46,13 +46,23 @@ fn main() {
         m.update(t, at, press as i32, &[], (w, h), &audio, false);
         t += 16.0
     }
+    // OSM_MUSIC=<b s g>: as if music played (visualiser bars, a shockwave, the ghost logo)
+    if let Ok(what) = std::env::var("OSM_MUSIC") { m.fake_music(t, &what) }
     let mut cv = m.draw(t, (w, h), &sprites);
     // (the game draws this over its overlays)
     if let (Some(_), Some(ms)) = (std::env::var_os("OSM_RELOADED"), m.reveal_since(t)) {
         use osm_render::intro_triangles::{draw_splash, splash};
         draw_splash(&mut cv, &std::sync::Arc::new(splash((w, h))), ms);
     }
+    // OSM_GPU=1 (with `--features window` and a display): drawn by the GL renderer instead of the software one
+    #[cfg(feature = "window")]
+    let pixels = if std::env::var_os("OSM_GPU").is_some() {
+        let mut win = osm_render::window::Window::new("menu_shot", w, h, false, true, false, &b).expect("window");
+        win.capture(&cv); win.capture(&cv)
+    } else { cv.raster() };
+    #[cfg(not(feature = "window"))]
+    let pixels = cv.raster();
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
-    for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }
+    for p in pixels { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }
     std::fs::write(&a[3], out).unwrap();
 }

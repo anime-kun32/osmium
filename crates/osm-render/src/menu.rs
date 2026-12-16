@@ -1887,6 +1887,15 @@ impl Menu {
         }
     }
 
+    /// Dev aid (headless shots): what music would show at `now`. `what` holds 'b' (visualiser bars), 's' (a shockwave 300 ms old),
+    /// 'g' (the ghost logo).
+    #[doc(hidden)]
+    pub fn fake_music(&mut self, now: f64, what: &str) {
+        if what.contains('b') { for (i, v) in self.bars.iter_mut().enumerate() { *v = 0.3 + 0.5 * ((i * 7 % 13) as f32 / 13.0) } }
+        if what.contains('s') { self.shocks.push((now - 300.0, 0.6, 1.0, self.logo_x_at(now))) }
+        if what.contains('g') { self.ghost_level = 1.0; self.v = 0.2 }
+    }
+
     /// The logo's rotation as drawn (NXUX: leaning away from where it's sliding, by how fast it's going, ~6° at the slide out's fastest).
     fn logo_rot(&self, now: f64) -> f32 {
         self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 }
@@ -2022,7 +2031,8 @@ impl Turned {
             let p = edge_colour(img, edge(am) * 0.96, am - rot);
             // lit from the front-left: the part facing back towards the eye's right is darker
             let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-            let shade = 0.45 + 0.3 * (-n[2] / len).max(0.0) - 0.15 * (n[1] / len);
+            // (a light shade of the edge: much darker and the side reads as an outline drawn round the logo)
+            let shade = 0.84 + 0.12 * (-n[2] / len).max(0.0) - 0.06 * (n[1] / len);
             let c = [p[0] * shade, p[1] * shade, p[2] * shade];
             let (f0, f1, b1, b0) = (self.screen(self.world(x0, y0, 0.0)), self.screen(self.world(x1, y1, 0.0)), self.screen(self.world(x1, y1, depth)), self.screen(self.world(x0, y0, depth)));
             // one colour per command: start a new one when it changes
