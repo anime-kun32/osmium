@@ -2072,8 +2072,8 @@ impl Options {
         let h = cv.h as f32;
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
-        // NXUX: the panel, the sidebar and the back button each slide in from off the left edge on the open curve (`shift`s below)
-        // instead of the column being revealed, over the rest of the screen darkened as they come
+        // NXUX: the panel, the sidebar and the back button stay where they rest, uncovered as the screen swings open (clipped below)
+        // instead of the column being revealed, the screen darkened as it goes
         let slide = crate::nxux::on().then(|| 1.0 - self.w / (COL + 1.0));
         let (real_w, real_a) = (self.w, self.a);
         if let Some(k) = slide {
@@ -2154,12 +2154,12 @@ impl Options {
             if let Some(g) = self.text(Face::Light, &label, 14.0, h, None) { let gh = g.h as f32 / r; self.put(cv, g, 45.0, y + pitch / 2.0 - gh / 2.0, 0.0, WHITE, side_a * dim, r) }
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
-        let back_from = cv.cmds.len();
         self.back.draw(cv, now, a);
         if let Some(k) = slide {
-            shift(&mut cv.cmds[slide_from..side_from], -k * 314.0 * r);
-            shift(&mut cv.cmds[side_from..back_from], -k * self.side * r);
-            shift(&mut cv.cmds[back_from..], -k * self.back.right() * r);
+            // the panel stays put behind the screen, which swings open over it: only what's left of the screen's left edge shows
+            let edge = 314.0 * (1.0 - k) * r;
+            clip(&mut cv.cmds[slide_from..], 0.0, edge);
+            for c in &mut cv.cmds[slide_from..] { if let Cmd::Clip(Some(rc)) = c { rc[2] = rc[2].min(edge) } }
             (self.w, self.a) = (real_w, real_a);
         }
         self.draw_view(cv, now, a);
@@ -2252,18 +2252,6 @@ fn ring(x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4]) -> Vec<(f32, f32)> {
         for s in 0..=6 { let t = (a0 + 90.0 * s as f32 / 6.0).to_radians(); ring.push((ox + rr * t.cos(), oy + rr * t.sin())) }
     }
     ring
-}
-
-/// Moves what `cmds` draw `dx` px across (NXUX's panel slide; the options panel draws only sprites, triangles and clips).
-fn shift(cmds: &mut [Cmd], dx: f32) {
-    for c in cmds.iter_mut() {
-        match c {
-            Cmd::Sprite { cx, .. } => *cx += dx,
-            Cmd::Tris { pts, .. } => for p in pts.iter_mut() { p.0 += dx },
-            Cmd::Clip(Some(rc)) => { rc[0] += dx; rc[2] += dx }
-            _ => {}
-        }
-    }
 }
 
 fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
