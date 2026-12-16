@@ -34,12 +34,14 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
     // pushed back until the right edge is `tall` short of the top and bottom
     let back = eye * (h / (h - 2.0 * tall) - 1.0);
     // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
-    let corners = |ang: f32| {
+    // (`top`, `bottom`: the frame's top and bottom rows' heights in the screen's plane; the reflection is it flipped about the bottom)
+    let place = |ang: f32, top: f32, bottom: f32| {
         let (sin, cos) = ang.sin_cos();
         let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
         let shift = w - side - at(w, 0.0).0;
-        [at(0.0, 0.0), at(w, 0.0), at(w, h), at(0.0, h)].map(|(x, y)| (x + shift, y))
+        [at(0.0, top), at(w, top), at(w, bottom), at(0.0, bottom)].map(|(x, y)| (x + shift, y))
     };
+    let corners = |ang: f32| place(ang, 0.0, h);
     // the turn that puts the left edge at `left` (the further it turns, the further right that edge goes)
     let (mut lo, mut hi) = (0.0f32, 80f32.to_radians());
     for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(mid)[0].0 < left { lo = mid } else { hi = mid } }
@@ -60,6 +62,8 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
     // darkened the whole time, not fading with the swing
     cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.8, false);
     let screen = cv.cmds.len();
-    cv.cmds.push(Cmd::Warp { quad });
+    // a reflection under it, as on a glossy floor its bottom edge stands on, fading out downward
+    cv.cmds.push(Cmd::Warp { quad: place(lo, 2.0 * h, h), fade: Some((0.25 * open, 0.35)) });
+    cv.cmds.push(Cmd::Warp { quad, fade: None });
     Some(screen)
 }

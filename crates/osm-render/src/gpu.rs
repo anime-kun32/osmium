@@ -855,10 +855,10 @@ impl Gpu {
                         for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                     }
                 }
-                Cmd::Warp { quad } => {
+                Cmd::Warp { quad, fade } => {
                     // the kept copy in perspective: a grid of small flat pieces (its row 0 is the bottom of the screen: flip v)
                     let (m, n) = (crate::draw::quad_map(*quad), 16usize);
-                    let q = |s: f32, t: f32| { let (x, y) = crate::draw::quad_at(&m, s, t); [x, y, 1.0, 1.0, 1.0, 1.0, s, 1.0 - t] };
+                    let q = |s: f32, t: f32| { let (x, y) = crate::draw::quad_at(&m, s, t); [x, y, 1.0, 1.0, 1.0, crate::draw::warp_alpha(*fade, t), s, 1.0 - t] };
                     ops.push(Op::Warp { first: (verts.len() / 8) as i32, count: (6 * n * n) as i32 });
                     for j in 0..n { for i in 0..n {
                         let (s0, t0, s1, t1) = (i as f32 / n as f32, j as f32 / n as f32, (i + 1) as f32 / n as f32, (j + 1) as f32 / n as f32);

@@ -36,8 +36,9 @@ pub enum Cmd {
     /// Everything drawn so far set aside for `Warp` (`clear`: and the frame cleared to black) (NXUX's turned screen behind Options).
     Keep { clear: bool },
     /// The frame `Keep` set aside, redrawn in perspective onto `quad`'s screen corners (top-left, top-right, bottom-right,
-    /// bottom-left of the frame), over what's drawn since.
-    Warp { quad: [(f32, f32); 4] },
+    /// bottom-left of the frame), over what's drawn since. `fade`: (alpha at the frame's bottom, share of its height it fades out over
+    /// going up; NXUX's reflection), else opaque.
+    Warp { quad: [(f32, f32); 4], fade: Option<(f32, f32)> },
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
@@ -249,12 +250,16 @@ impl Canvas {
                     for y in y0..y1.min(h) { let (a, z) = (y * w + x0.min(w), y * w + x1.min(w)); if a < z { buf[a..z].copy_from_slice(&b[a..z]) } }
                 }
                 Cmd::Keep { clear } => { kept = buf.clone(); if *clear { buf.fill(0) } }
-                Cmd::Warp { quad: q } => {
+                Cmd::Warp { quad: q, fade } => {
                     let src = &kept;
                     let inv = quad_unmap(*q);
                     for y in 0..h { for x in 0..w {
                         let (s, t) = inv(x as f32 + 0.5, y as f32 + 0.5);
-                        if (0.0..1.0).contains(&s) && (0.0..1.0).contains(&t) { buf[y * w + x] = bilinear(src, (w, h), s * w as f32, t * h as f32) }
+                        if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
+                        let p = bilinear(src, (w, h), s * w as f32, t * h as f32);
+                        let a = warp_alpha(*fade, t);
+                        let d = &mut buf[y * w + x];
+                        if a >= 1.0 { *d = p } else if a > 0.0 { *d = over(*d, [(p >> 16 & 255) as f32, (p >> 8 & 255) as f32, (p & 255) as f32], 1.0, a) }
                     } }
                 }
                 Cmd::Hold { additive } => { held = buf.clone(); if *additive { buf.fill(0) } }
@@ -383,6 +388,11 @@ fn blur(buf: &mut [u32], (w, h): (usize, usize), sigma: f32) {
     pass(&tmp, buf, false);
 }
 
+/// `Cmd::Warp`'s opacity at `t` (0 top .. 1 bottom of the kept frame).
+pub fn warp_alpha(fade: Option<(f32, f32)>, t: f32) -> f32 {
+    fade.map_or(1.0, |(a, share)| a * ((t - (1.0 - share)) / share).clamp(0.0, 1.0))
+}
+
 /// A textured quad (`q` = centre x, y, size, angle) onto `buf`.
 #[allow(clippy::too_many_arguments)]
 fn sprite(buf: &mut [u32], (w, h): (usize, usize), clip: [f32; 4], img: &Image, (cx, cy, qw, qh, ang): (f32, f32, f32, f32, f32), uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool) {
@@ -475,12 +485,12 @@ mod tests {
         let mut c = Canvas::new(8, 4, 0);
         c.rect(0.0, 0.0, 4.0, 4.0, [255.0, 0.0, 0.0], 1.0, false);
         let flat = c.raster();
-        c.cmds.extend([Cmd::Keep { clear: true }, Cmd::Warp { quad: [(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)] }]);
+        c.cmds.extend([Cmd::Keep { clear: true }, Cmd::Warp { quad: [(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)], fade: None }]);
         assert_eq!(c.raster(), flat);
         c.cmds.truncate(1);
         c.cmds.push(Cmd::Keep { clear: false });
         c.rect(0.0, 0.0, 8.0, 4.0, [0.0; 3], 0.5, false);
-        c.cmds.push(Cmd::Warp { quad: [(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)] });
+        c.cmds.push(Cmd::Warp { quad: [(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)], fade: None });
         let b = c.raster();
         // left of the quad: what's drawn since the keep (the frame at half its light); the quad: the kept frame, not darkened
         assert_eq!(b[0] >> 16 & 255, 128);
