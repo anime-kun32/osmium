@@ -1585,7 +1585,8 @@ impl Options {
         let press = i.left && !self.prev_left;
         let release = !i.left && self.prev_left;
         // the back button is above the panel: it takes hover and clicks first
-        let (back_hov, back_click) = if self.open {
+        // (NXUX: no back button)
+        let (back_hov, back_click) = if self.open && !crate::nxux::on() {
             let mut bs = vec![];
             let hc = self.back.update(now, (i.mouse.0 / r, i.mouse.1 / r), press, self.beat, &mut bs);
             sounds.extend(bs.into_iter().map(|n| (n, 1.0)));
@@ -2153,7 +2154,7 @@ impl Options {
             if let Some(g) = self.text(Face::Light, &label, 14.0, h, None) { let gh = g.h as f32 / r; self.put(cv, g, 45.0, y + pitch / 2.0 - gh / 2.0, 0.0, WHITE, side_a * dim, r) }
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
-        self.back.draw(cv, now, a);
+        if slide.is_none() { self.back.draw(cv, now, a) }
         if slide.is_some() {
             // the panel stays put behind the screen, which swings open over it: the screen (and its shadow) drawn after the panel
             match screen {
