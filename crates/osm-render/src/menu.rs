@@ -473,6 +473,8 @@ const NXUX_TROUGH: f32 = 0.2847;
 /// Where the rise from there reaches flat.
 const NXUX_REST: f32 = 0.45;
 const NXUX_STAGGER_MS: f64 = 60.0;
+/// NXUX: the logo's lean (rad) per unit/ms of its slide (fastest ~1.33 units/ms on the slide out, so ~0.1 rad, ~6°).
+const NXUX_LEAN: f32 = 0.075;
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
 /// both start from the current position (pSprite). The `-over` sprite copies those moves, FadeIn(30) on hover, FadeOut(500) on leave.
@@ -1905,8 +1907,10 @@ impl Menu {
         }
         // logo (the shockwaves are in the back layer, see `draw`)
         let logo_a = self.logo_a.max(0.0);
-        blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, self.rot, (255, 255, 255), logo_a);
-        self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, self.rot, logo_a);
+        // NXUX: the logo leans away from where it's sliding, by how fast it's going (~6° at the slide out's fastest)
+        let rot = self.rot + if crate::nxux::on() { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 };
+        blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a);
+        self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, rot, logo_a);
         // ghost logo (second `menu-osu`, depth 0.981 above the logo): fades out and grows as the beat value v rises,
         // alpha OutQuad(v) from 0.4 (0.1 in kiai) to 0 times the smoothed level, scale OutQuad(v) from 1.05 + pop to 1.08 + pop, additive in kiai.
         // Its alpha is set absolutely every frame, so the exit fade does not apply (the rotation does).
@@ -1914,12 +1918,12 @@ impl Menu {
         let ga = if self.kiai { 0.1 } else { 0.4 } * (1.0 - e) * self.ghost_level;
         let gs = 1.05 + self.pop + 0.03 * e;
         // (MyPcSucks: bypassed)
-        if !self.my_pc_sucks && !self.floating.draw_copy(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * gs, self.rot, ga, self.kiai) {
-            crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai)
+        if !self.my_pc_sucks && !self.floating.draw_copy(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * gs, rot, ga, self.kiai) {
+            crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, rot, (255, 255, 255), ga, self.kiai)
         }
         // Triangles Reloaded: the logo's own flash
         if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::intro_triangles::FLASH_MS) {
-            crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, self.rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
+            crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
         }
     }
 }
