@@ -14,6 +14,7 @@
 //! - the crash sound and the test crash key (Ctrl + ` held 7 s) (`show_crash`, `Ctx` update in the game binary)
 //! - the crash window's "osmium!" texts and its link to osmium's issue tracker: stable's "osu!" texts and bug forum (`crash.rs`)
 //! - the options panel's "osmium! / based on <build>" block: stable's build line (`options.rs`, `Kind::Version`)
+//! - the star before each osmium!-only option's label outside the Special, Add-ons and sign-in sections (`Item::special`): only on options that are themselves extras, so none show with it off (`options.rs`)
 //! - F2 in song select picking a map at once: it rolls, like the Random button (`select.rs`)
 //! - osu!(lazer) skin layouts (`MainHUDComponents.json`) placing the HUD items, and their "Use lazer skin layouts" option: stable's placement (`hud_layout`)
 //! - closing the window during the welcome sequence quitting at once: the Exit waits for the intro (`run_menu`)

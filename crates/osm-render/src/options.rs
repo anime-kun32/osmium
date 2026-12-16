@@ -16,6 +16,8 @@ const PINK: [u8; 3] = [236, 117, 140];
 const BLUE: [u8; 3] = [34, 153, 187];
 const YELLOW: [u8; 3] = [255, 198, 23];
 const WHITE: [u8; 3] = [255, 255, 255];
+/// room the star before an osmium!-only option's label takes (`Item::special`)
+const STAR_W: f32 = 14.0;
 /// every panel background is (8,8,8)
 const DARK: [f32; 3] = [8.0; 3];
 /// content column width / element width
@@ -153,6 +155,8 @@ struct Item {
     nub: (f32, f64), pending: Option<f64>,
     /// an add-on's row: the settings button at its end, opening the overlay of its settings group (None: greyed out, nothing to set)
     gear: Option<Option<usize>>,
+    /// an osmium!-only option outside the Special, Add-ons and sign-in sections: a star before its label
+    special: bool,
 }
 
 /// The add-on settings overlay: the group it lists, when it opened, the panel's own scroll (the overlay scrolls in its place).
@@ -487,7 +491,7 @@ impl Tree<'_> {
     fn push(&mut self, kind: Kind, label: String, terms: Vec<String>) -> usize {
         let parent = match kind { Kind::Section { .. } | Kind::Version => None, Kind::Sub => self.sec, _ => self.sub };
         let terms = terms.into_iter().chain([label.clone()]).map(|t| t.to_lowercase()).collect();
-        self.items.push(Item { kind, label, terms, parent, hidden: false, off: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None, gear: None });
+        self.items.push(Item { kind, label, terms, parent, hidden: false, off: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None, gear: None, special: false });
         self.items.len() - 1
     }
     /// `icon_name`: the icon's name, also a search term in stable
@@ -512,6 +516,8 @@ impl Tree<'_> {
     fn opts(&self, o: &[(&str, &str)]) -> Vec<(String, String)> { o.iter().map(|&(t, v)| (self.l(t), v.to_string())).collect() }
     fn button(&mut self, label: &str, colour: [u8; 3]) { let l = self.l(label); self.push(Kind::Button { colour }, l, vec![label.into()]); }
     fn label(&mut self, text: String, colour: [u8; 3], hidden: bool) { let i = self.push(Kind::Label { colour }, text, vec![]); self.items[i].hidden = hidden }
+    /// marks the last item an osmium!-only option (`Item::special`)
+    fn star(&mut self) { self.items.last_mut().unwrap().special = true }
     fn field(&mut self, label: &str, which: usize) { let l = self.l(label); self.push(Kind::Field { which }, l, vec![label.into()]); }
 }
 
@@ -653,9 +659,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.check("Options_ReduceDroppedFrames", "ForceFrameFlush", false);
     t.check("Options_DetectPerformanceIssues", "DetectPerformanceIssues", true);
     // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
-    if crate::extras::enabled() { t.drop("Threading mode:", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]) }
+    if crate::extras::enabled() { t.drop("Threading mode:", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]); t.star() }
     // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
-    if crate::extras::enabled() { t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true) }
+    if crate::extras::enabled() { t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true); t.star() }
     adv_sub!("Options_Graphics_ScreenResolution", &[]);
     t.drop_late("Options_Graphics_SelectResolution", "", "", vec![]);
     t.check("Options_Graphics_Fullscreen", "Fullscreen", true);
@@ -673,7 +679,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("Options_Graphics_Detail", &[], false);
     t.check("Options_Graphics_Snaking", "SnakingSliders", true);
     // osmium's own: slider bodies shrink behind the ball on their last pass
-    if crate::extras::enabled() { t.check_lit("Snaking out sliders", "Sliders gradually snake in behind the slider ball on its last pass.", "SnakingOutSliders", false) }
+    if crate::extras::enabled() { t.check_lit("Snaking out sliders", "Sliders gradually snake in behind the slider ball on its last pass.", "SnakingOutSliders", false); t.star() }
     for (l, k, d) in [("Options_Graphics_Video", "Video", true), ("Options_Graphics_Storyboards", "ShowStoryboard", true), ("Options_Graphics_Combo", "ComboBurst", false),
         ("Options_Graphics_HitLighting", "HitLighting", true), ("Options_Graphics_Shader", "Shaders", false), ("Options_Graphics_Softening", "BloomSoftening", false)] { t.check(l, k, d) }
     let o = t.opts(&[("Options_Graphics_Screenshot1", "Png"), ("Options_Graphics_Screenshot2", "Jpg")]);
@@ -681,9 +687,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("Options_Graphics_Menu", &[], false);
     for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
     // osmium's own
-    if crate::addons::supported() { t.check_lit("Animated cookie", "Light plays across the cookie while triangles drift around inside it.", "LogoAnimation", true) }
+    if crate::addons::supported() { t.check_lit("Animated cookie", "Light plays across the cookie while triangles drift around inside it.", "LogoAnimation", true); t.star() }
     // osmium's own: osu!(lazer)'s Welcome or Triangles intro (or osmium's take on the latter) instead of stable's (its files are fetched from osu-resources when chosen)
-    if crate::extras::enabled() { t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]) }
+    if crate::extras::enabled() { t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]); t.star() }
     // and a beatmap's song for the Triangles ones instead of their own track
     // (cfg IntroTrack: picked in a Jump To window the game opens over the panel); only with a Triangles intro, the ones that use it
     if crate::extras::enabled() && matches!(cfg.str("IntroSequence"), Some("Triangles" | "Triangles Reloaded")) {
@@ -692,6 +698,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         let song = cfg.str("IntroTrack").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().to_string()).filter(|s| !s.is_empty());
         let label = song.map_or("Select intro track...".to_string(), |s| if s.chars().count() > 34 { format!("{}...", s.chars().take(34).collect::<String>().trim_end()) } else { s });
         t.push(Kind::Button { colour: BLUE }, label, vec!["intro:song".into()]);
+        t.star();
     }
     let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
     t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
@@ -709,11 +716,12 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.slider("Options_ScoreMeterScale", "ScoreMeterScale", 1.0, 0.5, 5.0, false, true, "x");
     for (l, k, d) in [("Options_KeyOverlay", "KeyOverlay", false), ("Options_Gameplay_Hidden_Approach", "HiddenShowFirstApproach", true), ("Options_ScaleManiaSpeedWithBPM", "ManiaSpeedBPMScale", false), ("Options_UsePerBeatmapManiaSpeed", "UsePerBeatmapManiaSpeed", false)] { t.check(l, k, d) }
     // osmium's own: hit circles vanish at once when hit
-    if crate::extras::enabled() { t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false) }
+    if crate::extras::enabled() { t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false); t.star() }
     // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
     if crate::extras::enabled() {
         // (greyed out where no screen brightness can be controlled)
         t.slider("Hit object brightness:", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%");
+        t.star();
     }
     t.sub("Options_SongSelect", &["difficulty"], false);
     let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
@@ -746,10 +754,10 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true, "x");
     t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
     // osmium's own: the cursor trail can be turned off (stable always draws the skin's)
-    if crate::extras::enabled() { t.check_lit("Cursor trail", "Shows the trail that follows the cursor.", "CursorTrail", true) }
+    if crate::extras::enabled() { t.check_lit("Cursor trail", "Shows the trail that follows the cursor.", "CursorTrail", true); t.star() }
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
     // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
-    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Places the in-game interface where the skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true) }
+    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Places the in-game interface where the skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true); t.star() }
 
     t.section("Options_TabInput", 0xf11b, "gamepad");
     t.sub("Options_Input_Mouse", &[], false);
@@ -1385,7 +1393,18 @@ impl Options {
     }
 
     /// A checkbox label's wrap width: an add-on row leaves room for its settings button.
-    fn check_wrap(&self, i: usize) -> f32 { if self.items[i].gear.is_some() { ELEM - 16.0 - GEAR_W } else { ELEM - 16.0 } }
+    fn check_wrap(&self, i: usize) -> f32 { (if self.items[i].gear.is_some() { ELEM - 16.0 - GEAR_W } else { ELEM - 16.0 }) - self.star_w(i) }
+
+    /// Room the star before an osmium!-only option's label takes.
+    fn star_w(&self, i: usize) -> f32 { if self.items[i].special { STAR_W } else { 0.0 } }
+
+    /// The star before an osmium!-only option's label (`Item::special`), its top at `y`; returns the room it takes.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_star(&mut self, cv: &mut Canvas, j: usize, x: f32, y: f32, a: f32, r: f32, h: f32) -> f32 {
+        if !self.items[j].special { return 0.0 }
+        if let Some(img) = self.text(Face::Awesome, "\u{f005}", 14.0, h, None) { self.put(cv, img, x, y - 1.0, 0.0, WHITE, a, r) }
+        STAR_W
+    }
 
     /// Whether virtual x `mx` is on item `j`'s settings button.
     fn on_gear(&self, j: usize, mx: f32) -> bool { self.items[j].gear.is_some() && mx >= 40.0 + self.items[j].x + ELEM - GEAR_W }
@@ -1393,14 +1412,14 @@ impl Options {
     /// slider bar start x and width (virtual)
     fn bar_geom(&mut self, j: usize, h: f32) -> (f32, f32) {
         let label = self.items[j].label.clone();
-        let lw = self.tsize(Face::Light, &label, 12.0, h, None).0;
+        let lw = self.tsize(Face::Light, &label, 12.0, h, None).0 + self.star_w(j);
         (40.0 + self.items[j].x + lw + 5.0, ELEM - lw - 5.0)
     }
 
     /// dropdown box x, top (content coordinates), width
     fn drop_geom(&mut self, j: usize, h: f32) -> (f32, f32, f32) {
         let label = self.items[j].label.clone();
-        let lw = self.tsize(Face::Light, &label, 12.0, h, None).0;
+        let lw = self.tsize(Face::Light, &label, 12.0, h, None).0 + self.star_w(j);
         (40.0 + self.items[j].x + lw + 5.0, self.items[j].y, ELEM - lw - 5.0)
     }
 
@@ -1833,7 +1852,11 @@ impl Options {
                 let pop = if self.items[j].t_click == f64::MIN { 1.0 } else if on { 1.2 - 0.2 * e } else { 0.8 + 0.2 * e };
                 if let Some(t) = &self.tex { Self::tex(cv, if on { &t.full } else { &t.empty }, x + 8.0, y + ih / 2.0, 0.8 * pop, None, PINK, a, r) }
                 let wrap = self.check_wrap(j);
-                if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(wrap)) { let th = img.h as f32 / r; self.put(cv, img, x + 16.0, y + ih / 2.0 - th / 2.0, 0.0, WHITE, a, r) }
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(wrap)) {
+                    let ty = y + ih / 2.0 - img.h as f32 / r / 2.0;
+                    let sw = self.draw_star(cv, j, x + 16.0, ty, a, r, h);
+                    self.put(cv, img, x + 16.0 + sw, ty, 0.0, WHITE, a, r)
+                }
                 // an add-on row's settings button: lit while hovered, greyed out when the add-on has nothing to set
                 if let Some(g) = self.items[j].gear {
                     let lit = self.hover == Some(j) && self.on_gear(j, self.prev_mouse.0 / r);
@@ -1846,7 +1869,8 @@ impl Options {
             }
             Kind::Slider { min, max, .. } => {
                 let (min, max) = (*min, *max);
-                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
+                let sw = self.draw_star(cv, j, x, y, a, r, h);
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x + sw, y, 0.0, WHITE, a, r) }
                 let (bx, bw) = self.bar_geom(j, h);
                 let frac = ((self.value(j) - min) / (max - min)) as f32;
                 // the nub moves over 100 ms (ease out)
@@ -1862,7 +1886,8 @@ impl Options {
             Kind::Drop { key, def, opts, .. } => {
                 let v = if key.is_empty() || *key == ACCOUNT { def.clone() } else { self.cfg.str(key).unwrap_or(def).to_string() };
                 let cur = opts.iter().find(|o| o.1 == v).map_or(v, |o| o.0.clone());
-                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
+                let sw = self.draw_star(cv, j, x, y, a, r, h);
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x + sw, y, 0.0, WHITE, a, r) }
                 let (x0, _, lw) = self.drop_geom(j, h);
                 // header: (0,0,0,128) box 15 high, corners rounded 5 (× H/768 px), (187,17,119) while hovered; 13 pt text; chevron at the right
                 let hovered = self.hover == Some(j);
@@ -1888,7 +1913,12 @@ impl Options {
                     Self::tex(cv, &t.b_mid, x + ELEM / 2.0, y + 10.0, s(&t.b_mid), Some(ELEM - lw - rw), col, a, r);
                     Self::tex(cv, &t.b_right, x + ELEM - rw / 2.0, y + 10.0, sr, None, col, a, r);
                 }
-                if let Some(img) = self.text(Face::Regular, &label, 12.0, h, None) { let th = img.h as f32 / r; self.put(cv, img, x + ELEM / 2.0, y + 10.0 - th / 2.0, 0.5, WHITE, a, r) }
+                if let Some(img) = self.text(Face::Regular, &label, 12.0, h, None) {
+                    let (tw, th) = (img.w as f32 / r, img.h as f32 / r);
+                    // the star and the text centred together
+                    let sw = self.draw_star(cv, j, x + ELEM / 2.0 - (tw + self.star_w(j)) / 2.0, y + 10.0 - th / 2.0, a, r, h);
+                    self.put(cv, img, x + ELEM / 2.0 + sw / 2.0, y + 10.0 - th / 2.0, 0.5, WHITE, a, r)
+                }
             }
             Kind::Label { colour } => { let c = *colour; if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(ELEM)) { self.put(cv, img, x, y, 0.0, c, a, r) } }
             Kind::Field { which } => {
@@ -1896,7 +1926,8 @@ impl Options {
                 // one; bold 12 pt text (the password as '*'), the caret after the text before it
                 let which = *which;
                 let lh = ih / 2.0 - 2.5;
-                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
+                let sw = self.draw_star(cv, j, x, y, a, r, h);
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x + sw, y, 0.0, WHITE, a, r) }
                 let focused = self.focus == Some(which);
                 let (bg_a, border) = if focused { (200.0, [255; 3]) } else { (80.0, [180; 3]) };
                 crate::collections::boxed(cv, [x, y + lh + 5.0, 239.0, lh], [50; 3], bg_a / 255.0, border, 2.0, a, r);
@@ -2290,6 +2321,20 @@ mod tests {
             o.rebuild();
             assert_eq!(has(&o), shown && crate::extras::enabled(), "{intro}");
         }
+    }
+
+    /// osmium!-only options outside the Special section get the star, stable's options and the Special section's don't.
+    #[test]
+    fn osmium_only_options_are_starred() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let o = Options::new(&inst, &skin, &b);
+        let starred = |key: &str| o.items.iter().any(|i| i.special && matches!(&i.kind, Kind::Check { key: k, .. } | Kind::Slider { key: k, .. } | Kind::Drop { key: k, .. } if *k == key));
+        assert!(!starred("SnakingSliders") && !starred("RenderFps"));
+        assert_eq!(starred("Instafade"), crate::extras::enabled());
     }
 
     /// The sign-in boxes: typing goes to the focused one, Enter hands over the username and the password's MD5 and empties the
