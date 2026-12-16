@@ -660,8 +660,6 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.check("Options_DetectPerformanceIssues", "DetectPerformanceIssues", true);
     // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
     if crate::extras::enabled() { t.drop("Threading mode:", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]); t.star() }
-    // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
-    if crate::extras::enabled() { t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true); t.star() }
     adv_sub!("Options_Graphics_ScreenResolution", &[]);
     t.drop_late("Options_Graphics_SelectResolution", "", "", vec![]);
     t.check("Options_Graphics_Fullscreen", "Fullscreen", true);
@@ -686,20 +684,6 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.drop("Options_Graphics_Screenshot", "ScreenshotFormat", "Jpg", o);
     t.sub("Options_Graphics_Menu", &[], false);
     for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
-    // osmium's own
-    if crate::addons::supported() { t.check_lit("Animated cookie", "Light plays across the cookie while triangles drift around inside it.", "LogoAnimation", true); t.star() }
-    // osmium's own: osu!(lazer)'s Welcome or Triangles intro (or osmium's take on the latter) instead of stable's (its files are fetched from osu-resources when chosen)
-    if crate::extras::enabled() { t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]); t.star() }
-    // and a beatmap's song for the Triangles ones instead of their own track
-    // (cfg IntroTrack: picked in a Jump To window the game opens over the panel); only with a Triangles intro, the ones that use it
-    if crate::extras::enabled() && matches!(cfg.str("IntroSequence"), Some("Triangles" | "Triangles Reloaded")) {
-        // the button is named after the picked song: its folder without the set's number
-        // shortcut: a long name is cut by its letters (34), not by its width; measure it if one still overflows the button
-        let song = cfg.str("IntroTrack").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().to_string()).filter(|s| !s.is_empty());
-        let label = song.map_or("Select intro track...".to_string(), |s| if s.chars().count() > 34 { format!("{}...", s.chars().take(34).collect::<String>().trim_end()) } else { s });
-        t.push(Kind::Button { colour: BLUE }, label, vec!["intro:song".into()]);
-        t.star();
-    }
     let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
     t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
     t.sub("Options_SongSelect", &[], false);
@@ -715,14 +699,6 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.drop("Options_TabSkin_ScoreMeter", "ScoreMeter", "Error", o);
     t.slider("Options_ScoreMeterScale", "ScoreMeterScale", 1.0, 0.5, 5.0, false, true, "x");
     for (l, k, d) in [("Options_KeyOverlay", "KeyOverlay", false), ("Options_Gameplay_Hidden_Approach", "HiddenShowFirstApproach", true), ("Options_ScaleManiaSpeedWithBPM", "ManiaSpeedBPMScale", false), ("Options_UsePerBeatmapManiaSpeed", "UsePerBeatmapManiaSpeed", false)] { t.check(l, k, d) }
-    // osmium's own: hit circles vanish at once when hit
-    if crate::extras::enabled() { t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false); t.star() }
-    // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
-    if crate::extras::enabled() {
-        // (greyed out where no screen brightness can be controlled)
-        t.slider("Hit object brightness:", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%");
-        t.star();
-    }
     t.sub("Options_SongSelect", &["difficulty"], false);
     let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
     t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false, &stars);
@@ -756,8 +732,6 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     // osmium's own: the cursor trail can be turned off (stable always draws the skin's)
     if crate::extras::enabled() { t.check_lit("Cursor trail", "Shows the trail that follows the cursor.", "CursorTrail", true); t.star() }
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
-    // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
-    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Places the in-game interface where the skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true); t.star() }
 
     t.section("Options_TabInput", 0xf11b, "gamepad");
     t.sub("Options_Input_Mouse", &[], false);
@@ -797,9 +771,36 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
 
     if crate::addons::supported() { addons_section(&mut t) }
 
-    // osmium's own section, Special: the defaults of a replay's video export (the replay screen's Export button, `osmium --render`)
+    // osmium's own section, Special: options neither stable nor osu!(lazer) has, then the defaults of a replay's video export (the replay screen's Export button, `osmium --render`)
     if crate::extras::enabled() {
         t.section("Special", 0xf005, "star");
+        // (stable's section order: Graphics, Main menu, Gameplay, Skin)
+        t.sub("Options_TabGraphics", &[], false);
+        // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
+        t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true);
+        t.sub("Options_Graphics_Menu", &[], false);
+        // osmium's own
+        if crate::addons::supported() { t.check_lit("Animated cookie", "Light plays across the cookie while triangles drift around inside it.", "LogoAnimation", true) }
+        // osmium's own: osu!(lazer)'s Welcome or Triangles intro (or osmium's take on the latter) instead of stable's (its files are fetched from osu-resources when chosen)
+        t.drop("Intro sequence:", "IntroSequence", "Circles", vec![("Circles".into(), "Circles".into()), ("Welcome".into(), "Welcome".into()), ("Triangles".into(), "Triangles".into()), ("Triangles Reloaded".into(), "Triangles Reloaded".into())]);
+        // and a beatmap's song for the Triangles ones instead of their own track
+        // (cfg IntroTrack: picked in a Jump To window the game opens over the panel); only with a Triangles intro, the ones that use it
+        if matches!(cfg.str("IntroSequence"), Some("Triangles" | "Triangles Reloaded")) {
+            // the button is named after the picked song: its folder without the set's number
+            // shortcut: a long name is cut by its letters (34), not by its width; measure it if one still overflows the button
+            let song = cfg.str("IntroTrack").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().to_string()).filter(|s| !s.is_empty());
+            let label = song.map_or("Select intro track...".to_string(), |s| if s.chars().count() > 34 { format!("{}...", s.chars().take(34).collect::<String>().trim_end()) } else { s });
+            t.push(Kind::Button { colour: BLUE }, label, vec!["intro:song".into()]);
+        }
+        t.sub("Options_TabGameplay", &[], false);
+        // osmium's own: hit circles vanish at once when hit
+        t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false);
+        // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
+        // (greyed out where no screen brightness can be controlled)
+        t.slider("Hit object brightness:", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%");
+        t.sub("Options_TabSkin", &[], false);
+        // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
+        t.check_lit("Use lazer skin layouts", "Places the in-game interface where the skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true);
         t.sub("Video export", &["render", "record", "replay", "video"], false);
         let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
         t.drop("Resolution:", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
@@ -2334,7 +2335,8 @@ mod tests {
         let o = Options::new(&inst, &skin, &b);
         let starred = |key: &str| o.items.iter().any(|i| i.special && matches!(&i.kind, Kind::Check { key: k, .. } | Kind::Slider { key: k, .. } | Kind::Drop { key: k, .. } if *k == key));
         assert!(!starred("SnakingSliders") && !starred("RenderFps"));
-        assert_eq!(starred("Instafade"), crate::extras::enabled());
+        assert_eq!(starred("SnakingOutSliders"), crate::extras::enabled());
+        assert!(!starred("Instafade"));
     }
 
     /// The sign-in boxes: typing goes to the focused one, Enter hands over the username and the password's MD5 and empties the
