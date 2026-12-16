@@ -2075,6 +2075,8 @@ impl Options {
         let slide = crate::nxux::on().then(|| 1.0 - self.w / (COL + 1.0));
         let (real_w, real_a) = (self.w, self.a);
         if let Some(k) = slide {
+            // NXUX: and turned away a little, its left side going back
+            crate::nxux::turn_behind(cv, 1.0 - k);
             (self.w, self.a) = (COL + 1.0, 1.0);
             let edge = 314.0 * (1.0 - k) * r;
             cv.rect(edge, 0.0, cv.w as f32, h, [0.0; 3], 0.5 * (1.0 - k), false);

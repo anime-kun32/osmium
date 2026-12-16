@@ -33,6 +33,9 @@ pub enum Cmd {
     Merge { alpha: f32, additive: bool },
     /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUX's panels; 0: none).
     Blur(f32),
+    /// Everything drawn so far redrawn in perspective onto these screen corners (top-left, top-right, bottom-right, bottom-left of
+    /// the frame), over black (NXUX's turned screen behind Options).
+    Warp([(f32, f32); 4]),
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
@@ -52,6 +55,28 @@ pub fn quad_map(q: [(f32, f32); 4]) -> [f32; 8] {
     let den = dx1 * dy2 - dx2 * dy1;
     let (g, h) = if den == 0.0 { (0.0, 0.0) } else { ((sx * dy2 - dx2 * sy) / den, (dx1 * sy - sx * dy1) / den) };
     [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h]
+}
+
+/// `quad_map`'s map backwards: the screen point (x, y) to the unit square's (s, t) (its adjugate).
+pub fn quad_unmap(q: [(f32, f32); 4]) -> impl Fn(f32, f32) -> (f32, f32) {
+    let [a, b, c, d, e, f, g, hh] = quad_map(q);
+    let inv = [e - f * hh, c * hh - b, b * f - c * e, f * g - d, a - c * g, c * d - a * f, d * hh - e * g, b * g - a * hh, a * e - b * d];
+    move |x, y| { let den = inv[6] * x + inv[7] * y + inv[8]; ((inv[0] * x + inv[1] * y + inv[2]) / den, (inv[3] * x + inv[4] * y + inv[5]) / den) }
+}
+
+/// A `w` x `h` 0xRRGGBB frame read between pixels at (x, y) px, edges clamped.
+fn bilinear(buf: &[u32], (w, h): (usize, usize), x: f32, y: f32) -> u32 {
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |i: f32, j: f32| buf[(j.clamp(0.0, h as f32 - 1.0) as usize) * w + i.clamp(0.0, w as f32 - 1.0) as usize];
+    let (p, q, r, s) = (at(x0, y0), at(x0 + 1.0, y0), at(x0, y0 + 1.0), at(x0 + 1.0, y0 + 1.0));
+    let ch = |sh: u32| {
+        let c = |v: u32| (v >> sh & 255) as f32;
+        let v = (c(p) * (1.0 - fx) + c(q) * fx) * (1.0 - fy) + (c(r) * (1.0 - fx) + c(s) * fx) * fy;
+        (v.round() as u32) << sh
+    };
+    ch(16) | ch(8) | ch(0)
 }
 
 /// Where `quad_map`'s map puts (s, t).
@@ -95,7 +120,7 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -110,7 +135,7 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Warp(_) | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -216,6 +241,14 @@ impl Canvas {
                     blur(&mut b, (w, h), *s);
                     let [x0, y0, x1, y1] = clip.map(|v| v.round().max(0.0) as usize);
                     for y in y0..y1.min(h) { let (a, z) = (y * w + x0.min(w), y * w + x1.min(w)); if a < z { buf[a..z].copy_from_slice(&b[a..z]) } }
+                }
+                Cmd::Warp(q) => {
+                    let src = std::mem::replace(&mut buf, vec![0; w * h]);
+                    let inv = quad_unmap(*q);
+                    for y in 0..h { for x in 0..w {
+                        let (s, t) = inv(x as f32 + 0.5, y as f32 + 0.5);
+                        if (0.0..1.0).contains(&s) && (0.0..1.0).contains(&t) { buf[y * w + x] = bilinear(&src, (w, h), s * w as f32, t * h as f32) }
+                    } }
                 }
                 Cmd::Hold { additive } => { held = buf.clone(); if *additive { buf.fill(0) } }
                 Cmd::Merge { alpha, additive } => for (d, s) in buf.iter_mut().zip(&held) {
@@ -427,6 +460,22 @@ mod tests {
         c.cmds.pop();
         c.cmds.push(Cmd::Blur(0.0));
         assert_eq!(c.raster(), sharp);
+    }
+
+    /// A warp onto the frame's own corners leaves it as it was; onto its right half, squeezes it there over black.
+    #[test]
+    fn warp_redraws_the_frame() {
+        let mut c = Canvas::new(8, 4, 0);
+        c.rect(0.0, 0.0, 4.0, 4.0, [255.0, 0.0, 0.0], 1.0, false);
+        let flat = c.raster();
+        c.cmds.push(Cmd::Warp([(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)]));
+        assert_eq!(c.raster(), flat);
+        c.cmds.pop();
+        c.cmds.push(Cmd::Warp([(4.0, 0.0), (8.0, 0.0), (8.0, 4.0), (4.0, 4.0)]));
+        let b = c.raster();
+        assert_eq!(b[0], 0);
+        assert_eq!(b[4] >> 16 & 255, 255);
+        assert_eq!(b[7], 0);
     }
 
     /// A clipped blur (NXUX's panels) leaves the frame outside the clip as it was.

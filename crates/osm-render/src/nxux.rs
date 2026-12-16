@@ -1,5 +1,5 @@
 //! NXUX, osmium's interface refresh (Options > Special > Graphics > "NXUX", cfg Nxux, off by default; never with `LEGACY=1`).
-//! So far: panels (Options, chat) blur what's behind them; Options' sliders and dropdowns get a reset button at their right end (`options.rs`).
+//! So far: panels (Options, chat) blur what's behind them; Options' sliders and dropdowns get a reset button at their right end (`options.rs`). What's behind Options turns away a little as it opens.
 use crate::draw::{Canvas, Cmd};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -19,4 +19,15 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
     if fade { cv.cmds.push(Cmd::Hold { additive: false }) }
     cv.cmds.extend([Cmd::Clip(Some([x0, y0, x1, y1])), Cmd::Blur(sigma), Cmd::Clip(None)]);
     if fade { cv.cmds.push(Cmd::Merge { alpha, additive: false }) }
+}
+
+/// What's drawn so far turned about the screen's vertical centre line by `open` x 8°, its left side going away (the screen behind
+/// Options as the panel comes in), seen from 2 screen heights away, over black.
+pub fn turn_behind(cv: &mut Canvas, open: f32) {
+    if !on() || open <= 0.0 { return }
+    let (w, h) = (cv.w as f32, cv.h as f32);
+    let (sin, cos) = (open * 8f32.to_radians()).sin_cos();
+    let eye = 2.0 * h;
+    let at = |x: f32, y: f32| { let dx = x - w / 2.0; let k = eye / (eye - dx * sin); (w / 2.0 + dx * cos * k, h / 2.0 + (y - h / 2.0) * k) };
+    cv.cmds.push(Cmd::Warp([at(0.0, 0.0), at(w, 0.0), at(w, h), at(0.0, h)]));
 }

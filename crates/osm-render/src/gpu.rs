@@ -818,6 +818,17 @@ impl Gpu {
                         for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                     } }
                 }
+                Cmd::Warp(quad) => {
+                    // the frame's copy in perspective: a grid of small flat pieces (the copy's row 0 is the bottom of the screen: flip v)
+                    let (m, n) = (crate::draw::quad_map(*quad), 16usize);
+                    let q = |s: f32, t: f32| { let (x, y) = crate::draw::quad_at(&m, s, t); [x, y, 1.0, 1.0, 1.0, 1.0, s, 1.0 - t] };
+                    ops.push(Op::Warp { first: (verts.len() / 8) as i32, count: (6 * n * n) as i32 });
+                    for j in 0..n { for i in 0..n {
+                        let (s0, t0, s1, t1) = (i as f32 / n as f32, j as f32 / n as f32, (i + 1) as f32 / n as f32, (j + 1) as f32 / n as f32);
+                        let (a, b, c, d) = (q(s0, t0), q(s1, t0), q(s1, t1), q(s0, t1));
+                        for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                    } }
+                }
                 Cmd::Dodge { rgb, alpha } => if *alpha > 0.0 {
                     // a whole-target quad in clip space, like the blur's
                     let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -912,6 +923,19 @@ impl Gpu {
                         state = (None, None, None);
                     },
                     Op::Blur { sigma, first } => { self.blur(w, h, *sigma, *first); state = (None, None, None) }
+                    Op::Warp { first, count } => {
+                        let copy = self.copy_frame(w, h);
+                        let gl = &self.gl;
+                        gl.disable(glow::SCISSOR_TEST);
+                        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                        gl.clear(glow::COLOR_BUFFER_BIT);
+                        gl.use_program(Some(self.p2.id));
+                        gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(copy));
+                        gl.draw_arrays(glow::TRIANGLES, *first, *count);
+                        self.apply_clip();
+                        state = (None, None, None);
+                    }
                     Op::Dodge { rgb, alpha, first } => { self.dodge(w, h, *rgb, *alpha, *first); state = (None, None, None) }
                     Op::Reveal { tex, progress, soft, first, count } => if let Some((p, u)) = &self.reveal {
                         gl.use_program(Some(p.id));
@@ -1307,6 +1331,8 @@ enum Op<'a> {
     Blur { sigma: f32, first: i32 },
     /// colour-dodge what's drawn so far (`Cmd::Dodge`), its clip-space quad at vertex `first`
     Dodge { rgb: [f32; 3], alpha: f32, first: i32 },
+    /// `Cmd::Warp`: the frame's copy as `count` vertices from `first`
+    Warp { first: i32, count: i32 },
     /// `Cmd::Reveal`: its quad at vertex `first`
     Reveal { tex: glow::Texture, progress: f32, soft: f32, first: i32, count: i32 },
 }
