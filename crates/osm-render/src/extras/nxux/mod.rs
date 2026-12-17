@@ -41,7 +41,7 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
     if fade { cv.cmds.push(Cmd::Merge { alpha, additive: false }) }
 }
 
-/// What's drawn so far turned on a hinge at its right edge, its left side going away, so that its left edge lands at `left` px (the
+/// What's drawn so far turned about its centre, its left side going away and its right side coming closer, so that its left edge lands at `left` px (the
 /// screen behind Options, 30 units clear of the panel's right edge as it swings open), pushed back until its right edge is 85 units
 /// short of the top and bottom and moved right to leave a 30-unit gap there (`open` of each), seen from 2 screen heights in front of the screen's centre. Around it: the same
 /// screen flat, heavily blurred and darkened (`open` of each), and a soft shadow under it. `left` is the panel's width when open; the
@@ -55,12 +55,12 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, turn: f32, glide: f32, left: f32)
     // pushed back until the right edge is `tall` short of the top and bottom
     let (side, tall) = (|op: f32| 30.0 * unit * op, |op: f32| 85.0 * unit * op);
     let back = |op: f32| eye * (h / (h - 2.0 * tall(op)) - 1.0);
-    // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
+    // turned about its centre: a point `dx` from it (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
     // (`top`, `bottom`: the frame's top and bottom rows' heights in the screen's plane; the reflection is it flipped about the bottom)
     let place = |op: f32, ang: f32, top: f32, bottom: f32, glide: f32| {
         let (side, back) = (side(op), back(op));
         let (sin, cos) = ang.sin_cos();
-        let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
+        let at = |x: f32, y: f32| { let dx = x - w / 2.0; let k = eye / (eye + back - dx * sin); (w / 2.0 + dx * cos * k, h / 2.0 + (y - h / 2.0) * k) };
         let (right, centred) = (w - side - at(w, 0.0).0, w / 2.0 - (at(0.0, 0.0).0 + at(w, 0.0).0) / 2.0);
         let shift = centred + (right - centred) * glide;
         [at(0.0, top), at(w, top), at(w, bottom), at(0.0, bottom)].map(|(x, y)| (x + shift, y))
