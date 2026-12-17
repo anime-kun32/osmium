@@ -74,7 +74,14 @@ pub(super) fn nxux_fade_top(cmds: &mut [Cmd], top: f32, r: f32) {
     }
 }
 
-/// Black over `[x0, y0, x1, y1]` px, `a` at the left edge to 0 at the right (the sidebar's background at 0.5, the hover bar at 0.7).
+/// Black over `[x0, y0, x1, y1]` px, `a` at the left edge to `to` at the right (`to` < 1), times `fade` (the panel's alpha).
+pub(super) fn nxux_ramp2(cv: &mut Canvas, rect: [f32; 4], a: f32, to: f32, fade: f32) {
+    // a solid `to` under a ramp of (a - to) / (1 - to) composes to exactly a -> to
+    if to > 0.0 { cv.rect(rect[0], rect[1], rect[2], rect[3], [0.0; 3], to * fade, false) }
+    nxux_ramp(cv, rect, (a - to) / (1.0 - to) * fade)
+}
+
+/// Black over `[x0, y0, x1, y1]` px, `a` at the left edge to 0 at the right (the hover bar at 0.7).
 pub(super) fn nxux_ramp(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], a: f32) {
     static RAMP: std::sync::OnceLock<Arc<osm_assets::Image>> = std::sync::OnceLock::new();
     let img = RAMP.get_or_init(|| Arc::new(osm_assets::Image { w: 64, h: 1, rgba: (0..64).flat_map(|x| [0, 0, 0, (255.0 * (1.0 - (x as f32 + 0.5) / 64.0)).round() as u8]).collect() }));

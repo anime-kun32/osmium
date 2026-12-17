@@ -9,7 +9,7 @@ mod extras;
 use extras::{accounts_on, ACCOUNT, SERVER_NOTICE};
 #[path = "extras/nxux/options.rs"]
 mod nxux;
-use nxux::{nxux_fade_top, nxux_pill, nxux_ramp, nxux_slide};
+use nxux::{nxux_fade_top, nxux_pill, nxux_ramp, nxux_ramp2, nxux_slide};
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -1831,9 +1831,11 @@ impl Options {
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
         let bg_a = (a * 4.0).min(1.0);
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
-        // (NXUX: what's behind it blurred too)
-        if slide.is_some() { crate::extras::nxux::blur_behind(cv, [0.0, 0.0, 314.0 * r, h], bg_a) }
-        cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false);
+        // (NXUX: what's behind it blurred too, under a 0.75 -> 0 gradient right of the sidebar)
+        if slide.is_some() {
+            crate::extras::nxux::blur_behind(cv, [0.0, 0.0, 314.0 * r, h], bg_a);
+            nxux_ramp2(cv, [40.0 * r, 0.0, 314.0 * r, h], 0.75, 0.0, bg_a);
+        } else { cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false) }
         let clip_from = cv.cmds.len();
         // hover highlight bar: (8,8,8) α0.7, 274 × (h + 10), OutBack 140 ms to the row; fades in 100 / out 500
         let bar = self.bar_at(now);
@@ -1874,8 +1876,8 @@ impl Options {
         // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
         let side_from = cv.cmds.len();
         // login-only: the tabs' layer is at alpha 0, and their area (this background with it) isn't drawn at all
-        // (NXUX: a 0.5 -> 0 gradient to the right instead)
-        if !self.login_only { if slide.is_some() { nxux_ramp(cv, [0.0, 0.0, self.side * r, h], 0.5 * a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
+        // (NXUX: a 1 -> 0.75 gradient to the right instead)
+        if !self.login_only { if slide.is_some() { nxux_ramp2(cv, [0.0, 0.0, self.side * r, h], 1.0, 0.75, a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
         let (top, pitch) = side_rows(secs.len());

@@ -46,6 +46,6 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 pub fn push_behind(cv: &mut Canvas, dx: f32, dim: f32) {
     if !on() { return }
     let (w, h) = (cv.w as f32, cv.h as f32);
-    if dx.abs() >= 0.2 { cv.cmds.push(Cmd::Warp { quad: [(dx, 0.0), (w + dx, 0.0), (w + dx, h), (dx, h)], fade: None }) }
+    if dx.abs() >= 0.2 { cv.cmds.extend([Cmd::Keep { clear: true }, Cmd::Warp { quad: [(dx, 0.0), (w + dx, 0.0), (w + dx, h), (dx, h)], fade: None }]) }
     if dim > 0.0 { cv.rect(0.0, 0.0, w, h, [0.0; 3], dim, false) }
 }
