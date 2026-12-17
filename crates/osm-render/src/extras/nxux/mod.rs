@@ -58,8 +58,10 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, turn: f32, glide: f32, left: f32)
     // turned about its centre: a point `dx` from it (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
     // (`top`, `bottom`: the frame's top and bottom rows' heights in the screen's plane; the reflection is it flipped about the bottom)
     let place = |op: f32, ang: f32, top: f32, bottom: f32, glide: f32| {
-        let (side, back) = (side(op), back(op));
         let (sin, cos) = ang.sin_cos();
+        // (pushed back as it glides right, by as far as its right half came forward: it ends at the old height, its right edge
+        // `tall` short of the top and bottom)
+        let (side, back) = (side(op), back(op) + w / 2.0 * sin * glide);
         let at = |x: f32, y: f32| { let dx = x - w / 2.0; let k = eye / (eye + back - dx * sin); (w / 2.0 + dx * cos * k, h / 2.0 + (y - h / 2.0) * k) };
         let (right, centred) = (w - side - at(w, 0.0).0, w / 2.0 - (at(0.0, 0.0).0 + at(w, 0.0).0) / 2.0);
         let shift = centred + (right - centred) * glide;
