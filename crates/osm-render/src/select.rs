@@ -2335,6 +2335,8 @@ impl SongSelect {
         sides.push((cv.cmds.len(), DOWN)); // cookie, back button, user panel, buttons
         let cookie_from = cv.cmds.len();
         if let Some(c) = self.tex.cookie.clone() {
+            // (NXUX: no beat pulse at the title screen's end of the switch: it comes in (dies down) with it)
+            let beat = beat * nx.unwrap_or(1.0);
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
             let (x, y) = ((vw - 40.0) * r, 450.0 * r);
