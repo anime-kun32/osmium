@@ -2230,7 +2230,8 @@ impl SongSelect {
         // jumps to 500 and stable keeps updating the old screen until it is disposed, so every panel goes on easing from where
         // it is to its last target + 500 (x 0.95^frames, y 0.875^frames). The port runs no `update` then: ease here.
         let nx_out = self.nxux_leave.filter(|_| nx.is_some()).map(|t| (now - t).max(0.0));
-        let fade500 = out.map(|(dt, _)| dt).or(nx_out).map_or(1.0, |dt| 1.0 - (dt / 500.0).min(1.0) as f32);
+        // (NXUX's switch back to the title screen: over 250 ms)
+        let fade500 = out.map(|(dt, _)| dt).or(nx_out.map(|dt| dt * 2.0)).map_or(1.0, |dt| 1.0 - (dt / 500.0).min(1.0) as f32);
         if out.is_some() {
             let frames = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
             self.prev_t = self.prev_t.max(now);
