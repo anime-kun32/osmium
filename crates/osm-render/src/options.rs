@@ -9,7 +9,7 @@ mod extras;
 use extras::{accounts_on, ACCOUNT, SERVER_NOTICE};
 #[path = "extras/nxux/options.rs"]
 mod nxux;
-use nxux::{nxux_fade_top, nxux_pill, nxux_ramp, nxux_ramp2, nxux_slide};
+use nxux::{nxux_fade_top, nxux_pill, nxux_ramp_rev, nxux_ramp2, nxux_slide};
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -1831,10 +1831,15 @@ impl Options {
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
         let bg_a = (a * 4.0).min(1.0);
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
-        // (NXUX: what's behind it blurred too, under a 0.75 -> 0 gradient right of the sidebar)
-        if slide.is_some() {
+        // (NXUX: what's behind it blurred too, under a 0.75 -> 0 gradient right of the sidebar (cut off where the sidebar is, so the
+        // two never overlap as they slide at different speeds), and a soft shadow off its right edge)
+        if let Some(p) = slide {
             crate::extras::nxux::blur_behind(cv, [0.0, 0.0, 314.0 * r, h], bg_a);
+            let left = (p * self.side + (1.0 - p) * 314.0).max(40.0) * r;
+            cv.cmds.push(Cmd::Clip(Some([left, 0.0, 314.0 * r, h])));
             nxux_ramp2(cv, [40.0 * r, 0.0, 314.0 * r, h], 0.75, 0.0, bg_a);
+            cv.cmds.push(Cmd::Clip(None));
+            nxux_ramp2(cv, [314.0 * r, 0.0, 334.0 * r, h], 0.4, 0.0, bg_a);
         } else { cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false) }
         let clip_from = cv.cmds.len();
         // hover highlight bar: (8,8,8) α0.7, 274 × (h + 10), OutBack 140 ms to the row; fades in 100 / out 500
@@ -1843,8 +1848,8 @@ impl Options {
         let ba = if self.bar_fade.1 { fade } else { 1.0 - fade };
         if self.bar_fade.0 > f64::MIN && self.view.is_none() {
             let rect = [40.0 * r, (bar[0] - sy) * r, (40.0 + COL) * r, (bar[0] + bar[1] - sy) * r];
-            // (NXUX: fading out to the right)
-            if slide.is_some() { nxux_ramp(cv, rect, 0.7 * ba * a) } else { cv.rect(rect[0], rect[1], rect[2], rect[3], DARK, 0.7 * ba * a, false) }
+            // (NXUX: fading in to the right)
+            if slide.is_some() { nxux_ramp_rev(cv, rect, 0.7 * ba * a) } else { cv.rect(rect[0], rect[1], rect[2], rect[3], DARK, 0.7 * ba * a, false) }
         }
         for j in 0..self.items.len() { if self.items[j].h >= 0.0 && !self.in_view(j) { self.draw_item(cv, j, now, sy, a, h) } }
         // sticky header: scrolls up to 90 then stays; the bar under it darkens with the scroll (α min(0.5, scroll/90))
@@ -1876,7 +1881,8 @@ impl Options {
         // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
         let side_from = cv.cmds.len();
         // login-only: the tabs' layer is at alpha 0, and their area (this background with it) isn't drawn at all
-        // (NXUX: a 1 -> 0.75 gradient to the right instead)
+        // (NXUX: a 1 -> 0.75 gradient to the right instead, over what's behind blurred as it widens to show the names)
+        if !self.login_only && slide.is_some() { crate::extras::nxux::blur_behind(cv, [0.0, 0.0, self.side * r, h], a * ((self.side - 40.0) / 100.0).clamp(0.0, 1.0)) }
         if !self.login_only { if slide.is_some() { nxux_ramp2(cv, [0.0, 0.0, self.side * r, h], 1.0, 0.75, a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
