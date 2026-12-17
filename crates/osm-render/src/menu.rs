@@ -1522,7 +1522,7 @@ impl Menu {
                 cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: bx, cy: by, w: bw, h: bh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.bg_dark; 3], alpha, additive: false });
             }
         }
-        cv.backdrop = cv.cmds.len();
+        cv.backdrop = Some(bg.clone());
         // the logo / button layer's parallax (none during the intro stage); the welcome text and cover are in the intro layer, which has none
         let par = self.parallax(now, self.prev_mouse, (w, h));
         let (scx, scy) = (cx, cy);

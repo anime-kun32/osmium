@@ -47,12 +47,14 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
     for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(mid)[0].0 < left { lo = mid } else { hi = mid } }
     let quad = corners(lo);
     // behind it, the screen's background image (all of the screen when the screen doesn't mark one) blurred a lot and darkened
-    let bg = cv.backdrop;
-    cv.cmds.push(Cmd::Keep { clear: bg > 0 });
-    // at full brightness: the screen's own darkening (the title screen's, deeper while its menu is open) left out, so it doesn't change
-    let mut under = cv.cmds[..bg].to_vec();
-    for c in &mut under { if let Cmd::Sprite { tint, .. } = c { *tint = [1.0; 3] } }
-    cv.cmds.extend(under);
+    // (the image itself, cover-fit and centred at full brightness: no parallax, crossfade or darkening of the screen's own)
+    let bg = cv.backdrop.clone();
+    cv.cmds.push(Cmd::Keep { clear: bg.is_some() });
+    if let Some(img) = bg {
+        let s = (w / img.w as f32).max(h / img.h as f32);
+        let (iw, ih) = (img.w as f32 * s, img.h as f32 * s);
+        cv.cmds.push(Cmd::Sprite { img, cx: w / 2.0, cy: h / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+    }
     // a drop shadow: the screen's shape, a little lower, blurred with the backdrop so its edge is soft
     let drop = |(x, y): (f32, f32)| (x, y + 10.0 * unit * open);
     let [a, b, c, d] = quad.map(drop);

@@ -2173,7 +2173,7 @@ impl SongSelect {
             cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
             if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
         }
-        cv.backdrop = cv.cmds.len();
+        cv.backdrop = Some(bg.clone());
         if self.no_maps { self.draw_cursor(&mut cv, sprites, now, r); return cv }
         // the play mode's big icon in the middle (depth 0.12, additive, colour (255,255,255,70)): alpha (80 − 30·beat phase)/255
         // every frame, × the colour's alpha 70/255 (pSprite multiplies it when 0 < A < 255).
