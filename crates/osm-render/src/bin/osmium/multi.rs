@@ -132,6 +132,7 @@ pub(crate) fn run_lobby(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
     let has_map = |md5: &str| md5s.contains(md5);
     let (mut dark, parallax) = (bg.1, ctx.opts.borrow().cfg.bool("MenuParallax", true));
     let mut leaving: Option<MultiGoto> = None;
+    let mut hist: Vec<Input> = vec![];
     ctx.fade_in(win);
     while win.is_open() {
         win.update();
@@ -212,6 +213,9 @@ pub(crate) fn run_lobby(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
         let users = |id| ctx.multi_user(id);
         let blackness = if ctx.multi.borrow().status != Status::Lobby { 0.6 } else { 0.0 };
         lobby.draw(&mut cv, now, &matches, &users, blackness);
+        let (mx, my) = win.get_mouse_pos();
+        track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
+        osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, hh as f32 / 480.0, |x, y| (x, y));
         ctx.present(win, cv);
         ctx.limit(win);
     }
@@ -265,6 +269,7 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
     let mut mods_before: Option<i32> = None;
     let mut lib_gen = ctx.library_gen.get();
     let mut music_paused = false;
+    let mut hist: Vec<Input> = vec![];
     // an outdated copy of the match's map being updated (`DownloadMap`): the .osu downloads beside it
     let (up_tx, up_rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
     let mut updating = false;
@@ -502,6 +507,9 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
         draw_menu_bg(&mut cv, &bg.0, dark, parallax.then(|| win.get_mouse_pos()));
         ms.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
         ms.draw(&mut cv, now, &m, me(), &|id| ctx.multi_user(id));
+        let (mx, my) = win.get_mouse_pos();
+        track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
+        osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, hh as f32 / 480.0, |x, y| (x, y));
         // a missing panel thumbnail (stable's web sprite: b.ppy.sh/thumb/<set>l.jpg into Data/bt), renamed into place once whole
         if let Some((set, path)) = ms.thumb_request.take() {
             std::thread::spawn(move || {
