@@ -334,7 +334,7 @@ impl Ctx<'_> {
     /// With nothing imported, no changed folders and no full process asked for, Songs/' folder + file count is checked against the one
     /// osu!.db keeps: osu!.db's was 0: "Time to populate an empty database!" and a full process without asking; else the "A change was
     /// detected in your beatmaps folder while osu! was closed" notification (it doesn't process anything). The count then becomes the
-    /// stored one; imports add their new folders to it, deletions take theirs off (`save_db`).
+    /// stored one; deletions take theirs off (`save_db`). (osmium also stores the real count after a pass that imported or changed anything.)
     pub(crate) fn start_import(&self) {
         use osm_assets::import;
         use osm_render::select::rescan;
@@ -374,12 +374,13 @@ impl Ctx<'_> {
                 }
                 count = Some(n);
             }
-            let created = imported.iter().flatten().filter(|d| d.file_name().is_some_and(|f| !before_import.contains(f))).count() as i32;
+            // stable keeps its stored count when anything was imported or changed, so the next launch reports a change: osmium stores the real one
+            let after = if osm_render::extras::enabled() { listing().len() as i32 } else { stored };
             let full = (full || populate) && imported.is_none() && changed.is_empty();
             for d in imported.into_iter().flatten() { if !changed.contains(&d) { changed.push(d) } }
             if full && !populate && old.iter().map(Vec::len).sum::<usize>() > 1000 {
                 let _ = tx.send(ImportMsg::Ask);
-                if !ans_rx.recv().unwrap_or(false) { let _ = tx.send(ImportMsg::Done(old, None, stored + created)); return }
+                if !ans_rx.recv().unwrap_or(false) { let _ = tx.send(ImportMsg::Done(old, None, after)); return }
             }
             let before: std::collections::HashSet<PathBuf> = old.iter().flatten().map(|d| d.path.clone()).collect();
             let mut sets = old;
@@ -395,7 +396,7 @@ impl Ctx<'_> {
                 line(l("BeatmapManager_LoadedMaps").replace("{0}", &sets.iter().map(Vec::len).sum::<usize>().to_string()));
             }
             let last = osm_render::select::last_added(&before, &sets, &changed);
-            let _ = tx.send(ImportMsg::Done(sets, last, count.unwrap_or(stored + created)));
+            let _ = tx.send(ImportMsg::Done(sets, last, count.unwrap_or(after)));
         });
         *self.import_job.borrow_mut() = Some(ImportJob { rx, ans: Some(ans_tx), asked: false, worker });
     }
