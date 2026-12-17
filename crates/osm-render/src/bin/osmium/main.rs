@@ -443,6 +443,14 @@ impl Ctx<'_> {
         *self.preload.borrow_mut() = Some(Preload { menu: Some(std::thread::spawn(move || menu::MenuSprites::load(&s1, b, bg))),
             select: Some(std::thread::spawn(move || osm_render::select::SongSelect::load(&s2, b))), skin: (dir, hires) });
     }
+    /// NXUX: song select opens at once from the title screen (no black fade to load it under), so what it loads is loaded on another
+    /// thread while the title screen is up. Called every frame there; starts it again after a skin change.
+    fn preload_select_now(&self) {
+        let skin = (self.skin_dir.borrow().clone(), self.hires_applied.get());
+        if self.preload.borrow().as_ref().is_some_and(|p| p.select.is_some() && p.skin == skin) || cfg!(target_os = "cafe") { return }
+        let (b, s) = (self.builtin, SkinLookup { beatmap_dir: None, skin_dir: skin.0.clone(), builtin: self.builtin, hires: skin.1 });
+        *self.preload.borrow_mut() = Some(Preload { menu: None, select: Some(std::thread::spawn(move || osm_render::select::SongSelect::preload(&s, b))), skin });
+    }
     /// A part of the preload (waits for it to finish); None without one, or when the skin has changed since.
     fn preloaded<T>(&self, part: impl FnOnce(&mut Preload) -> Option<std::thread::JoinHandle<Option<T>>>) -> Option<T> {
         let mut p = self.preload.borrow_mut();

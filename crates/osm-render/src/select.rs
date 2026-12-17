@@ -961,6 +961,13 @@ impl SongSelect {
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         Some(Loaded { skin: Self::load_skin(skin, res), menu_bg: Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?), fonts })
     }
+    /// `load`, plus the fallback fonts the screen's texts first need (the ★, other scripts) warmed, so its first frames don't wait on
+    /// them (for loading it ahead of time, off the game thread).
+    pub fn preload(skin: &SkinLookup, res: &[&Resources]) -> Option<Loaded> {
+        let l = Self::load(skin, res)?;
+        if let Some(f) = l.fonts.get(&Face::Regular) { let _ = warm_fallback_fonts(f.clone(), vec![]).join(); }
+        Some(l)
+    }
     pub fn with(sets: Vec<Vec<Diff>>, Loaded { skin: SkinParts { tex, back, mut user }, menu_bg, fonts }: Loaded, start: usize) -> Option<Self> {
         let tex = tex?;
         user.pos = (0.0, 433.0);

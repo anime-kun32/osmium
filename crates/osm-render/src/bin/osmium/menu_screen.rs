@@ -254,6 +254,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         // the background import finished: its new maps can play here (stable's menu picks from the live list)
         if ctx.poll_import(win, None) { maps = menu::scan_maps(&ctx.inst.join("Songs")) }
         let dropped = win.take_dropped();
+        // NXUX: song select loads now, so opening it doesn't hitch
+        if osm_render::nxux::on() { ctx.preload_select_now() }
         let goto = ctx.open_files(win, &dropped, Screen::Menu);
         if goto == Goto::Select && !ctx.fading_out() { to_select(&m, now, (w, h)) }
         // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file
