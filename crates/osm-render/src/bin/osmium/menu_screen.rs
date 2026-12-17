@@ -565,7 +565,10 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                 let mut live = |now: f64, size: (usize, usize), mouse: (f32, f32), audio: &menu::Audio| {
                     if !std::mem::replace(&mut back_started, true) { m.reenter(now, true) }
                     m.update(now, mouse, 0, &[], size, audio, true);
-                    Some(m.handoff(now, size, &ctx.sprites()))
+                    let mut h = m.handoff(now, size, &ctx.sprites());
+            let cv = m.draw(now, size, &ctx.sprites());
+            h.items = cv.cmds[cv.ui.clone()].to_vec();
+            Some(h)
                 };
                 if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play), &mut live) {
                     *ctx.preview.borrow_mut() = engine.take();

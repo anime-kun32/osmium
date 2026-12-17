@@ -29,7 +29,7 @@ fn main() {
         osm_render::nxux::set(true);
         let px: Vec<u8> = (0..640 * 360).flat_map(|i| if (i % 640 / 40 + i / 640 / 40) % 2 == 0 { [200, 60, 120, 255] } else { [40, 40, 90, 255] }).collect();
         let img = std::sync::Arc::new(osm_assets::Image { w: 640, h: 360, rgba: px });
-        s.nxux_from = Some(osm_render::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![], parallax: true });
+        s.nxux_from = Some(osm_render::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![], parallax: true, items: vec![] });
         s.nxux_intro = true;
     }
     let mut t = 0.0;
@@ -39,7 +39,14 @@ fn main() {
     s.draw(t, (w, h), &sprites);
     // OSM_OUTRO=<ms>: Play pressed, shot that long into the outro
     if let Some(d) = std::env::var("OSM_OUTRO").ok().and_then(|v| v.parse::<f64>().ok()) { s.start_play(t); t += d }
-    if let Some(d) = std::env::var("OSM_NXUX_LEAVE").ok().and_then(|v| v.parse::<f64>().ok()) { s.nxux_leave(t); t += d }
+    if let Some(d) = std::env::var("OSM_NXUX_LEAVE").ok().and_then(|v| v.parse::<f64>().ok()) {
+        s.nxux_leave(t);
+        t += d;
+        // a stand-in for the title screen's interface: a white band across the middle (should sit under song select's panels)
+        let mut items = osm_render::draw::Canvas::new(w, h, 0);
+        items.rect(0.0, h as f32 * 0.45, w as f32, h as f32 * 0.55, [255.0; 3], 1.0, false);
+        s.nxux_live = s.nxux_from.clone().map(|f| osm_render::nxux::Handoff { items: items.cmds, ..f });
+    }
     let cv = s.draw(t, (w, h), &sprites);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }

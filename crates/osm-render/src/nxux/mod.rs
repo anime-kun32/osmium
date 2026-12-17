@@ -12,7 +12,9 @@ pub const SWITCH_MS: f64 = 500.0;
 /// `under` / `over`: what goes with the cookie as drawn then, under it (the shockwaves and visualiser) and over it (the ghost logo),
 /// for song select to fade out (in) as the cookie flies. `parallax`: whether the title screen's cookie moves with the mouse.
 #[derive(Clone)]
-pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>>, pub under: Vec<crate::draw::Cmd>, pub over: Vec<crate::draw::Cmd>, pub parallax: bool }
+pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>>, pub under: Vec<crate::draw::Cmd>, pub over: Vec<crate::draw::Cmd>, pub parallax: bool,
+    /// going back: the title screen's interface as it draws it this frame (empty going in)
+    pub items: Vec<crate::draw::Cmd> }
 
 /// How much the title screen's and song select's backgrounds are enlarged, always (as lazer's: 1 + 2 x 50 / width, 50 of a 768-high
 /// screen), so the switch's 50-unit slide never shows an edge and nothing changes size when it starts or ends. 1 without NXUX.

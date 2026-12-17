@@ -2194,6 +2194,7 @@ impl SongSelect {
             if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
         }
         if let Some(k) = nx.filter(|_| merge) { cv.cmds.push(Cmd::Merge { alpha: k, additive: false }) }
+        self.nxux_items(&mut cv, nx);
         cv.backdrop = Some(bg.clone());
         if self.no_maps { self.draw_cursor(&mut cv, sprites, now, r); return cv }
         // the play mode's big icon in the middle (depth 0.12, additive, colour (255,255,255,70)): alpha (80 − 30·beat phase)/255

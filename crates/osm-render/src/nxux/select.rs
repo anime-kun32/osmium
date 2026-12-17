@@ -44,6 +44,14 @@ impl SongSelect {
         true
     }
 
+    /// Going back: the title screen's interface (running on behind), under everything here, fading in with the switch.
+    pub(super) fn nxux_items(&self, cv: &mut Canvas, nx: Option<f32>) {
+        let (Some(k), Some(live)) = (nx, self.nxux_live.as_ref().filter(|_| self.nxux_leave.is_some())) else { return };
+        cv.cmds.extend(live.items.iter().cloned().map(|mut c| {
+            if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } = &mut c { *alpha *= 1.0 - k }
+            c
+        }));
+    }
 
     /// The switch at progress `k`: the bars and everything on them slide in (out) as at play's outro, and the cookie (`cookie`, its
     /// commands) flies between its spot here and the title screen's.

@@ -1613,6 +1613,7 @@ impl Menu {
         // (with lazer's Welcome intro they come in over its sequence, by `appear`)
         let bar_a = if self.welcome_intro.is_some() { if self.intro_held { 0.0 } else { 0.4 } } else { it.map_or(0.4, |t| 0.4 * ((t - self.lift_ms()) / 500.0).clamp(0.0, 1.0) as f32) };
         let layer = cv.cmds.len();
+        cv.ui = layer..layer;
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
         if crate::nxux::on() {
@@ -1670,6 +1671,7 @@ impl Menu {
             // (white at most, as Triangles' flash)
             cv.sdr = true;
         }
+        cv.ui.end = cv.cmds.len();
         // the cursor is hidden once exiting
         draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, f64::NEG_INFINITY..self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }

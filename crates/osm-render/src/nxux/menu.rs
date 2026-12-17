@@ -52,7 +52,7 @@ impl Menu {
         if !self.my_pc_sucks && !self.floating.draw_copy(&mut cv, &self.sp.face, x, y, ratio, 0.625 * gs, self.rot, ga, self.kiai) {
             crate::skinned::sprite(&mut cv, &self.sp.logo, x, y, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai)
         }
-        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * e), bg: Some(self.sp.bg.clone()), under, over: cv.cmds, parallax: self.parallax_on }
+        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * e), bg: Some(self.sp.bg.clone()), under, over: cv.cmds, parallax: self.parallax_on, items: vec![] }
     }
 
     /// The cookie's slide: smoother, OutQuint over at least 500 ms (`dur` 1 is a snap, handled by the caller). Opening (moving away
