@@ -1,0 +1,83 @@
+//! osmium's NXUX interface in song select: the switch with the title screen without a fade (the cookie flies between them, the
+//! bars slide, lazer's background move) and the blurred background. A child of `select` (only NXUX's own code lives here;
+//! `select.rs` keeps stable's and calls in where NXUX changes it).
+use super::*;
+use crate::nxux::{out_quint, SWITCH_MS};
+
+/// The background's move during the switch, as lazer's: (x offset of this screen's background, how much both are scaled up to keep
+/// the edges covered). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left.
+pub(super) fn bg_move(nx: Option<f32>, w: f32, h: f32) -> (f32, f32) {
+    let shift = 50.0 * h / 768.0;
+    match nx { Some(k) => (shift * (1.0 - k), 1.0 + 2.0 * shift / w), None => (0.0, 1.0) }
+}
+
+impl SongSelect {
+    /// Back to the title screen, sliding out over `SWITCH_MS` (then `nxux_left`). False: no hand-over to go back to (the caller
+    /// fades out as stable does).
+    pub fn nxux_leave(&mut self, now: f64) -> bool {
+        if self.nxux_from.is_none() || !crate::nxux::on() { return false }
+        self.nxux_leave.get_or_insert(now);
+        true
+    }
+    pub fn nxux_left(&self, now: f64) -> bool { self.nxux_leave.is_some_and(|t| now - t >= SWITCH_MS) }
+
+    /// How far the switch with the title screen is (0: the title screen, 1: song select), while it runs.
+    pub(super) fn nxux_progress(&self, now: f64) -> Option<f32> {
+        if self.nxux_from.is_none() || !crate::nxux::on() { return None }
+        match self.nxux_leave {
+            Some(t) => Some(1.0 - out_quint((now - t) / SWITCH_MS)),
+            None if self.nxux_intro => Some(if self.entered.is_nan() { 0.0 } else { out_quint((now - self.entered) / SWITCH_MS) }),
+            None => None,
+        }.filter(|&k| k < 1.0)
+    }
+
+    /// During the switch, the title screen's background under this one's (going back, this screen's background unblurred, as the
+    /// title screen shows it), then a layer for this one to fade in on. True: the caller merges that layer at the progress.
+    pub(super) fn nxux_under(&self, cv: &mut Canvas, bg: &Arc<Image>, nx: Option<f32>, w: f32, h: f32) -> bool {
+        let (Some(k), Some(from)) = (nx, self.nxux_from.as_ref()) else { return false };
+        let Some(img) = (if self.nxux_leave.is_some() { Some(bg.clone()) } else { from.bg.clone() }) else { return false };
+        let shift = 50.0 * h / 768.0;
+        let s = (w / img.w as f32).max(h / img.h as f32) * bg_move(nx, w, h).1;
+        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - shift * k, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [from.bg_light; 3], alpha: 1.0, additive: false });
+        cv.cmds.push(Cmd::Hold { additive: false });
+        true
+    }
+
+    /// The background blurred, as lazer's song select (20, OutQuint over 800 ms when coming in from the title screen).
+    pub(super) fn nxux_blur(&self, cv: &mut Canvas, now: f64, h: f32) {
+        if self.nxux_from.is_none() || !crate::nxux::on() { return }
+        let k = if self.nxux_intro && !self.entered.is_nan() { out_quint((now - self.entered) / 800.0) } else { 1.0 };
+        cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(20.0 * h / 768.0 * k, 1.0)]);
+    }
+
+    /// The switch at progress `k`: the bars and everything on them slide in (out) as at play's outro, and the cookie (`cookie`, its
+    /// commands) flies between its spot here and the title screen's.
+    pub(super) fn nxux_slide(&self, cv: &mut Canvas, sides: &mut Vec<(usize, f32)>, cookie: std::ops::Range<usize>, k: f32, (w, h): (f32, f32), vw: f32, r: f32) {
+        let Some(from) = self.nxux_from.as_ref() else { return };
+        let d = 110.0 * (1.0 - k) * r;
+        sides.push((cv.cmds.len(), UP));
+        for i in 0..sides.len() - 1 {
+            let ((a, side), b) = (sides[i], sides[i + 1].0);
+            slide(&mut cv.cmds[a..b], d, side * r);
+        }
+        sides.pop();
+        // (the cookie, in a sliding group, back where it was; then moved: in from the title screen's, out to its middle)
+        slide(&mut cv.cmds[cookie.clone()], -d, DOWN);
+        let (tx, ty, ts) = if self.nxux_leave.is_some() { (w / 2.0, h / 2.0, 1.05) } else { from.cookie };
+        let (sx, sy) = ((vw - 40.0) * r, 450.0 * r);
+        let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
+        zoom(&mut cv.cmds[cookie], (sx, sy), (tx + (sx - tx) * k, ty + (sy - ty) * k), s);
+    }
+}
+
+/// `cmds` scaled by `s` about `from`, then moved there to `to` (the cookie between screens).
+fn zoom(cmds: &mut [Cmd], from: (f32, f32), to: (f32, f32), s: f32) {
+    let pt = |(x, y): (f32, f32)| (to.0 + (x - from.0) * s, to.1 + (y - from.1) * s);
+    for c in cmds {
+        match c {
+            Cmd::Sprite { cx, cy, w, h, .. } => { (*cx, *cy) = pt((*cx, *cy)); (*w, *h) = (*w * s, *h * s) }
+            Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| *p = pt(*p)),
+            _ => {}
+        }
+    }
+}

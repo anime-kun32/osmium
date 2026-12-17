@@ -68,6 +68,10 @@ pub struct Diff {
 
 use osm_beatmap::bpm_range;
 
+// osmium's NXUX interface: its song select parts
+#[path = "nxux/select.rs"]
+mod nxux;
+
 /// Search terms: split at spaces; a quote right after '=' (or closing one) groups spaces, only while an even number
 /// of quotes is left to pair up; other quotes are kept as text.
 fn terms(s: &str) -> Vec<String> {
@@ -1305,15 +1309,6 @@ impl SongSelect {
 
     /// Starting the map: stable switches to Play at once (`ChangeMode(Play, false, 1000)`, no black
     /// fade) and keeps drawing this screen under the player for 1000 ms while its outro runs (`draw` after this call).
-    /// NXUX: back to the title screen, sliding out over `nxux::SWITCH_MS` (then `nxux_left`). False: no hand-over to go back to
-    /// (the caller fades out as stable does).
-    pub fn nxux_leave(&mut self, now: f64) -> bool {
-        if self.nxux_from.is_none() || !crate::nxux::on() { return false }
-        self.nxux_leave.get_or_insert(now);
-        true
-    }
-    pub fn nxux_left(&self, now: f64) -> bool { self.nxux_leave.is_some_and(|t| now - t >= crate::nxux::SWITCH_MS) }
-
     pub fn start_play(&mut self, now: f64) { self.started = Some((now, self.mode_alpha(now))) }
     /// The outro is over (stable disposes the screen 1000 ms after the switch).
     pub fn outro_done(&self, now: f64) -> bool { self.started.is_some_and(|(s, _)| now - s >= 1000.0) }
@@ -2175,41 +2170,22 @@ impl SongSelect {
             Some(i) if self.parallax => ((i.x - w as f32 / 2.0) / 180.0, (i.y - h as f32 / 2.0) / 180.0, 1.01),
             _ => (0.0, 0.0, 1.0),
         };
-        // NXUX: how far the switch with the title screen is (0: the title screen, 1: song select), while it runs
-        let nx_from = self.nxux_from.clone().filter(|_| crate::nxux::on());
-        let nx = nx_from.as_ref().and_then(|_| match self.nxux_leave {
-            Some(t) => Some(1.0 - crate::nxux::out_quint((now - t) / crate::nxux::SWITCH_MS)),
-            None if self.nxux_intro => Some(if self.entered.is_nan() { 0.0 } else { crate::nxux::out_quint((now - self.entered) / crate::nxux::SWITCH_MS) }),
-            None => None,
-        }).filter(|&k| k < 1.0);
-        // (lazer's background move: the title screen's slides 50 left as this one comes in from 50 right over it, fading in, all
-        // scaled up to keep the edges covered; reversed on the way back)
-        let shift = 50.0 * h as f32 / 768.0;
-        let (dx, grow) = match nx { Some(k) => (shift * (1.0 - k), 1.0 + 2.0 * shift / w as f32), None => (0.0, 1.0) };
+        // NXUX: the switch with the title screen while it runs (0: the title screen, 1: song select), and what it does to the background
+        let nx = self.nxux_progress(now);
+        let (dx, grow) = nxux::bg_move(nx, w as f32, h as f32);
         let cover = |cv: &mut Canvas, img: &Arc<Image>, alpha: f32| {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * ps * grow;
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0 - px + dx, cy: h as f32 / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
         };
-        // (going back, the title screen shows this screen's background, as stable's does)
-        let under = if self.nxux_leave.is_some() { Some(bg.clone()) } else { nx_from.as_ref().and_then(|f| f.bg.clone()) };
-        if let (Some(k), Some(img)) = (nx, under) {
-            let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * grow;
-            let light = nx_from.as_ref().map_or(1.0, |f| f.bg_light);
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0 - shift * k, cy: h as f32 / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [light; 3], alpha: 1.0, additive: false });
-            cv.cmds.push(Cmd::Hold { additive: false });
-        }
+        let merge = self.nxux_under(&mut cv, &bg, nx, w as f32, h as f32);
         // the background is global in stable: during the outro the player's own one is underneath
         let out = self.started.map(|(s, a0)| ((now - s).max(0.0), a0));
         if out.is_none() {
             cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
             if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
-            // NXUX: blurred, as lazer's song select (20, OutQuint over 800 ms in), the menu's background not
-            if nx_from.is_some() {
-                let k = if self.nxux_intro && !self.entered.is_nan() { crate::nxux::out_quint((now - self.entered) / 800.0) } else { 1.0 };
-                cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(20.0 * h as f32 / 768.0 * k, 1.0)]);
-            }
+            self.nxux_blur(&mut cv, now, h as f32);
         }
-        if let Some(k) = nx.filter(|_| nx_from.as_ref().is_some_and(|f| f.bg.is_some())) { cv.cmds.push(Cmd::Merge { alpha: k, additive: false }) }
+        if let Some(k) = nx.filter(|_| merge) { cv.cmds.push(Cmd::Merge { alpha: k, additive: false }) }
         cv.backdrop = Some(bg.clone());
         if self.no_maps { self.draw_cursor(&mut cv, sprites, now, r); return cv }
         // the play mode's big icon in the middle (depth 0.12, additive, colour (255,255,255,70)): alpha (80 − 30·beat phase)/255
@@ -2417,23 +2393,8 @@ impl SongSelect {
         // the flash is the main manager's top sprite (depth 1), and that manager draws after the carousel and leaderboard
         let a = self.flash(now);
         if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
-        // NXUX: the switch with the title screen: the bars and everything on them slide in (out) as at play's outro, the cookie flies
-        // between its spot here and the title screen's
-        if let (Some(k), Some(from)) = (nx.filter(|_| out.is_none()), nx_from.as_ref()) {
-            let d = 110.0 * (1.0 - k) * r;
-            sides.push((cv.cmds.len(), UP));
-            for i in 0..sides.len() - 1 {
-                let ((a, side), b) = (sides[i], sides[i + 1].0);
-                slide(&mut cv.cmds[a..b], d, side * r);
-            }
-            sides.pop();
-            // (the cookie, in a sliding group, back where it was; then moved: in from the title screen's, out to its middle)
-            slide(&mut cv.cmds[cookie_from..cookie_to], -d, DOWN);
-            let (tx, ty, ts) = if self.nxux_leave.is_some() { (w as f32 / 2.0, h as f32 / 2.0, 1.05) } else { from.cookie };
-            let (sx, sy) = ((vw - 40.0) * r, 450.0 * r);
-            let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
-            zoom(&mut cv.cmds[cookie_from..cookie_to], (sx, sy), (tx + (sx - tx) * k, ty + (sy - ty) * k), s);
-        }
+        // NXUX: the switch with the title screen
+        if let Some(k) = nx.filter(|_| out.is_none()) { self.nxux_slide(&mut cv, &mut sides, cookie_from..cookie_to, k, (w as f32, h as f32), vw, r) }
         if let Some((dt, _)) = out {
             // the main sprite manager's sprites: MoveToRelative (0, ±110) over 800 ms, easing out, up when
             // above y 240, down below. Those are the bars, buttons, texts, cookie, back button and user panel.
@@ -3383,18 +3344,6 @@ const UP: f32 = f32::INFINITY;
 const DOWN: f32 = f32::NEG_INFINITY;
 
 /// Moves draw commands centred above `mid` up by `d` px, the others down.
-/// `cmds` scaled by `s` about `from`, then moved there to `to` (NXUX's cookie between screens).
-fn zoom(cmds: &mut [Cmd], from: (f32, f32), to: (f32, f32), s: f32) {
-    let pt = |(x, y): (f32, f32)| (to.0 + (x - from.0) * s, to.1 + (y - from.1) * s);
-    for c in cmds {
-        match c {
-            Cmd::Sprite { cx, cy, w, h, .. } => { (*cx, *cy) = pt((*cx, *cy)); (*w, *h) = (*w * s, *h * s) }
-            Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| *p = pt(*p)),
-            _ => {}
-        }
-    }
-}
-
 fn slide(cmds: &mut [Cmd], d: f32, mid: f32) {
     for c in cmds {
         match c {

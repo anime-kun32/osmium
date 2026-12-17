@@ -3,6 +3,10 @@
 //! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
 //! Buttons are reported by `take_clicked` (the game runs them). Changes are written back on exit (`Options::save`).
 //! shortcut: Run updater only flashes (there is no updater).
+// osmium's NXUX interface: its Options parts
+#[path = "nxux/options.rs"]
+mod nxux;
+use nxux::nxux_over;
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -1413,10 +1417,6 @@ impl Options {
     }
 
     /// Whether virtual x `mx` is on item `j`'s settings button.
-    /// NXUX's reset button: on sliders and dropdowns that can be reset (not checkboxes, which have only the two values)
-    fn has_reset(&self, j: usize) -> bool { crate::nxux::on() && matches!(&self.items[j].kind, Kind::Slider { .. } | Kind::Drop { reset: true, .. }) && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. }) }
-    fn reset_w(&self, j: usize) -> f32 { if self.has_reset(j) { RESET_W } else { 0.0 } }
-    fn on_reset(&self, j: usize, mx: f32) -> bool { self.has_reset(j) && mx >= 40.0 + self.items[j].x + ELEM - RESET_W }
 
     fn on_gear(&self, j: usize, mx: f32) -> bool { self.items[j].gear.is_some() && mx >= 40.0 + self.items[j].x + ELEM - GEAR_W }
 
@@ -1610,10 +1610,9 @@ impl Options {
         let (lo, hi) = self.pointer_area();
         let in_area = self.open && mx >= lo && mx < hi;
         if self.view.is_some() && press && !in_area && self.drop.is_none() { self.close_view(now); return (sounds, true) }
-        // NXUX: the darkened screen right of the panel takes the mouse while the panel is open; a press there closes the panel
-        // (an open dropdown's list closes first, as anywhere else)
+        // NXUX: the darkened screen right of the panel takes the mouse
         let nxux = crate::nxux::on() && self.open;
-        if nxux && press && !inside && self.view.is_none() && self.drop.is_none() { crate::click::landed(); self.set_open(false, now); return (sounds, true) }
+        if self.nxux_click_outside(press, inside, now) { return (sounds, true) }
         // the Esc that closes the panel is still the panel's (else the menu behind sees it and exits)
         let was_open = self.open;
         // search box: typing goes there; Esc clears it first, then closes
@@ -1850,18 +1849,7 @@ impl Options {
             let img = Arc::new(Image { w: 6, h: 1, rgba: alphas.iter().flat_map(|&al| [255, 186, 0, al]).collect() });
             cv.cmds.push(Cmd::Sprite { img, cx: (x - 5.0 + 6.0) * r, cy: (y - 5.0 + (ih + 10.0) / 2.0) * r, w: 12.0 * r, h: (ih + 10.0) * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: true });
         }
-        // NXUX's reset button: an undo arrow at the row's right end, dim while the value is the default, pink while hovered
-        if self.has_reset(j) {
-            let changed = !self.is_default(j);
-            let lit = changed && self.hover == Some(j) && self.on_reset(j, self.prev_mouse.0 / r);
-            let cy = if matches!(self.items[j].kind, Kind::Drop { .. }) { y + 7.5 } else { y + ih / 2.0 };
-            if let Some(img) = self.text(Face::Awesome, "\u{f0e2}", 12.0, h, None) {
-                let (iw, gh) = (img.w as f32 / r, img.h as f32 / r);
-                let fl = ((now - self.items[j].t_click) / 400.0).clamp(0.0, 1.0) as f32;
-                let col = if lit { PINK } else { WHITE };
-                self.put(cv, img, x + ELEM - RESET_W / 2.0 - iw / 2.0, cy - gh / 2.0, 0.0, col, if changed { a } else { (0.25 + 0.75 * (1.0 - fl)) * a }, r)
-            }
-        }
+        self.nxux_reset_button(cv, j, now, (x, y, ih), a, h);
         match &self.items[j].kind {
             Kind::Section { .. } => {
                 // uppercase 24 pt, right-aligned 10 from the column's right edge; blue α0.4, the active one α1 and lightened (100 ms)
@@ -2078,11 +2066,7 @@ impl Options {
         let slide = crate::nxux::on().then(|| 1.0 - self.w / (COL + 1.0));
         let (real_w, real_a) = (self.w, self.a);
         let mut screen = None;
-        if let Some(k) = slide {
-            // NXUX: and turned away a little, its left side going back
-            screen = crate::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
-            (self.w, self.a) = (COL + 1.0, 1.0);
-        }
+        if let Some(k) = slide { screen = self.nxux_behind(cv, k, r) }
         let slide_from = cv.cmds.len();
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
@@ -2156,16 +2140,7 @@ impl Options {
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         if slide.is_none() { self.back.draw(cv, now, a) }
         if slide.is_some() {
-            // the panel stays put behind the screen, which swings open over it: the screen (and its shadow) drawn after the panel
-            match screen {
-                Some(at) => {
-                    let tail: Vec<Cmd> = cv.cmds.drain(at..slide_from).collect();
-                    cv.cmds.push(Cmd::Clip(None));
-                    cv.cmds.extend(tail);
-                }
-                // not open at all: the screen covers everything
-                None => cv.cmds.truncate(slide_from),
-            }
+            nxux_over(cv, screen, slide_from);
             (self.w, self.a) = (real_w, real_a);
         }
         self.draw_view(cv, now, a);
