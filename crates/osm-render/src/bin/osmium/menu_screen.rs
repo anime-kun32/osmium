@@ -255,7 +255,18 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if ctx.poll_import(win, None) { maps = menu::scan_maps(&ctx.inst.join("Songs")) }
         let dropped = win.take_dropped();
         // NXUX: song select loads now, so opening it doesn't hitch
-        if osm_render::extras::nxux::on() { ctx.preload_select_now() }
+        if osm_render::extras::nxux::on() {
+            ctx.preload_select_now();
+            // (and the playing map's background, so the switch slides straight into it)
+            if let Some((t, b)) = track.as_ref().and_then(|t| Some((t, t.bm.background.as_ref()?))) {
+                let dir = t.path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                let want = dir.join(b);
+                if ctx.nxux_bg.borrow().as_ref().is_none_or(|l| l.0 != want) {
+                    let p = want.clone();
+                    *ctx.nxux_bg.borrow_mut() = Some((want, std::thread::spawn(move || osm_render::select::load_background(Some(&dir), &p))));
+                }
+            }
+        }
         let goto = ctx.open_files(win, &dropped, Screen::Menu);
         if goto == Goto::Select && !ctx.fading_out() { to_select(&m, now, (w, h)) }
         // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file

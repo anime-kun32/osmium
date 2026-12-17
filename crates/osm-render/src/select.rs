@@ -2138,10 +2138,7 @@ impl SongSelect {
                 let p = want.clone();
                 // the name as the map wrote it may differ in case from the file (maps are made on Windows)
                 let dir = self.selected().and_then(|d| d.path.parent().map(|x| x.to_path_buf()));
-                std::thread::spawn(move || {
-                    let p = dir.and_then(|d| crate::storyboard::find_ci(&d, p.strip_prefix(&d).ok()?.to_str()?)).unwrap_or(p);
-                    let _ = tx.send(decode_file(&p));
-                });
+                std::thread::spawn(move || { let _ = tx.send(load_background(dir.as_deref(), &p)); });
                 self.bg_load = Some((want.clone(), rx));
             }
             let Some(img) = self.bg_load.as_ref().and_then(|l| l.1.try_recv().ok()) else { return self.bg.clone() };
@@ -3232,6 +3229,13 @@ impl SongSelect {
         if let Some(l6) = l6 { self.text(cv, &l6, 8.0, false, 1.0, 56.0, (0.0, 0.0), WHITE, a[4]) }
     }
 
+}
+
+/// A map's background `p` in its folder `dir`, decoded.
+pub fn load_background(dir: Option<&Path>, p: &Path) -> Option<Arc<Image>> {
+    // the name as the map wrote it may differ in case from the file (maps are made on Windows)
+    let p = dir.and_then(|d| crate::storyboard::find_ci(d, p.strip_prefix(d).ok()?.to_str()?)).unwrap_or_else(|| p.to_path_buf());
+    decode_file(&p)
 }
 
 pub(crate) fn decode_file(p: &Path) -> Option<Arc<Image>> {

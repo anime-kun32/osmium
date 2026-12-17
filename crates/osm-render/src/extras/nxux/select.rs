@@ -6,6 +6,11 @@ use crate::extras::nxux::{out_quint, SWITCH_MS};
 
 /// The background's move during the switch, as lazer's: (x offset of this screen's background, how much it's enlarged: always,
 /// `nxux::bg_zoom`). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left.
+impl SongSelect {
+    /// A map background the title screen loaded ahead (its key: the map's folder joined with the name it gives).
+    pub fn nxux_preloaded(&mut self, path: PathBuf, img: Option<Arc<Image>>) { self.images.entry(path).or_insert(img); }
+}
+
 pub(super) fn bg_move(nx: Option<f32>, w: f32, h: f32) -> (f32, f32) {
     (nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k)), crate::extras::nxux::bg_zoom(w, h))
 }
