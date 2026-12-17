@@ -4,12 +4,10 @@
 use super::*;
 use crate::nxux::{out_quint, SWITCH_MS};
 
-/// The background's move during the switch, as lazer's: (x offset of this screen's background, how much it's scaled up to keep the
-/// edges covered). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left; each is scaled by
-/// its own offset, so both meet the screens' own backgrounds exactly at the ends.
+/// The background's move during the switch, as lazer's: (x offset of this screen's background, how much it's enlarged: always,
+/// `nxux::bg_zoom`). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left.
 pub(super) fn bg_move(nx: Option<f32>, w: f32, h: f32) -> (f32, f32) {
-    let d = nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k));
-    (d, 1.0 + 2.0 * d / w)
+    (nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k)), crate::nxux::bg_zoom(w, h))
 }
 
 impl SongSelect {
@@ -38,7 +36,7 @@ impl SongSelect {
         let (Some(k), Some(from)) = (nx, self.nxux_from.as_ref()) else { return false };
         let Some(img) = from.bg.clone() else { return false };
         let d = 50.0 * h / 768.0 * k;
-        let s = (w / img.w as f32).max(h / img.h as f32) * ps * (1.0 + 2.0 * d / w);
+        let s = (w / img.w as f32).max(h / img.h as f32) * ps * crate::nxux::bg_zoom(w, h);
         cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - px - d, cy: h / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0, additive: false });
         cv.cmds.push(Cmd::Hold { additive: false });
         true

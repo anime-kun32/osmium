@@ -14,6 +14,10 @@ pub const SWITCH_MS: f64 = 500.0;
 #[derive(Clone)]
 pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>>, pub under: Vec<crate::draw::Cmd>, pub over: Vec<crate::draw::Cmd> }
 
+/// How much the title screen's and song select's backgrounds are enlarged, always (as lazer's: 1 + 2 x 50 / width, 50 of a 768-high
+/// screen), so the switch's 50-unit slide never shows an edge and nothing changes size when it starts or ends. 1 without NXUX.
+pub fn bg_zoom(w: f32, h: f32) -> f32 { if on() { 1.0 + 2.0 * 50.0 * h / 768.0 / w } else { 1.0 } }
+
 /// `t` (0..1) on OutQuint.
 pub fn out_quint(t: f64) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0) as f32).powi(5) }
 

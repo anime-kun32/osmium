@@ -1456,6 +1456,8 @@ impl Menu {
         let bg = &self.sp.bg;
         // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered (before its gate: offset 0, scale 1)
         let (bpar, bs) = match self.bg_parallax(now, self.prev_mouse, (w, h)) { Some(p) => (p, 1.01), None => ((0.0, 0.0), 1.0) };
+        // (NXUX: enlarged a little more, see `nxux::bg_zoom`)
+        let bs = bs * crate::nxux::bg_zoom(w as f32, h as f32);
         // Triangles Reloaded: pinched (a reverse fisheye) as the logo hits
         let pinch = self.flash_ms(now).filter(|&t| self.reloaded() && crate::intro_triangles::bg_pinch(t) > 0.0);
         // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
