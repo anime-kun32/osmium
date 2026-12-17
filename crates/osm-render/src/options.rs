@@ -412,6 +412,8 @@ pub struct Options {
     /// "Options", "Change the way osu! behaves", "Type to search!"
     title: [String; 3],
     open: bool, first: bool,
+    /// NXUX: when the panel last started opening / closing, and its width and alpha then
+    nxux_move: (f64, f32, f32),
     /// scroll to a subsection on the next update: the Skin one (true) or the song select star filter (false)
     jump: Option<bool>,
     /// stable's login-only mode (the panel opened for signing in after the intro): only the General > Sign In section, no section tabs,
@@ -738,7 +740,7 @@ impl Options {
         let tex = Self::tex_of(skin);
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump: None, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
+        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, nxux_move: (0.0, 0.0, 0.0), jump: None, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: DragPan::default(), back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
@@ -998,6 +1000,7 @@ impl Options {
         if open == self.open { return }
         self.open = open;
         self.last_input = now;
+        self.nxux_move = (now, self.w, self.a);
         // (stable's first open scrolls the list in from above; NXUX opens it where it rests like every other time)
         if open && std::mem::take(&mut self.first) && !crate::extras::nxux::on() { self.scroll.go(-100.0, 0.5) }
         if !open { self.close_view(now); self.close_drop(now); self.drag = None; self.pan = DragPan::default(); self.pressed = None; self.focus_field(None, now, &mut vec![]) }
@@ -1331,9 +1334,10 @@ impl Options {
         self.view_x = sw as f32 / r / 2.0 - 40.0 - COL / 2.0;
         // open / close slide: w → 275, alpha → 1, at 0.1 per 60 Hz frame
         let (tw, ta) = if self.open { (COL + 1.0, 1.0) } else { (0.0, 0.0) };
-        if fr < 4.0 && (self.w > 0.0 || self.w != tw) {
-            // (NXUX: faster, 0.18; the screen behind turns with it)
-            let rate = if crate::extras::nxux::on() { 0.18 } else { 0.1 };
+        // (NXUX: its own timed curve; the screen behind turns with it)
+        if crate::extras::nxux::on() { self.nxux_open_step(now, tw, ta) }
+        else if fr < 4.0 && (self.w > 0.0 || self.w != tw) {
+            let rate = 0.1;
             self.w -= (self.w - tw) * rate * fr;
             self.a -= (self.a - ta) * rate * fr;
             if self.w < 1.0 { (self.w, self.a) = (0.0, 0.0) }

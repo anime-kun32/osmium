@@ -4,6 +4,14 @@
 use super::*;
 
 impl Options {
+    /// Opening / closing: OutQuint over 350 ms from where it was, so it ends cleanly (stable's 0.1-per-frame approach crawls on for
+    /// half a second and then snaps shut).
+    pub(super) fn nxux_open_step(&mut self, now: f64, tw: f32, ta: f32) {
+        let (t0, w0, a0) = self.nxux_move;
+        let k = crate::extras::nxux::out_quint((now - t0) / 350.0);
+        (self.w, self.a) = (w0 + (tw - w0) * k, a0 + (ta - a0) * k);
+    }
+
     /// NXUX's reset button: on sliders and dropdowns that can be reset (not checkboxes, which have only the two values)
     pub(super) fn has_reset(&self, j: usize) -> bool { crate::extras::nxux::on() && matches!(&self.items[j].kind, Kind::Slider { .. } | Kind::Drop { reset: true, .. }) && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. }) }
     pub(super) fn reset_w(&self, j: usize) -> f32 { if self.has_reset(j) { RESET_W } else { 0.0 } }
