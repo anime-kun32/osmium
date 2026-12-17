@@ -2177,13 +2177,12 @@ impl SongSelect {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * ps * grow;
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0 - px + dx, cy: h as f32 / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
         };
-        let merge = self.nxux_under(&mut cv, &bg, nx, w as f32, h as f32);
+        let merge = self.nxux_under(&mut cv, &bg, nx, w as f32, h as f32, (px, py, ps));
         // the background is global in stable: during the outro the player's own one is underneath
         let out = self.started.map(|(s, a0)| ((now - s).max(0.0), a0));
         if out.is_none() {
             cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
             if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
-            self.nxux_blur(&mut cv, now, h as f32);
         }
         if let Some(k) = nx.filter(|_| merge) { cv.cmds.push(Cmd::Merge { alpha: k, additive: false }) }
         cv.backdrop = Some(bg.clone());

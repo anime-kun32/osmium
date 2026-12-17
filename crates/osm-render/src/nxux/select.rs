@@ -1,14 +1,15 @@
 //! osmium's NXUX interface in song select: the switch with the title screen without a fade (the cookie flies between them, the
-//! bars slide, lazer's background move) and the blurred background. A child of `select` (only NXUX's own code lives here;
+//! bars slide, lazer's background move). A child of `select` (only NXUX's own code lives here;
 //! `select.rs` keeps stable's and calls in where NXUX changes it).
 use super::*;
 use crate::nxux::{out_quint, SWITCH_MS};
 
-/// The background's move during the switch, as lazer's: (x offset of this screen's background, how much both are scaled up to keep
-/// the edges covered). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left.
+/// The background's move during the switch, as lazer's: (x offset of this screen's background, how much it's scaled up to keep the
+/// edges covered). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left; each is scaled by
+/// its own offset, so both meet the screens' own backgrounds exactly at the ends.
 pub(super) fn bg_move(nx: Option<f32>, w: f32, h: f32) -> (f32, f32) {
-    let shift = 50.0 * h / 768.0;
-    match nx { Some(k) => (shift * (1.0 - k), 1.0 + 2.0 * shift / w), None => (0.0, 1.0) }
+    let d = nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k));
+    (d, 1.0 + 2.0 * d / w)
 }
 
 impl SongSelect {
@@ -33,22 +34,17 @@ impl SongSelect {
 
     /// During the switch, the title screen's background under this one's (going back, this screen's background unblurred, as the
     /// title screen shows it), then a layer for this one to fade in on. True: the caller merges that layer at the progress.
-    pub(super) fn nxux_under(&self, cv: &mut Canvas, bg: &Arc<Image>, nx: Option<f32>, w: f32, h: f32) -> bool {
+    /// `(px, py, ps)`: the background's parallax (offset, zoom), as on both screens in stable.
+    pub(super) fn nxux_under(&self, cv: &mut Canvas, bg: &Arc<Image>, nx: Option<f32>, w: f32, h: f32, (px, py, ps): (f32, f32, f32)) -> bool {
         let (Some(k), Some(from)) = (nx, self.nxux_from.as_ref()) else { return false };
         let Some(img) = (if self.nxux_leave.is_some() { Some(bg.clone()) } else { from.bg.clone() }) else { return false };
-        let shift = 50.0 * h / 768.0;
-        let s = (w / img.w as f32).max(h / img.h as f32) * bg_move(nx, w, h).1;
-        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - shift * k, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [from.bg_light; 3], alpha: 1.0, additive: false });
+        let d = 50.0 * h / 768.0 * k;
+        let s = (w / img.w as f32).max(h / img.h as f32) * ps * (1.0 + 2.0 * d / w);
+        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - px - d, cy: h / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [from.bg_light; 3], alpha: 1.0, additive: false });
         cv.cmds.push(Cmd::Hold { additive: false });
         true
     }
 
-    /// The background blurred, as lazer's song select (20, OutQuint over 800 ms when coming in from the title screen).
-    pub(super) fn nxux_blur(&self, cv: &mut Canvas, now: f64, h: f32) {
-        if self.nxux_from.is_none() || !crate::nxux::on() { return }
-        let k = if self.nxux_intro && !self.entered.is_nan() { out_quint((now - self.entered) / 800.0) } else { 1.0 };
-        cv.cmds.extend([Cmd::Clip(None), Cmd::Blur(20.0 * h / 768.0 * k, 1.0)]);
-    }
 
     /// The switch at progress `k`: the bars and everything on them slide in (out) as at play's outro, and the cookie (`cookie`, its
     /// commands) flies between its spot here and the title screen's.
