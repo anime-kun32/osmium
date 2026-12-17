@@ -3,12 +3,15 @@
 //! changes it).
 use super::*;
 
+/// How long the panel takes to open / close (the screen's shrink; its turn while opening takes 1.5x).
+const OPEN_MS: f64 = 350.0;
+
 impl Options {
     /// Opening / closing: OutQuint over 350 ms from where it was, so it ends cleanly (stable's 0.1-per-frame approach crawls on for
     /// half a second and then snaps shut).
     pub(super) fn nxux_open_step(&mut self, now: f64, tw: f32, ta: f32) {
         let (t0, w0, a0) = self.nxux_move;
-        let k = crate::extras::nxux::out_quint((now - t0) / 350.0);
+        let k = crate::extras::nxux::out_quint((now - t0) / OPEN_MS);
         (self.w, self.a) = (w0 + (tw - w0) * k, a0 + (ta - a0) * k);
     }
 
@@ -44,8 +47,12 @@ impl Options {
 
     /// Before the panel is drawn at `k` closed (0 open, 1 closed): the screen behind turned away, its left side going back, and the
     /// panel set to where it rests (it doesn't slide; the caller puts its width / alpha back after). The screen's commands' index.
-    pub(super) fn nxux_behind(&mut self, cv: &mut Canvas, k: f32, r: f32) -> Option<usize> {
-        let at = crate::extras::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
+    pub(super) fn nxux_behind(&mut self, cv: &mut Canvas, k: f32, r: f32, now: f64) -> Option<usize> {
+        // (opening: the turn takes 1.5x as long as the shrink)
+        let (t0, w0, _) = self.nxux_move;
+        let from = w0 / (COL + 1.0);
+        let turn = if self.open { from + (1.0 - from) * crate::extras::nxux::out_quint((now - t0) / (1.5 * OPEN_MS)) } else { 1.0 - k };
+        let at = crate::extras::nxux::turn_behind(cv, 1.0 - k, turn, 314.0 * r);
         (self.w, self.a) = (COL + 1.0, 1.0);
         at
     }

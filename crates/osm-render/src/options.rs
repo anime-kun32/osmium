@@ -1826,7 +1826,7 @@ impl Options {
         let slide = crate::extras::nxux::on().then(|| 1.0 - self.w / (COL + 1.0));
         let (real_w, real_a) = (self.w, self.a);
         let mut screen = None;
-        if let Some(k) = slide { screen = self.nxux_behind(cv, k, r) }
+        if let Some(k) = slide { screen = self.nxux_behind(cv, k, r, now) }
         let slide_from = cv.cmds.len();
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
