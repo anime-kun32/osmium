@@ -2332,8 +2332,10 @@ impl SongSelect {
         // (NXUX: fading in / out with the switch to the title screen)
         let fade100 = fade100 * nx.unwrap_or(1.0);
         // stable applies a sprite colour's partial alpha twice: 128 draws at 64
+        // (NXUX's switch: it stays put, only fading)
+        if nx.is_some() { sides.push((cv.cmds.len(), STAY)) }
         cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 64.0 / 255.0 * fade100, false);
-        sides.push((cv.cmds.len(), if 73.0 + 310.0 * f > 240.0 { DOWN } else { UP }));
+        sides.push((cv.cmds.len(), if nx.is_some() { STAY } else if 73.0 + 310.0 * f > 240.0 { DOWN } else { UP }));
         cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], fade100, false);
         // osu! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
         // shrinks 0.45 → 0.4, a copy grows 0.45 → 0.49 fading 0.7 → 0; the hover one at 0.55 (fade 0.01 → 1, 100 ms)
@@ -3357,9 +3359,12 @@ fn carousel_window_joins_entering_panels_to_their_neighbour() {
 /// `slide` sides: every command up / down, whatever its centre.
 const UP: f32 = f32::INFINITY;
 const DOWN: f32 = f32::NEG_INFINITY;
+/// (a group `slide` leaves where it is)
+const STAY: f32 = f32::NAN;
 
 /// Moves draw commands centred above `mid` up by `d` px, the others down.
 fn slide(cmds: &mut [Cmd], d: f32, mid: f32) {
+    if mid.is_nan() { return }
     for c in cmds {
         match c {
             Cmd::Sprite { cy, .. } => *cy += if *cy > mid { d } else { -d },
