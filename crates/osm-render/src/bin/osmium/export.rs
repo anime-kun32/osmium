@@ -950,7 +950,7 @@ pub fn run(a: &[String], inst: &Path) {
                     // the intro card over the cursor, everything under it blurred (σ up to 2 % of the frame's height) and darkened (30 %
                     // black); its fade sharpens and lightens it (the blur's radius shrinks with the card, nothing crossfades)
                     if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) {
-                        cv.cmds.push(Cmd::Blur(0.02 * h as f32 * card_a));
+                        cv.cmds.push(Cmd::Blur(0.02 * h as f32 * card_a, 1.0));
                         cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 0.3 * card_a, false);
                         card.draw(&mut cv, now, card_a, &sprites)
                     }

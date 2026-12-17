@@ -32,7 +32,8 @@ pub enum Cmd {
     /// group's light x `alpha`).
     Merge { alpha: f32, additive: bool },
     /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUX's panels; 0: none).
-    Blur(f32),
+    /// `.1`: its light × this (1: as it is; NXUX's darkened backdrop, at no extra cost on the GPU).
+    Blur(f32, f32),
     /// Everything drawn so far set aside for `Warp` (`clear`: and the frame cleared to black) (NXUX's turned screen behind Options).
     Keep { clear: bool },
     /// The frame `Keep` set aside, redrawn in perspective onto `quad`'s screen corners (top-left, top-right, bottom-right,
@@ -123,7 +124,7 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Keep { .. } | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(..) | Cmd::Keep { .. } | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -138,7 +139,7 @@ pub fn zoom_shift(cv: &mut Canvas, range: impl std::slice::SliceIndex<[Cmd], Out
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) | Cmd::Keep { .. } | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(..) | Cmd::Keep { .. } | Cmd::Warp { .. } | Cmd::Dodge { .. } | Cmd::Hold { .. } | Cmd::Merge { .. } => {}
         }
     }
 }
@@ -243,9 +244,10 @@ impl Canvas {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Boost(_) => {}
                 // only inside the clip (a panel's blurred backdrop), reading the frame around it
-                Cmd::Blur(s) => {
+                Cmd::Blur(s, light) => {
                     let mut b = buf.clone();
                     blur(&mut b, (w, h), *s);
+                    if *light < 1.0 { for p in &mut b { let ch = |sh: u32| (((*p >> sh & 255) as f32 * light).round() as u32) << sh; *p = ch(16) | ch(8) | ch(0) } }
                     let [x0, y0, x1, y1] = clip.map(|v| v.round().max(0.0) as usize);
                     for y in y0..y1.min(h) { let (a, z) = (y * w + x0.min(w), y * w + x1.min(w)); if a < z { buf[a..z].copy_from_slice(&b[a..z]) } }
                 }
@@ -467,7 +469,7 @@ mod tests {
         let mut c = Canvas::new(21, 21, 0);
         c.rect(10.0, 10.0, 11.0, 11.0, [255.0; 3], 1.0, false);
         let sharp = c.raster();
-        c.cmds.push(Cmd::Blur(2.0));
+        c.cmds.push(Cmd::Blur(2.0, 1.0));
         let b = c.raster();
         let total = |v: &[u32]| v.iter().map(|p| p & 255).sum::<u32>();
         assert!(b[10 * 21 + 10] & 255 < 255 && b[10 * 21 + 12] & 255 > 0);
@@ -475,7 +477,7 @@ mod tests {
         assert!((total(&b) as i32 - total(&sharp) as i32).abs() < 40);
         // σ 0: nothing
         c.cmds.pop();
-        c.cmds.push(Cmd::Blur(0.0));
+        c.cmds.push(Cmd::Blur(0.0, 1.0));
         assert_eq!(c.raster(), sharp);
     }
 
@@ -506,7 +508,7 @@ mod tests {
     fn blur_stays_inside_the_clip() {
         let mut c = Canvas::new(21, 21, 0);
         c.rect(10.0, 10.0, 11.0, 11.0, [255.0; 3], 1.0, false);
-        c.cmds.extend([Cmd::Clip(Some([0.0, 0.0, 11.0, 21.0])), Cmd::Blur(2.0), Cmd::Clip(None)]);
+        c.cmds.extend([Cmd::Clip(Some([0.0, 0.0, 11.0, 21.0])), Cmd::Blur(2.0, 1.0), Cmd::Clip(None)]);
         let b = c.raster();
         assert!(b[10 * 21 + 9] & 255 > 0);
         assert_eq!(b[10 * 21 + 12], 0);

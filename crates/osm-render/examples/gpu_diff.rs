@@ -19,7 +19,13 @@ fn main() {
     // OSM_BLUR=<sigma>: append a blur clipped to the frame's left third (NXUX's panel backdrop)
     if let Some(s) = std::env::var("OSM_BLUR").ok().and_then(|v| v.parse::<f32>().ok()) {
         use osm_render::draw::Cmd;
-        cv.cmds.extend([Cmd::Clip(Some([0.0, 0.0, w as f32 / 3.0, h as f32])), Cmd::Blur(s), Cmd::Clip(None)]);
+        cv.cmds.extend([Cmd::Clip(Some([0.0, 0.0, w as f32 / 3.0, h as f32])), Cmd::Blur(s, 1.0), Cmd::Clip(None)]);
+    }
+    // OSM_TURN=<open 0..1>: NXUX's turned screen behind Options over it (the first command as the background image)
+    if let Some(o) = std::env::var("OSM_TURN").ok().and_then(|v| v.parse::<f32>().ok()) {
+        osm_render::nxux::set(true);
+        cv.backdrop = 1;
+        osm_render::nxux::turn_behind(&mut cv, o, w as f32 * 0.3);
     }
     let mut win = Window::new("gpu_diff", w, h, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), std::env::var_os("OSM_HDR").is_some(), &builtin).expect("window");
     let (gw, gh) = win.get_size();

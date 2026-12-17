@@ -166,14 +166,14 @@ unsafe fn target_texture(gl: &glow::Context, w: u32, h: u32, float: bool) -> (gl
 /// `Cmd::Blur`'s vertices and op: a whole-target quad in clip space (the blur program takes positions as they are), then the result's
 /// whole-frame quad drawn back up over the frame (the targets' row 0 is the bottom of the screen: flip v; they may reach a pixel
 /// past the frame's right / top edge).
-fn push_blur(ops: &mut Vec<Op>, verts: &mut Vec<f32>, s: f32, w: usize, h: usize) {
+fn push_blur(ops: &mut Vec<Op>, verts: &mut Vec<f32>, s: f32, light: f32, w: usize, h: usize) {
     let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let (a, b, c, d) = (q(-1.0, -1.0), q(1.0, -1.0), q(1.0, 1.0), q(-1.0, 1.0));
     ops.push(Op::Blur { sigma: s, first: (verts.len() / 8) as i32 });
     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
     let k = blur_scale(s);
     let (um, vm) = (w as f32 / (w.div_ceil(k) * k) as f32, h as f32 / (h.div_ceil(k) * k) as f32);
-    let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
+    let q = |x: f32, y: f32, u: f32, v: f32| [x, y, light, light, light, 1.0, u, v];
     let (fw, fh) = (w as f32, h as f32);
     let (a, b, c, d) = (q(0.0, 0.0, 0.0, vm), q(fw, 0.0, um, vm), q(fw, fh, um, 0.0), q(0.0, fh, 0.0, 0.0));
     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
@@ -846,25 +846,24 @@ impl Gpu {
                 }
                 Cmd::Keep { clear } => {
                     ops.push(Op::Keep);
-                    if *clear {
-                        // the frame × 0: a whole-frame quad of alpha 0
-                        let (fw, fh) = (w as f32, h as f32);
-                        let q = |x: f32, y: f32| [x, y, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
-                        let (a, b, c, d) = (q(0.0, 0.0), q(fw, 0.0), q(fw, fh), q(0.0, fh));
-                        ops.push(Op::Dim { first: (verts.len() / 8) as i32 });
-                        for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
-                    }
+                    if *clear { ops.push(Op::Clear) }
                 }
                 Cmd::Warp { quad, fade } => {
                     // the kept copy in perspective: a grid of small flat pieces (its row 0 is the bottom of the screen: flip v)
                     let (m, n) = (crate::draw::quad_map(*quad), 16usize);
                     let q = |s: f32, t: f32| { let (x, y) = crate::draw::quad_at(&m, s, t); [x, y, 1.0, 1.0, 1.0, crate::draw::warp_alpha(*fade, t), s, 1.0 - t] };
-                    ops.push(Op::Warp { first: (verts.len() / 8) as i32, count: (6 * n * n) as i32 });
-                    for j in 0..n { for i in 0..n {
-                        let (s0, t0, s1, t1) = (i as f32 / n as f32, j as f32 / n as f32, (i + 1) as f32 / n as f32, (j + 1) as f32 / n as f32);
-                        let (a, b, c, d) = (q(s0, t0), q(s1, t0), q(s1, t1), q(s0, t1));
-                        for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
-                    } }
+                    let first = (verts.len() / 8) as i32;
+                    for j in 0..n {
+                        let (t0, t1) = (j as f32 / n as f32, (j + 1) as f32 / n as f32);
+                        // rows faded out entirely (most of a reflection) aren't drawn
+                        if crate::draw::warp_alpha(*fade, t0) <= 0.0 && crate::draw::warp_alpha(*fade, t1) <= 0.0 { continue }
+                        for i in 0..n {
+                            let (s0, s1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+                            let (a, b, c, d) = (q(s0, t0), q(s1, t0), q(s1, t1), q(s0, t1));
+                            for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                        }
+                    }
+                    ops.push(Op::Warp { first, count: (verts.len() / 8) as i32 - first });
                 }
                 Cmd::Dodge { rgb, alpha } => if *alpha > 0.0 {
                     // a whole-target quad in clip space, like the blur's
@@ -883,7 +882,14 @@ impl Gpu {
                     ops.push(Op::Merge { additive: *additive, first: (verts.len() / 8) as i32 });
                     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                 }
-                Cmd::Blur(s) => if *s >= 0.3 { push_blur(&mut ops, &mut verts, *s, w, h) },
+                Cmd::Blur(s, light) => if *s >= 0.3 { push_blur(&mut ops, &mut verts, *s, *light, w, h) } else if *light < 1.0 {
+                    // too narrow to blur, only darkened: the frame × `light` (the clear's whole-frame quad), under the clip
+                    let (fw, fh) = (w as f32, h as f32);
+                    let q = |x: f32, y: f32| [x, y, 1.0, 1.0, 1.0, *light, 0.0, 0.0];
+                    let (a, b, c, d) = (q(0.0, 0.0), q(fw, 0.0), q(fw, fh), q(0.0, fh));
+                    ops.push(Op::Dim { first: (verts.len() / 8) as i32 });
+                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                },
                 Cmd::Clip(r) => ops.push(Op::Clip(r.map(|[x0, y0, x1, y1]| [x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]))),
                 Cmd::Sprite { .. } | Cmd::Tris { .. } => {}
             }
@@ -951,9 +957,14 @@ impl Gpu {
                         self.copy_frame(w, h);
                         std::mem::swap(&mut self.frame, &mut self.kept);
                     }
-                    Op::Dim { first } => {
-                        // the frame × the quad's alpha
+                    Op::Clear => {
                         gl.disable(glow::SCISSOR_TEST);
+                        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                        gl.clear(glow::COLOR_BUFFER_BIT);
+                        self.apply_clip();
+                    }
+                    Op::Dim { first } => {
+                        // the frame × the quad's alpha, under the clip
                         gl.use_program(Some(self.p2.id));
                         gl.blend_func_separate(glow::ZERO, glow::SRC_ALPHA, glow::ZERO, glow::ONE);
                         gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
@@ -1388,7 +1399,9 @@ enum Op<'a> {
     Dodge { rgb: [f32; 3], alpha: f32, first: i32 },
     /// `Cmd::Keep`: the frame copied into the kept texture
     Keep,
-    /// `Cmd::Keep { clear: true }`: the frame × the alpha (0) of the whole-frame quad at vertex `first`
+    /// `Cmd::Keep { clear: true }`: the frame cleared to black
+    Clear,
+    /// `Cmd::Blur` too narrow to blur but darkened: the frame × the alpha of the whole-frame quad at vertex `first`
     Dim { first: i32 },
     /// `Cmd::Warp`: the kept copy as `count` vertices from `first`
     Warp { first: i32, count: i32 },

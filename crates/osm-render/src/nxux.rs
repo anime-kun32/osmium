@@ -17,7 +17,7 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
     let fade = alpha < 1.0;
     // shortcut: the Clip(None) after drops any clip already set; fine while the panels draw at the top level
     if fade { cv.cmds.push(Cmd::Hold { additive: false }) }
-    cv.cmds.extend([Cmd::Clip(Some([x0, y0, x1, y1])), Cmd::Blur(sigma), Cmd::Clip(None)]);
+    cv.cmds.extend([Cmd::Clip(Some([x0, y0, x1, y1])), Cmd::Blur(sigma, 1.0), Cmd::Clip(None)]);
     if fade { cv.cmds.push(Cmd::Merge { alpha, additive: false }) }
 }
 
@@ -58,9 +58,8 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, left: f32) -> Option<usize> {
     let [a, b, c, d] = quad.map(drop);
     cv.cmds.push(Cmd::Clip(None));
     cv.cmds.push(Cmd::Tris { pts: vec![a, b, c, a, c, d], rgb: [0.0; 3], alpha: 0.8 * open, additive: false });
-    cv.cmds.push(Cmd::Blur(30.0 * unit * open));
     // darkened the whole time, not fading with the swing
-    cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.8, false);
+    cv.cmds.push(Cmd::Blur(30.0 * unit * open, 0.2));
     let screen = cv.cmds.len();
     // a reflection under it, as on a glossy floor its bottom edge stands on, fading out downward
     cv.cmds.push(Cmd::Warp { quad: place(lo, 2.0 * h, h), fade: Some((0.25 * open, 0.35)) });

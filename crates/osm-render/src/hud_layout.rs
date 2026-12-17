@@ -402,7 +402,7 @@ pub fn place(cv: &mut Canvas, from: usize, places: &[Place], native: Native, b: 
     // (one copy, the common case: moved where they are, no copying)
     if let [Place::At(item)] = places {
         let m = transform(item, native, b, s, parent);
-        for c in &mut cv.cmds[from..] { *c = apply(&m, std::mem::replace(c, Cmd::Blur(0.0))) }
+        for c in &mut cv.cmds[from..] { *c = apply(&m, std::mem::replace(c, Cmd::Blur(0.0, 1.0))) }
         return
     }
     let drawn: Vec<Cmd> = cv.cmds.drain(from..).collect();
