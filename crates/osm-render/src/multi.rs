@@ -214,7 +214,8 @@ pub enum Incoming {
     PlayerSkipped(i32),
     Complete,
     Skip,
-    Password(String),
+    /// the match's password (None: a null string)
+    Password(Option<String>),
     Abort,
     /// (not a packet) a player left during the play: their slot
     PlayerLeft(u8),
@@ -235,7 +236,7 @@ pub fn decode(id: u16, payload: &[u8]) -> Option<Incoming> {
         inc::PLAYER_SKIPPED => Incoming::PlayerSkipped(r.i32()?),
         inc::COMPLETE => Incoming::Complete,
         inc::SKIP => Incoming::Skip,
-        inc::PASSWORD => Incoming::Password(r.str()?),
+        inc::PASSWORD => Incoming::Password(r.opt_str()?),
         inc::ABORT => Incoming::Abort,
         _ => return None,
     })
@@ -476,7 +477,7 @@ impl Session {
                 fx.push(Effect::Notify(Text::Key("MatchSetup_BecameHost"), Some([154, 205, 50]), 6000.0));
                 fx.push(Effect::Sound("match-confirm"));
             }
-            Incoming::Password(pw) => if let Some(c) = &mut self.current { c.password = Some(pw) },
+            Incoming::Password(pw) => if let Some(c) = &mut self.current { c.password = pw },
             Incoming::AllLoaded => if playing { self.all_loaded = true },
             Incoming::Complete => if playing { self.all_completed = true; self.play_events.push(Incoming::Complete) },
             Incoming::Skip => if playing { self.skips += 1; self.play_events.push(Incoming::Skip) },
@@ -487,7 +488,7 @@ impl Session {
 
     /// A password the server doesn't send back stays as typed (stable's `transferExistingMatchPassword`).
     fn keep_password(&self, mut m: Match) -> Match {
-        m.password = self.current.as_ref().map(|c| c.password.clone()).unwrap_or_else(|| self.pending_password.clone());
+        m.password = self.current.as_ref().and_then(|c| c.password.clone()).or_else(|| self.pending_password.clone());
         m
     }
 
@@ -504,7 +505,8 @@ impl Session {
     fn setup_incoming(&mut self, mut new: Match, me: i32, fx: &mut Vec<Effect>) {
         let Some(old) = &self.current else { return };
         if new.in_progress && self.status == Status::Playing {
-            for i in 0..SLOTS { if old.user[i] >= 0 && new.user[i] < 0 { fx.push(Effect::Left(old.user[i])); self.play_events.push(Incoming::PlayerLeft(i as u8)) } }
+            // (no notification here: the board marks them "[Quit]")
+            for i in 0..SLOTS { if old.user[i] >= 0 && new.user[i] < 0 { self.play_events.push(Incoming::PlayerLeft(i as u8)) } }
         } else {
             for i in 0..SLOTS {
                 if new.user[i] == old.user[i] { continue }
@@ -574,11 +576,14 @@ impl Session {
             fx.push(Effect::AskPassword(info.clone()));
             return fx;
         }
+        // stable copies the match without its id (0 until the server's answer, so its updates don't reach match setup yet) and
+        // its password as `password + ""`: an empty one, never none
         let mut m = info.clone();
-        if password.is_some() { m.password = password.clone() }
-        let pw = password.or_else(|| m.password.clone()).unwrap_or_default();
+        m.id = 0;
+        m.password = Some(password.clone().or_else(|| info.password.clone()).unwrap_or_default());
+        let pw = m.password.clone().unwrap_or_default();
         self.current = Some(m);
-        self.pending_password = Some(pw.clone());
+        self.pending_password = password;
         fx.push(Effect::Massive(Text::Key("Lobby_Join"), 1500.0));
         fx.push(Effect::Send(out::JOIN, join(info.id, &pw)));
         self.status = Status::Joining;
@@ -828,10 +833,16 @@ mod tests {
         let fx = s.join_match(&m, None);
         assert!(fx.contains(&Effect::Send(out::JOIN, join(5, ""))));
         assert_eq!(s.status, Status::Joining);
+        // the joining match has no id yet (its updates wait for the answer) and an empty password, never none
+        assert_eq!(s.current.as_ref().map(|c| (c.id, c.password.clone())), Some((0, Some(String::new()))));
+        assert!(s.incoming(Incoming::Match(listed(5, &[10, 12, 14])), false, 1).is_empty());
+        s.incoming(Incoming::Match(listed(5, &[10, 12])), false, 1);
         let mut joined = listed(5, &[10, 12, 1]);
         joined.password = None;
         assert!(s.incoming(Incoming::JoinSuccess(joined), false, 1).contains(&Effect::ToSetup));
         assert_eq!((s.status, s.is_host), (Status::Setup, false));
+        // the password carried over from the joining match
+        assert_eq!(s.current.as_ref().and_then(|c| c.password.clone()), Some(String::new()));
         // someone joins into a taken slot (only an emptied slot is announced as a leave), then leaves
         let fx = s.incoming(Incoming::Match(listed(5, &[10, 13, 1])), false, 1);
         assert!(fx.contains(&Effect::Joined(13)) && !fx.contains(&Effect::Left(12)));

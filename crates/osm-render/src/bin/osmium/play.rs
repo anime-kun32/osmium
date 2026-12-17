@@ -1369,6 +1369,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if rec.ghosts.len() > versus_ghosts {
                 versus_ghosts = rec.ghosts.len();
                 let mut f = rec.ghosts.last().unwrap().clone();
+                // shortcut: stable sends the scoring object's type in every mode; taiko / mania / catch send Normal (1) here, as their events don't index the map's objects 1:1. Only tag matches (osu! only) read it; port the per-mode objects if a server ever does
                 f.tag = session.events().last().filter(|_| !mania && !catch && !taiko).and_then(|e| bm.hit_objects.get(e.obj)).map_or(1, osm_render::tag::type_bits);
                 if tag_play.as_ref().is_none_or(|tp| !tp.tag.auto) { v.score(f, now, &mut versus_fx) }
             }
