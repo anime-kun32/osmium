@@ -2329,6 +2329,8 @@ impl SongSelect {
         let f = if range > 0.0 { (self.scroll / range).clamp(0.0, 1.0) as f32 } else { 0.0 };
         // (outro: FadeOut(100))
         let fade100 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 100.0).min(1.0) as f32);
+        // (NXUX: fading in / out with the switch to the title screen)
+        let fade100 = fade100 * nx.unwrap_or(1.0);
         // stable applies a sprite colour's partial alpha twice: 128 draws at 64
         cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 64.0 / 255.0 * fade100, false);
         sides.push((cv.cmds.len(), if 73.0 + 310.0 * f > 240.0 { DOWN } else { UP }));
