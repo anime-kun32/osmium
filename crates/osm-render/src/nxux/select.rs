@@ -56,7 +56,9 @@ impl SongSelect {
         sides.pop();
         // (the cookie, in a sliding group, back where it was; then moved: in from the title screen's, out to its middle)
         slide(&mut cv.cmds[cookie.clone()], -d, DOWN);
-        let (tx, ty, ts) = if self.nxux_leave.is_some() { (w / 2.0, h / 2.0, 1.05) } else { from.cookie };
+        // (going back: to the title screen's middle, less its parallax, (mouse - centre) / 60, where it will be drawn)
+        let par = self.inputs.last().filter(|_| from.parallax).map_or((0.0, 0.0), |i| ((i.x - w / 2.0) / 60.0, (i.y - h / 2.0) / 60.0));
+        let (tx, ty, ts) = if self.nxux_leave.is_some() { (w / 2.0 - par.0, h / 2.0 - par.1, 1.05) } else { from.cookie };
         let (sx, sy) = ((vw - 40.0) * r, 450.0 * r);
         let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
         let to = (tx + (sx - tx) * k, ty + (sy - ty) * k);
