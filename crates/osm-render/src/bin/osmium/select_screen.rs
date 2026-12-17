@@ -2,7 +2,9 @@ use super::*;
 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osm_audio::Engine>, paused: &mut bool, loader: &mut Loader, random: bool) -> Option<PathBuf> {
+pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osm_audio::Engine>, paused: &mut bool, loader: &mut Loader, random: bool,
+    // NXUX: the title screen's cookie extras as it draws them now (going back to it)
+    live: &mut dyn FnMut(f64, (usize, usize), (f32, f32), &menu::Audio) -> Option<osm_render::nxux::Handoff>) -> Option<PathBuf> {
     close_options(ctx);
     // (stable's mode change resets the window title)
     win.set_title("osu!");
@@ -443,6 +445,10 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         { let b = ctx.builtin; if let Some(p) = ctx.reskin_bg(move |s| SongSelect::load_skin(s, b)) { sel.apply_skin(p) } }
         // ctx.t0 clock -> this screen's t0 clock (NaN stays NaN)
         sel.exit_at = ctx.exit_at.get() - t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
+        if sel.nxux_going_back() {
+            let audio = menu::Audio { track: track.as_ref(), song_ms: engine.as_ref().map_or(0.0, |e| e.song_time()), playing: engine.is_some() && !*paused, level: (ctx.music_k.get() / 100.0) as f32 };
+            sel.nxux_live = live(now, (w, h), win.get_mouse_pos(), &audio);
+        }
         let cv = sel.draw(now, (w, h), &ctx.sprites());
         // missing panel thumbnails (stable's web sprite: b.ppy.sh/thumb/<set>l.jpg into Data/bt); renamed into place so a partial file is never read
         for (set, path) in sel.thumb_requests.drain(..) {

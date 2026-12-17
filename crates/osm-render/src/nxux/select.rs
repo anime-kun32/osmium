@@ -18,6 +18,8 @@ impl SongSelect {
         self.nxux_leave.get_or_insert(now);
         true
     }
+    /// Going back to the title screen (the caller hands `nxux_live` over each frame).
+    pub fn nxux_going_back(&self) -> bool { self.nxux_leave.is_some() && self.nxux_from.is_some() && crate::nxux::on() }
     pub fn nxux_left(&self, now: f64) -> bool { self.nxux_leave.is_some_and(|t| now - t >= SWITCH_MS) }
 
     /// How far the switch with the title screen is (0: the title screen, 1: song select), while it runs.
@@ -56,9 +58,12 @@ impl SongSelect {
         sides.pop();
         // (the cookie, in a sliding group, back where it was; then moved: in from the title screen's, out to its middle)
         slide(&mut cv.cmds[cookie.clone()], -d, DOWN);
-        // (going back: to the title screen's middle, less its parallax, (mouse - centre) / 60, where it will be drawn)
+        // going back: to where the title screen (running on behind) draws its cookie this frame, with its live extras; without it, its
+        // middle less its parallax, (mouse - centre) / 60
+        let live = self.nxux_live.as_ref().filter(|_| self.nxux_leave.is_some());
         let par = self.inputs.last().filter(|_| from.parallax).map_or((0.0, 0.0), |i| ((i.x - w / 2.0) / 60.0, (i.y - h / 2.0) / 60.0));
-        let (tx, ty, ts) = if self.nxux_leave.is_some() { (w / 2.0 - par.0, h / 2.0 - par.1, 1.05) } else { from.cookie };
+        let (tx, ty, ts) = match live { Some(l) => l.cookie, None if self.nxux_leave.is_some() => (w / 2.0 - par.0, h / 2.0 - par.1, 1.05), None => from.cookie };
+        let from = live.unwrap_or(from);
         let (sx, sy) = ((vw - 40.0) * r, 450.0 * r);
         let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
         let to = (tx + (sx - tx) * k, ty + (sy - ty) * k);

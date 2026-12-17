@@ -559,7 +559,15 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                 }
                 // An empty library also goes through the import (it picks up finished downloads)
                 if ctx.import_pending.get() || ctx.import_job.borrow().is_some() || ctx.sets.borrow().iter().all(Vec::is_empty) { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
-                if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) {
+                // NXUX: going back, song select shows this screen's cookie extras live: the menu runs on (as it will be when back, without
+                // input) and hands them over each frame
+                let mut back_started = false;
+                let mut live = |now: f64, size: (usize, usize), mouse: (f32, f32), audio: &menu::Audio| {
+                    if !std::mem::replace(&mut back_started, true) { m.reenter(now, true) }
+                    m.update(now, mouse, 0, &[], size, audio, true);
+                    Some(m.handoff(now, size, &ctx.sprites()))
+                };
+                if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play), &mut live) {
                     *ctx.preview.borrow_mut() = engine.take();
                     return Some(p)
                 }
@@ -574,7 +582,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             close_options(ctx);
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&ctx.inst.join("Songs")); n_maps.set(count_maps()); set_info(&mut m) }
             if menu_skin != skin_now() { menu_skin = skin_now(); if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
-            m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
+            m.reenter(t0.elapsed().as_secs_f64() * 1000.0, ctx.seamless.get());
             banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
             next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0);
             ctx.fade_in(win);

@@ -484,7 +484,7 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
             leaving = None;
             let mut paused = false;
             let before = ctx.multi_map.borrow().clone();
-            let picked = run_select(win, ctx, &mut ctx.sets.borrow_mut(), play, sfx, bank, ctx.t0, track, engine, &mut paused, &mut loader, false);
+            let picked = run_select(win, ctx, &mut ctx.sets.borrow_mut(), play, sfx, bank, ctx.t0, track, engine, &mut paused, &mut loader, false, &mut |_, _, _, _| None);
             if !win.is_open() { break }
             // (backing out keeps the map the match had: stable's `initialBeatmap`)
             *ctx.multi_map.borrow_mut() = picked.or(before).or_else(|| track.as_ref().map(|t| t.path.clone()));

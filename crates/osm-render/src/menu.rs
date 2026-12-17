@@ -970,7 +970,8 @@ impl Menu {
         if on { a0 + (1.0 - a0) * f } else { a0 * (1.0 - f) }
     }
 
-    pub fn reenter(&mut self, now: f64) {
+    /// `keep_beat` (NXUX's switch back from song select, which kept it running): the cookie's beat/level state and shockwaves go on.
+    pub fn reenter(&mut self, now: f64, keep_beat: bool) {
         // the background manager's darkness goes on from the screen before
         self.bg_dark = crate::bg_darkness();
         self.info_vis = (false, now, 0.0);
@@ -980,8 +981,10 @@ impl Menu {
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
         self.hover.fill(Hover::default());
         // stable builds a new menu: the cookie's beat/level state starts over too
-        (self.v, self.lvl, self.avg, self.level_smooth, self.ghost_level, self.beat, self.pop) = (0.0, 0.0, 0.0, 0.5, 0.0, 0, 0.0);
-        self.shocks.clear();
+        if !keep_beat {
+            (self.v, self.lvl, self.avg, self.level_smooth, self.ghost_level, self.beat, self.pop) = (0.0, 0.0, 0.0, 0.5, 0.0, 0, 0.0);
+            self.shocks.clear();
+        }
         for b in &mut self.btn { *b = Btn { since: now, ..Btn::default() } }
         self.clear_banners();
     }

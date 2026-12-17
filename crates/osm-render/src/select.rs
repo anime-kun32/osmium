@@ -873,6 +873,8 @@ pub struct SongSelect {
     /// NXUX: what the title screen handed over (its background, for the switch back too); `nxux_intro`: this entry came straight
     /// from it (the screen animates in over it); `nxux_leave`: going back to it since (wall ms)
     pub nxux_from: Option<crate::nxux::Handoff>, pub nxux_intro: bool, nxux_leave: Option<f64>,
+    /// NXUX: going back, the title screen as it is this frame (running on behind this screen): where its cookie is and its extras
+    pub nxux_live: Option<crate::nxux::Handoff>,
     /// ModManager's mods, set by the caller each frame; the mods text image (text, window height)
     pub mods: i32, mods_img: Option<(String, usize, Option<Arc<Image>>)>,
     /// the play mode (0 osu!, 1 taiko, 2 catch, 3 mania; set by the caller before `enter`), when it last changed (NaN: on entry),
@@ -991,7 +993,7 @@ impl SongSelect {
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
-            user, started: None, nxux_from: None, nxux_intro: false, nxux_leave: None, mods: 0, mods_img: None,
+            user, started: None, nxux_from: None, nxux_intro: false, nxux_leave: None, nxux_live: None, mods: 0, mods_img: None,
             play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), no_maps: false, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
             calc: crate::starcalc::StarCalc::new(), calc_next: 0, rated: Default::default(), calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);
