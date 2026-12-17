@@ -769,6 +769,11 @@ mod tests {
         assert_eq!(s.body_path(i, sl.start, &sl, mid).len(), sl.path.len(), "off: the whole body");
         s.snaking_out = true;
         assert_eq!(s.body_path(i, sl.start, &sl, mid)[0], sl.ball_at(mid));
+        // a missed head still snakes out (stable's ball moves anyway), except under the Lazer mod
+        s.head_hit[i] = Some((sl.start, false));
+        assert_eq!(s.body_path(i, sl.start, &sl, mid)[0], sl.ball_at(mid));
+        s.mods |= crate::modselect::LAZER;
+        assert_eq!(s.body_path(i, sl.start, &sl, mid).len(), sl.path.len(), "Lazer mod: a missed head keeps the whole body");
     }
 
     #[test]

@@ -722,10 +722,12 @@ impl Scene {
         if k >= 1.0 { sl.path.as_slice().into() } else { slider_body::snake(&sl.path, k.max(0.0) * sl.length as f32).into() }
     }
 
-    /// Snaking out applies to slider `oi` at `t`: the option is on and its head was hit (osu!(lazer) keeps a missed head's body whole).
+    /// Snaking out applies to slider `oi` at `t`: the option is on and the slider has started, as stable's ball moves whether or
+    /// not the head was hit (stable has no slider head accuracy). The Lazer mod: on, as lazer has it by default, and only once the
+    /// head was hit (osu!(lazer) keeps a missed head's body whole).
     fn snaked_out(&self, oi: usize, t: i32) -> bool {
-        // (the Lazer mod: on, as lazer has it by default)
-        (self.snaking_out || self.mods & crate::modselect::LAZER != 0) && self.head_hit[oi].is_some_and(|h| h.1 && h.0 <= t)
+        if self.mods & crate::modselect::LAZER != 0 { self.head_hit[oi].is_some_and(|h| h.1 && h.0 <= t) }
+        else { self.snaking_out && self.objs[oi].slider.as_ref().is_some_and(|sl| t >= sl.start) }
     }
 
     /// A snaked-out slider's body fades over 40 ms from a hit judgement (osu!(lazer)'s), leaving no disc at its end.
