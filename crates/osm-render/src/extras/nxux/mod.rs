@@ -46,7 +46,8 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
 /// short of the top and bottom and moved right to leave a 30-unit gap there (`open` of each), seen from 2 screen heights in front of the screen's centre. Around it: the same
 /// screen flat, heavily blurred and darkened (`open` of each), and a soft shadow under it. `left` is the panel's width when open; the
 /// turn is the one that meets it at `turn` open (the opening's yaw runs longer than its shrink).
-pub fn turn_behind(cv: &mut Canvas, open: f32, turn: f32, left: f32) -> Option<usize> {
+/// `glide` (0..1): how far it has moved from the screen's centre to the right side (it shrinks to the centre first).
+pub fn turn_behind(cv: &mut Canvas, open: f32, turn: f32, glide: f32, left: f32) -> Option<usize> {
     if !on() || open <= 0.0 { return None }
     let (w, h) = (cv.w as f32, cv.h as f32);
     let eye = 2.0 * h;
@@ -56,19 +57,20 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, turn: f32, left: f32) -> Option<u
     let back = |op: f32| eye * (h / (h - 2.0 * tall(op)) - 1.0);
     // a point `dx` from the hinge (negative: left of it) ends `-dx sin` deeper; then all moved right to leave `side` at the right
     // (`top`, `bottom`: the frame's top and bottom rows' heights in the screen's plane; the reflection is it flipped about the bottom)
-    let place = |op: f32, ang: f32, top: f32, bottom: f32| {
+    let place = |op: f32, ang: f32, top: f32, bottom: f32, glide: f32| {
         let (side, back) = (side(op), back(op));
         let (sin, cos) = ang.sin_cos();
         let at = |x: f32, y: f32| { let dx = x - w; let k = eye / (eye + back - dx * sin); (w / 2.0 + (w / 2.0 + dx * cos) * k, h / 2.0 + (y - h / 2.0) * k) };
-        let shift = w - side - at(w, 0.0).0;
+        let (right, centred) = (w - side - at(w, 0.0).0, w / 2.0 - (at(0.0, 0.0).0 + at(w, 0.0).0) / 2.0);
+        let shift = centred + (right - centred) * glide;
         [at(0.0, top), at(w, top), at(w, bottom), at(0.0, bottom)].map(|(x, y)| (x + shift, y))
     };
-    let corners = |op: f32, ang: f32| place(op, ang, 0.0, h);
+    let corners = |op: f32, ang: f32, glide: f32| place(op, ang, 0.0, h, glide);
     let target = (left + 30.0 * unit) * turn;
     // the turn that puts the left edge at `left` (the further it turns, the further right that edge goes)
     let (mut lo, mut hi) = (0.0f32, 80f32.to_radians());
-    for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(turn, mid)[0].0 < target { lo = mid } else { hi = mid } }
-    let quad = corners(open, lo);
+    for _ in 0..24 { let mid = (lo + hi) / 2.0; if corners(turn, mid, 1.0)[0].0 < target { lo = mid } else { hi = mid } }
+    let quad = corners(open, lo, glide);
     // behind it, the screen's background image (all of the screen when the screen doesn't mark one) blurred a lot and darkened
     // (the image itself, cover-fit and centred at full brightness: no parallax, crossfade or darkening of the screen's own)
     let bg = cv.backdrop.clone();
@@ -87,7 +89,7 @@ pub fn turn_behind(cv: &mut Canvas, open: f32, turn: f32, left: f32) -> Option<u
     cv.cmds.push(Cmd::Blur(30.0 * unit * open, 0.2));
     let screen = cv.cmds.len();
     // a reflection under it, as on a glossy floor its bottom edge stands on, fading out downward
-    cv.cmds.push(Cmd::Warp { quad: place(open, lo, 2.0 * h, h), fade: Some((0.25 * open, 0.35)) });
+    cv.cmds.push(Cmd::Warp { quad: place(open, lo, 2.0 * h, h, glide), fade: Some((0.25 * open, 0.35)) });
     cv.cmds.push(Cmd::Warp { quad, fade: None });
     Some(screen)
 }

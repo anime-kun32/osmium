@@ -52,7 +52,10 @@ impl Options {
         let (t0, w0, _) = self.nxux_move;
         let from = w0 / (COL + 1.0);
         let turn = if self.open { from + (1.0 - from) * crate::extras::nxux::out_quint((now - t0) / (1.5 * OPEN_MS)) } else { 1.0 - k };
-        let at = crate::extras::nxux::turn_behind(cv, 1.0 - k, turn, 314.0 * r);
+        // (and glides from the centre to the right over the turn, on the gentler OutCubic, so the shrink stays ahead of it)
+        let x = ((now - t0) / (1.5 * OPEN_MS)).clamp(0.0, 1.0) as f32;
+        let glide = if self.open { from + (1.0 - from) * (1.0 - (1.0 - x).powi(3)) } else { 1.0 - k };
+        let at = crate::extras::nxux::turn_behind(cv, 1.0 - k, turn, glide, 314.0 * r);
         (self.w, self.a) = (COL + 1.0, 1.0);
         at
     }
