@@ -430,11 +430,11 @@ impl Lobby {
         // when a slot past the eighth is open)
         let size = if self.vw <= 640.0 && m.above_eight() { 0.75 } else { 1.0 };
         if let Some(bg) = self.avatar_bg.clone() {
-            sprite(cv, &bg, (x + 210.0) * r, (y + 24.0) * r, r, 1.0, 0.0, (ORANGE_RED[0], ORANGE_RED[1], ORANGE_RED[2]), a, false);
+            sprite(cv, &bg, (x + 210.0) * r, (y + 24.0) * r, r, 0.625, 0.0, (ORANGE_RED[0], ORANGE_RED[1], ORANGE_RED[2]), a, false);
             for (n, s) in row.slots.iter().enumerate() {
                 let sa = s.2.at(now).min(a);
                 if sa <= 0.0 { continue }
-                sprite(cv, &bg, (x + n as f32 * 33.0 * size + 251.4) * r, (y + 34.4) * r, r, 0.58 * size, 0.0, (s.0[0], s.0[1], s.0[2]), sa, false);
+                sprite(cv, &bg, (x + n as f32 * 33.0 * size + 251.4) * r, (y + 34.4) * r, r, 0.625 * 0.58 * size, 0.0, (s.0[0], s.0[1], s.0[2]), sa, false);
             }
         }
         // avatars fit 63 / 36 texels (`LoadAvatarInto`'s max dimension, × 0.625 on screen); a picture coming in grows from 0 over
