@@ -563,7 +563,11 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                 // input) and hands them over each frame
                 let mut back_started = false;
                 let mut live = |now: f64, size: (usize, usize), mouse: (f32, f32), audio: &menu::Audio| {
-                    if !std::mem::replace(&mut back_started, true) { m.reenter(now, true) }
+                    if !std::mem::replace(&mut back_started, true) {
+                        m.reenter(now, true);
+                        // (its "Now Playing" as the switch starts, not once it's over)
+                        if let Some(t) = audio.track { m.now_playing(np(t), now) }
+                    }
                     m.update(now, mouse, 0, &[], size, audio, true);
                     let mut h = m.handoff(now, size, &ctx.sprites());
             let cv = m.draw(now, size, &ctx.sprites());
@@ -585,12 +589,14 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             close_options(ctx);
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&ctx.inst.join("Songs")); n_maps.set(count_maps()); set_info(&mut m) }
             if menu_skin != skin_now() { menu_skin = skin_now(); if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
-            m.reenter(t0.elapsed().as_secs_f64() * 1000.0, ctx.seamless.get());
+            let seamless = ctx.seamless.get();
+            m.reenter(t0.elapsed().as_secs_f64() * 1000.0, seamless);
             banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
             next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0);
             ctx.fade_in(win);
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
-            if let Some(t) = &track { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
+            // (NXUX's switch back already started it)
+            if let (Some(t), false) = (&track, seamless) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
             // Back: the menu continues with whatever the song select left playing
             if let Some(t) = &track { idx = maps.iter().position(|e| e.path == t.path).unwrap_or(idx) }
         }
