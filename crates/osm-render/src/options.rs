@@ -9,7 +9,7 @@ mod extras;
 use extras::{accounts_on, ACCOUNT, SERVER_NOTICE};
 #[path = "extras/nxux/options.rs"]
 mod nxux;
-use nxux::{nxux_fade_top, nxux_over, nxux_pill, nxux_side_bg};
+use nxux::{nxux_fade_top, nxux_over, nxux_pill, nxux_ramp};
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -1840,7 +1840,11 @@ impl Options {
         let bar = self.bar_at(now);
         let fade = ((now - self.bar_fade.0) / if self.bar_fade.1 { 100.0 } else { 500.0 }).clamp(0.0, 1.0) as f32;
         let ba = if self.bar_fade.1 { fade } else { 1.0 - fade };
-        if self.bar_fade.0 > f64::MIN && self.view.is_none() { cv.rect(40.0 * r, (bar[0] - sy) * r, (40.0 + COL) * r, (bar[0] + bar[1] - sy) * r, DARK, 0.7 * ba * a, false) }
+        if self.bar_fade.0 > f64::MIN && self.view.is_none() {
+            let rect = [40.0 * r, (bar[0] - sy) * r, (40.0 + COL) * r, (bar[0] + bar[1] - sy) * r];
+            // (NXUX: fading out to the right)
+            if slide.is_some() { nxux_ramp(cv, rect, 0.7 * ba * a) } else { cv.rect(rect[0], rect[1], rect[2], rect[3], DARK, 0.7 * ba * a, false) }
+        }
         for j in 0..self.items.len() { if self.items[j].h >= 0.0 && !self.in_view(j) { self.draw_item(cv, j, now, sy, a, h) } }
         // sticky header: scrolls up to 90 then stays; the bar under it darkens with the scroll (α min(0.5, scroll/90))
         let stick = sy.clamp(0.0, 90.0);
@@ -1872,7 +1876,7 @@ impl Options {
         let side_from = cv.cmds.len();
         // login-only: the tabs' layer is at alpha 0, and their area (this background with it) isn't drawn at all
         // (NXUX: a 0.5 -> 0 gradient to the right instead)
-        if !self.login_only { if slide.is_some() { nxux_side_bg(cv, self.side * r, h, a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
+        if !self.login_only { if slide.is_some() { nxux_ramp(cv, [0.0, 0.0, self.side * r, h], 0.5 * a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
         let (top, pitch) = side_rows(secs.len());
