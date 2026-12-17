@@ -23,6 +23,15 @@ fn main() {
     // optional: press → (next set) at this ms (OSM_SEL_KEY=F2: Random instead)
     let next_at: f64 = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(-1.0);
     let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
+    // OSM_NXUX=1: NXUX, entered straight from the title screen (a striped background, the cookie in the middle); OSM_NXUX_LEAVE=<ms>:
+    // shot that long into the switch back
+    if std::env::var_os("OSM_NXUX").is_some() {
+        osm_render::nxux::set(true);
+        let px: Vec<u8> = (0..640 * 360).flat_map(|i| if (i % 640 / 40 + i / 640 / 40) % 2 == 0 { [200, 60, 120, 255] } else { [40, 40, 90, 255] }).collect();
+        let img = std::sync::Arc::new(osm_assets::Image { w: 640, h: 360, rgba: px });
+        s.nxux_from = Some(osm_render::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), bg_light: 0.8 });
+        s.nxux_intro = true;
+    }
     let mut t = 0.0;
     // draw every frame: thumbnails load after 500 ms on screen; the background decodes on a thread, so give it time before the shot
     while t < ms { if t == 496.0 { s.search_input(t, &[osm_render::text_edit::Edit::typed(&search)]); } s.update(t, mouse, if click && t == next_at { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
@@ -30,6 +39,7 @@ fn main() {
     s.draw(t, (w, h), &sprites);
     // OSM_OUTRO=<ms>: Play pressed, shot that long into the outro
     if let Some(d) = std::env::var("OSM_OUTRO").ok().and_then(|v| v.parse::<f64>().ok()) { s.start_play(t); t += d }
+    if let Some(d) = std::env::var("OSM_NXUX_LEAVE").ok().and_then(|v| v.parse::<f64>().ok()) { s.nxux_leave(t); t += d }
     let cv = s.draw(t, (w, h), &sprites);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }

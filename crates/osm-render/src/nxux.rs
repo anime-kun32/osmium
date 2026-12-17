@@ -1,7 +1,19 @@
 //! NXUX, osmium's interface refresh (Options > Special > Graphics > "NXUX", cfg Nxux, off by default; never with `LEGACY=1`).
 //! So far: the chat and the Options header blur what's behind them (the Options column is see-through); Options' sliders and dropdowns get a reset button at their right end (`options.rs`). What's behind Options turns away a little as it opens.
 use crate::draw::{Canvas, Cmd};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use osm_assets::Image;
+use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc};
+
+/// How long the title screen <-> song select switch takes (OutQuint, like the Options panel's moves).
+pub const SWITCH_MS: f64 = 500.0;
+
+/// What the title screen hands song select for the switch: its cookie (centre px, scale in the screens' shared units: the menu's logo
+/// scale, song select's 0.45), and its background image with the light it was drawn at.
+#[derive(Clone)]
+pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>>, pub bg_light: f32 }
+
+/// `t` (0..1) on OutQuint.
+pub fn out_quint(t: f64) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0) as f32).powi(5) }
 
 static ON: AtomicBool = AtomicBool::new(false);
 

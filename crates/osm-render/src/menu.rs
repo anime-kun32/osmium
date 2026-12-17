@@ -1025,6 +1025,14 @@ impl Menu {
         }
     }
 
+    /// NXUX: the cookie and background as drawn now, for song select to animate from.
+    pub fn handoff(&self, now: f64, (w, h): (usize, usize)) -> crate::nxux::Handoff {
+        let ratio = h as f32 / 480.0;
+        let par = self.parallax(now, self.prev_mouse, (w, h));
+        let (x, y) = (w as f32 / 2.0 - par.0 + self.logo_x_at(now) * ratio, h as f32 / 2.0 - par.1);
+        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * ease_out(self.v)), bg: Some(self.sp.bg.clone()), bg_light: 1.0 - self.bg_dark }
+    }
+
     fn logo_x_at(&self, now: f64) -> f32 {
         let (from, to, t0, dur) = self.logo_x;
         // (NXUX: smoother, OutQuint over at least 500 ms; dur 1 is a snap. Opening (moving away from the centre) overshoots a

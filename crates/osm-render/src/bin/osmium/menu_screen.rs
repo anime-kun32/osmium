@@ -79,6 +79,11 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
+    // on to song select: faded to black (stable), or (NXUX) at once, song select animating in from what the menu shows now
+    let to_select = |m: &menu::Menu, now: f64, size: (usize, usize)| if osm_render::nxux::on() {
+        *ctx.nxux_hand.borrow_mut() = Some(m.handoff(now, size));
+        ctx.cut();
+    } else { ctx.fade_out(false) };
     m.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
     m.play_mode = last_play_mode(ctx);
     // stable's game clock on the menu's: the background parallax and the intro visualiser run on it
@@ -250,7 +255,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if ctx.poll_import(win, None) { maps = menu::scan_maps(&ctx.inst.join("Songs")) }
         let dropped = win.take_dropped();
         let goto = ctx.open_files(win, &dropped, Screen::Menu);
-        if goto == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
+        if goto == Goto::Select && !ctx.fading_out() { to_select(&m, now, (w, h)) }
         // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file
         // whose mode replaces it (song select here; it arrives as a drop on the first frame) means no downloads
         ctx.featured.get_or_init(|| if goto != Goto::Select && osm_render::direct::available() {
@@ -345,7 +350,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         use osm_render::music::Music;
         match action {
             // Solo: song select once the screen faded to black
-            menu::Action::Solo => ctx.fade_out(false),
+            // (NXUX: at once, song select animating in over the menu instead)
+            menu::Action::Solo => to_select(&m, now, win.get_size()),
             // stable's SelectEdit: song select whose pick opens the editor
             menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
             menu::Action::ToggleFps => { let mut o = ctx.opts.borrow_mut(); let on = o.cfg.bool("FpsCounter", false); o.cfg.set("FpsCounter", if on { "0" } else { "1" }.into()) }

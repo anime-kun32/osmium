@@ -82,6 +82,8 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     }
     // OSM_PROFILE=1 (or =<ms>): print the frames slower than 25 ms (or <ms>) with where the time went (stderr)
     let profile = std::env::var("OSM_PROFILE").ok().map(|v| Duration::from_secs_f64(v.parse::<f64>().ok().filter(|&ms| ms > 1.0).unwrap_or(25.0) / 1000.0));
+    // NXUX: straight from the title screen, song select animates in over what it showed (and back out to it on Back)
+    if osm_render::nxux::on() { sel.nxux_intro = ctx.seamless.get(); sel.nxux_from = ctx.nxux_hand.take().filter(|_| sel.nxux_intro); }
     ctx.fade_in(win);
     // Play / Back chosen: the screen runs on without input until faded out
     let mut leaving: Option<Option<PathBuf>> = None;
@@ -391,7 +393,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
                 ctx.fade.set((v, Fade::Idle, ft));
                 sel.start_play(now); break Some(p)
             }
-            Action::Back => { ctx.edit_select.set(false); leaving = Some(None); ctx.fade_out(false) }
+            Action::Back => { ctx.edit_select.set(false); leaving = Some(None); if !sel.nxux_leave(now) { ctx.fade_out(false) } }
             Action::Score(k) if leaving.is_none() => { score_view = Some(k); leaving = Some(None); ctx.fade_out(false) }
             Action::ScoreMenu(k) => if let Some(sc) = sel.score(k).cloned() {
                 use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
@@ -406,6 +408,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
             if now - *t >= 2500.0 && !std::mem::replace(opened, true) { open_url(&format!("{}/?p=beatmaplist", osm_render::bancho::web("osu"))) }
             if now - *t >= 5000.0 && leaving.is_none() { leaving = Some(None); ctx.fade_out(false) }
         }
+        if sel.nxux_left(now) && !ctx.faded() { ctx.cut() }
         if ctx.faded() {
             // the score's ranking; back from it, song select starts over (the caller runs it again)
             if let Some(k) = score_view.take() {
