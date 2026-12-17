@@ -9,7 +9,7 @@ mod extras;
 use extras::{accounts_on, ACCOUNT, SERVER_NOTICE};
 #[path = "extras/nxux/options.rs"]
 mod nxux;
-use nxux::nxux_over;
+use nxux::{nxux_fade_top, nxux_over, nxux_pill, nxux_side_bg};
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -1845,9 +1845,9 @@ impl Options {
         // sticky header: scrolls up to 90 then stays; the bar under it darkens with the scroll (α min(0.5, scroll/90))
         let stick = sy.clamp(0.0, 90.0);
         let cx = 40.0 + w / 2.0;
-        // (NXUX: what scrolls under the header blurred, coming in with the same scroll)
-        crate::extras::nxux::blur_behind(cv, [40.0 * r, 0.0, (40.0 + COL) * r, (130.0 - stick) * r], (sy / 45.0).clamp(0.0, 1.0) * a);
-        cv.rect(40.0 * r, 0.0, (40.0 + COL) * r, (130.0 - stick) * r, DARK, (sy / 90.0).clamp(0.0, 0.5) * a, false);
+        // (NXUX: no darkened bar; the rows fade out as they near it)
+        if slide.is_some() { nxux_fade_top(&mut cv.cmds[clip_from..], (130.0 - stick) * r, r) }
+        else { cv.rect(40.0 * r, 0.0, (40.0 + COL) * r, (130.0 - stick) * r, DARK, (sy / 90.0).clamp(0.0, 0.5) * a, false) }
         let [t0, t1, t2] = self.title.clone();
         if let Some(t) = self.text(Face::Light, &t0, 20.0, h, None) { self.put(cv, t, cx, 40.0 - stick, 0.5, WHITE, a, r) }
         if let Some(t) = self.text(Face::Light, &t1, 14.0, h, None) { self.put(cv, t, cx, 60.0 - stick, 0.5, PINK, a, r) }
@@ -1871,7 +1871,8 @@ impl Options {
         // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
         let side_from = cv.cmds.len();
         // login-only: the tabs' layer is at alpha 0, and their area (this background with it) isn't drawn at all
-        if !self.login_only { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) }
+        // (NXUX: a 0.5 -> 0 gradient to the right instead)
+        if !self.login_only { if slide.is_some() { nxux_side_bg(cv, self.side * r, h, a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
         let (top, pitch) = side_rows(secs.len());
@@ -1918,6 +1919,7 @@ fn scrollbar(cv: &mut Canvas, right: f32, pos: f32, max: f32, a: f32, r: f32) {
     if max <= 0.0 { return }
     let bh = (480.0 / (max + 480.0) * 480.0 - 4.0).max(14.0);
     let by = 2.0 + (pos.clamp(0.0, max) / max) * (480.0 - bh - 4.0);
+    if crate::extras::nxux::on() { return nxux_pill(cv, right, by, bh, a, r) }
     Options::rect(cv, right - 8.0, by, right - 2.0, by + bh, WHITE, 0.5 * a, r);
 }
 

@@ -70,3 +70,39 @@ pub(super) fn nxux_over(cv: &mut Canvas, screen: Option<usize>, panel: usize) {
         None => cv.cmds.truncate(panel),
     }
 }
+
+/// The column's rows fading out over the 25 units before `top` px (the header's bottom), by each one's centre.
+pub(super) fn nxux_fade_top(cmds: &mut [Cmd], top: f32, r: f32) {
+    let k = |y: f32| ((y - top) / (25.0 * r)).clamp(0.0, 1.0);
+    for c in cmds {
+        match c {
+            Cmd::Sprite { cy, alpha, .. } => *alpha *= k(*cy),
+            Cmd::Tris { pts, alpha, .. } if !pts.is_empty() => *alpha *= k(pts.iter().map(|p| p.1).sum::<f32>() / pts.len() as f32),
+            _ => {}
+        }
+    }
+}
+
+/// The sidebar's background: black, 0.5 at the left edge to 0 at `right` px.
+pub(super) fn nxux_side_bg(cv: &mut Canvas, right: f32, h: f32, a: f32) {
+    static RAMP: std::sync::OnceLock<Arc<osm_assets::Image>> = std::sync::OnceLock::new();
+    let img = RAMP.get_or_init(|| Arc::new(osm_assets::Image { w: 64, h: 1, rgba: (0..64).flat_map(|x| [0, 0, 0, (255.0 * (1.0 - (x as f32 + 0.5) / 64.0)).round() as u8]).collect() }));
+    cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: right / 2.0, cy: h / 2.0, w: right, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 0.5 * a, additive: false });
+}
+
+/// The scrollbar thumb as a pill: 4 wide, 6 in from the column's right edge `right` and 4 in at the ends (virtual units), white α0.5.
+pub(super) fn nxux_pill(cv: &mut Canvas, right: f32, y: f32, len: f32, a: f32, r: f32) {
+    let (x0, x1, y0, y1) = ((right - 10.0) * r, (right - 6.0) * r, (y + 4.0) * r, (y + len - 4.0) * r);
+    let rad = (x1 - x0) / 2.0;
+    let (cx, top, bottom) = (x0 + rad, y0 + rad, (y1 - rad).max(y0 + rad));
+    let mut pts = vec![(x0, top), (x1, top), (x1, bottom), (x0, top), (x1, bottom), (x0, bottom)];
+    // the ends: half circles of 8 segments
+    for (cy, s) in [(top, -1.0f32), (bottom, 1.0)] {
+        for i in 0..8 {
+            let ang = |i: f32| std::f32::consts::PI * i / 8.0;
+            let p = |t: f32| (cx - rad * t.cos(), cy + s * rad * t.sin());
+            pts.extend([(cx, cy), p(ang(i as f32)), p(ang(i as f32 + 1.0))]);
+        }
+    }
+    cv.cmds.push(Cmd::Tris { pts, rgb: WHITE.map(|v| v as f32), alpha: 0.5 * a, additive: false });
+}
