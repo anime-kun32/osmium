@@ -3,7 +3,7 @@
 //! changes it).
 use super::*;
 
-/// How long the panel takes to open / close (the screen's shrink; its turn while opening takes 1.5x).
+/// How long the panel takes to open / close (the screen's shrink; opening, its glide takes 1.5x and its turn 2.25x).
 const OPEN_MS: f64 = 350.0;
 
 impl Options {
@@ -51,7 +51,7 @@ impl Options {
         // (opening: the turn takes 1.5x as long as the shrink)
         let (t0, w0, _) = self.nxux_move;
         let from = w0 / (COL + 1.0);
-        let turn = if self.open { from + (1.0 - from) * crate::extras::nxux::out_quint((now - t0) / (1.5 * OPEN_MS)) } else { 1.0 - k };
+        let turn = if self.open { from + (1.0 - from) * crate::extras::nxux::out_quint((now - t0) / (2.25 * OPEN_MS)) } else { 1.0 - k };
         // (and glides from the centre to the right over the turn, on the gentler OutCubic, so the shrink stays ahead of it)
         let x = ((now - t0) / (1.5 * OPEN_MS)).clamp(0.0, 1.0) as f32;
         let glide = if self.open { from + (1.0 - from) * (1.0 - (1.0 - x).powi(3)) } else { 1.0 - k };
