@@ -2,29 +2,29 @@
 //! bars slide, lazer's background move). A child of `select` (only NXUX's own code lives here;
 //! `select.rs` keeps stable's and calls in where NXUX changes it).
 use super::*;
-use crate::nxux::{out_quint, SWITCH_MS};
+use crate::extras::nxux::{out_quint, SWITCH_MS};
 
 /// The background's move during the switch, as lazer's: (x offset of this screen's background, how much it's enlarged: always,
 /// `nxux::bg_zoom`). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left.
 pub(super) fn bg_move(nx: Option<f32>, w: f32, h: f32) -> (f32, f32) {
-    (nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k)), crate::nxux::bg_zoom(w, h))
+    (nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k)), crate::extras::nxux::bg_zoom(w, h))
 }
 
 impl SongSelect {
     /// Back to the title screen, sliding out over `SWITCH_MS` (then `nxux_left`). False: no hand-over to go back to (the caller
     /// fades out as stable does).
     pub fn nxux_leave(&mut self, now: f64) -> bool {
-        if self.nxux_from.is_none() || !crate::nxux::on() { return false }
+        if self.nxux_from.is_none() || !crate::extras::nxux::on() { return false }
         self.nxux_leave.get_or_insert(now);
         true
     }
     /// Going back to the title screen (the caller hands `nxux_live` over each frame).
-    pub fn nxux_going_back(&self) -> bool { self.nxux_leave.is_some() && self.nxux_from.is_some() && crate::nxux::on() }
+    pub fn nxux_going_back(&self) -> bool { self.nxux_leave.is_some() && self.nxux_from.is_some() && crate::extras::nxux::on() }
     pub fn nxux_left(&self, now: f64) -> bool { self.nxux_leave.is_some_and(|t| now - t >= SWITCH_MS) }
 
     /// How far the switch with the title screen is (0: the title screen, 1: song select), while it runs.
     pub(super) fn nxux_progress(&self, now: f64) -> Option<f32> {
-        if self.nxux_from.is_none() || !crate::nxux::on() { return None }
+        if self.nxux_from.is_none() || !crate::extras::nxux::on() { return None }
         match self.nxux_leave {
             Some(t) => Some(1.0 - out_quint((now - t) / SWITCH_MS)),
             None if self.nxux_intro => Some(if self.entered.is_nan() { 0.0 } else { out_quint((now - self.entered) / SWITCH_MS) }),
@@ -38,7 +38,7 @@ impl SongSelect {
         let (Some(k), Some(from)) = (nx, self.nxux_from.as_ref()) else { return false };
         let Some(img) = from.bg.clone() else { return false };
         let d = 50.0 * h / 768.0 * k;
-        let s = (w / img.w as f32).max(h / img.h as f32) * ps * crate::nxux::bg_zoom(w, h);
+        let s = (w / img.w as f32).max(h / img.h as f32) * ps * crate::extras::nxux::bg_zoom(w, h);
         cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - px - d, cy: h / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0, additive: false });
         cv.cmds.push(Cmd::Hold { additive: false });
         true

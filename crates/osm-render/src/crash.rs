@@ -16,7 +16,7 @@ pub enum Choice { Restart, Close }
 static CRASHED: AtomicBool = AtomicBool::new(false);
 /// The game crashed: its window stops at its next update (stable shows the crash window on the game's own thread) and everything it
 /// was playing goes quiet.
-pub fn mark_crashed() { CRASHED.store(true, Relaxed); osm_audio::silence_all(); crate::brightness::restore() }
+pub fn mark_crashed() { CRASHED.store(true, Relaxed); osm_audio::silence_all(); crate::extras::brightness::restore() }
 pub(crate) fn crashed() -> bool { CRASHED.load(Relaxed) }
 
 /// The browser and the Wii U have no second window or process for the crash window: the game's own thread shows it on the page, from the panic hook

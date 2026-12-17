@@ -2,16 +2,13 @@
 //! OpenGL ES 2.0 (`gpu`, `window`; feature `window`).
 //! Visual rules (approach circle 4x -> 1x over preempt, fade in over 400 ms) follow stable's behaviour only loosely: this is a skeleton, not a port.
 pub mod account;
-pub mod addons;
 pub mod back;
 pub mod click;
 pub mod bancho;
 pub mod beatmap_import;
 pub mod bindings;
-pub mod brightness;
 pub mod chat;
 pub mod collections;
-pub mod cookie;
 pub mod countdown;
 #[cfg(feature = "window")]
 pub mod crash;
@@ -48,11 +45,6 @@ pub mod cafe;
 #[path = "cafe/glsl.rs"]
 mod cafe_glsl;
 pub mod hitcircle;
-#[cfg(feature = "window")]
-pub mod intro_card;
-pub mod intro_triangles;
-pub mod intro_welcome;
-pub mod hud_layout;
 pub mod jump_to;
 pub mod keybinds;
 pub mod leaderboard;
@@ -69,7 +61,6 @@ pub mod modselect;
 pub mod multi;
 pub mod music;
 pub mod notice;
-pub mod nxux;
 pub mod notification;
 pub mod online_overlay;
 pub mod offset_wizard;
@@ -212,8 +203,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     pub progress_bar: u8,
     /// cfg ScoreMeter: 0 None, 1 Colour, 2 Error (default); cfg ScoreMeterScale (0.5..5, default 1)
     pub score_meter: u8, pub score_meter_scale: f32,
-    /// what a lazer skin layout's text items show (`hud_layout::Info`, set by the game)
-    pub hud_info: std::sync::Arc<hud_layout::Info>,
+    /// what a lazer skin layout's text items show (`extras::hud_layout::Info`, set by the game)
+    pub hud_info: std::sync::Arc<extras::hud_layout::Info>,
     /// a lazer layout's pp counter: the gradual calculation and the (time, pp) changes worked out so far (`set_live_pp`)
     live_pp: Option<std::sync::Arc<(osm_beatmap::pp::LiveFeed, std::sync::Mutex<(usize, i32, (u32, u32, u32))>)>>,
     /// beatmap skin elements are used (not IgnoreBeatmapSkins / the Visual Settings toggle): its colours and colour skips
@@ -394,14 +385,14 @@ impl Scene {
     }
 
     /// Makes this an osu!mania play's scene (or not): its combo bursts and Colour meter are mania's.
-    /// What a lazer skin layout's text items show (`hud_layout::Info::new`; the span and mods are the scene's).
+    /// What a lazer skin layout's text items show (`extras::hud_layout::Info::new`; the span and mods are the scene's).
     /// `avatar`, `flag`: the player's avatar and country flag, when known.
     pub fn set_hud_info(&mut self, bm: &Beatmap, unicode: bool, status: u8, stars_pp: Option<(f64, f64)>, player: String, avatar: Option<std::sync::Arc<osm_assets::Image>>, flag: Option<std::sync::Arc<osm_assets::Image>>) {
-        self.hud_info = std::sync::Arc::new(hud_layout::Info { avatar, flag, ..hud_layout::Info::new(bm, self.mods, self.span, unicode, status, stars_pp, player) });
+        self.hud_info = std::sync::Arc::new(extras::hud_layout::Info { avatar, flag, ..extras::hud_layout::Info::new(bm, self.mods, self.span, unicode, status, stars_pp, player) });
     }
     /// The player's avatar, country and team flags for a layout's items, when they arrive after `set_hud_info`.
     pub fn set_hud_images(&mut self, avatar: Option<std::sync::Arc<osm_assets::Image>>, flag: Option<std::sync::Arc<osm_assets::Image>>, team: Option<std::sync::Arc<osm_assets::Image>>) {
-        self.hud_info = std::sync::Arc::new(hud_layout::Info { avatar, flag, team, ..(*self.hud_info).clone() });
+        self.hud_info = std::sync::Arc::new(extras::hud_layout::Info { avatar, flag, team, ..(*self.hud_info).clone() });
     }
     /// The pp counter's calculation (`osm_beatmap::pp::Live`) for a layout that shows one.
     pub fn set_live_pp(&mut self, live: Option<osm_beatmap::pp::LiveFeed>) {

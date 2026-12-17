@@ -168,7 +168,7 @@ local facets, triangles = osmium.logo.facets { light = "#ffd9a0" }, osmium.logo.
 osmium.logo.animate(function(logo) return (logo.osmium and facets or triangles)(logo) end)
 ```
 
-Both are themselves Lua: `logo_triangles.lua` and `logo_facets.lua` in `crates/osm-render/src/addons`, a starting point for your own. A logo
+Both are themselves Lua: `logo_triangles.lua` and `logo_facets.lua` in `crates/osm-render/src/extras/addons`, a starting point for your own. A logo
 from an add-on (`menu-osu`) can be animated too if a white ring closes its face in.
 
 ## Input (`osmium.input`)

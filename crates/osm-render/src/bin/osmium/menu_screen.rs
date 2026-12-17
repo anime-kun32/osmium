@@ -80,7 +80,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
     // on to song select: faded to black (stable), or (NXUX) at once, song select animating in from what the menu shows now
-    let to_select = |m: &menu::Menu, now: f64, size: (usize, usize)| if osm_render::nxux::on() {
+    let to_select = |m: &menu::Menu, now: f64, size: (usize, usize)| if osm_render::extras::nxux::on() {
         *ctx.nxux_hand.borrow_mut() = Some(m.handoff(now, size, &ctx.sprites()));
         ctx.cut();
     } else { ctx.fade_out(false) };
@@ -245,7 +245,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if intro_track_from.is_some() && engine.is_some() { song_fade = Some(now) }
         }
         if let Some(at) = intro_check.filter(|&at| now >= at) {
-            if ctx.frames.get() >= 5 { intro_check = None; if welcome_theme { theme_at = Some(now + osm_render::intro_welcome::LIFT_MS) } else { music_due = true } start_transition(&mut m, &track, &mut first_track_at, now) } else { intro_check = Some(at + 50.0) }
+            if ctx.frames.get() >= 5 { intro_check = None; if welcome_theme { theme_at = Some(now + osm_render::extras::intro_welcome::LIFT_MS) } else { music_due = true } start_transition(&mut m, &track, &mut first_track_at, now) } else { intro_check = Some(at + 50.0) }
         }
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
@@ -255,7 +255,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if ctx.poll_import(win, None) { maps = menu::scan_maps(&ctx.inst.join("Songs")) }
         let dropped = win.take_dropped();
         // NXUX: song select loads now, so opening it doesn't hitch
-        if osm_render::nxux::on() { ctx.preload_select_now() }
+        if osm_render::extras::nxux::on() { ctx.preload_select_now() }
         let goto = ctx.open_files(win, &dropped, Screen::Menu);
         if goto == Goto::Select && !ctx.fading_out() { to_select(&m, now, (w, h)) }
         // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file

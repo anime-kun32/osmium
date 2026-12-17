@@ -28,7 +28,7 @@ impl Ctx<'_> {
         self.notes.borrow_mut().set_blocked(blocked);
         if self.soft_errors.borrow_mut().poll(now) {
             use osm_render::notification::{SoftErrors, RED};
-            self.notes.borrow_mut().show(&osm_render::addons::brand(SoftErrors::MESSAGE), RED, 5000.0, None, now, win.get_size().1 as f32);
+            self.notes.borrow_mut().show(&osm_render::extras::addons::brand(SoftErrors::MESSAGE), RED, 5000.0, None, now, win.get_size().1 as f32);
         }
         let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
         // stable's notifications sit in a high-pass input layer: over ordinary dialogs (mod select, collections, beatmap options) a box
@@ -115,7 +115,7 @@ impl Ctx<'_> {
                     // from where the intro starts the song, on past the slam to the song's end
                     // (timed from the same difficulty of the set as the intro)
                     if let Some((song, t)) = path.parent().and_then(super::lazer_intro::song_in).and_then(|p| Some((p.clone(), menu::load_track(&p)?))) {
-                        let lift = if o.cfg.str("IntroSequence") == Some(super::lazer_intro::RELOADED) { osm_render::intro_triangles::LAND_MS } else { osm_render::intro_triangles::LIFT_MS };
+                        let lift = if o.cfg.str("IntroSequence") == Some(super::lazer_intro::RELOADED) { osm_render::extras::intro_triangles::LAND_MS } else { osm_render::extras::intro_triangles::LIFT_MS };
                         let start = menu::intro_drop_ms(&t.bm.timing_points, t.preview_ms) - (lift - 30.0);
                         // on the main menu it becomes the menu's music, as a Jump To pick; elsewhere a preview over the screen's music
                         if mode == volume::Mode::Menu { self.stop_preview(); *self.intro_play.borrow_mut() = Some((Some(song), start)) }
@@ -161,7 +161,7 @@ impl Ctx<'_> {
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, if n == "sliderbar" { ms.slider_pitch(m) } else { 1.0 }) } }
             self.mods.set(m);
             // osmium's add-on mods switched in the dialog: saved like their Options > Add-ons switches
-            for (k, on) in ms.take_addon_toggles() { o.cfg.set(&k, if on { "1" } else { "0" }.into()); osm_render::addons::set_mod_on(&k, on) }
+            for (k, on) in ms.take_addon_toggles() { o.cfg.set(&k, if on { "1" } else { "0" }.into()); osm_render::extras::addons::set_mod_on(&k, on) }
             if let Some((dt, ht)) = ms.rates.filter(|_| ms.rates != before) { o.cfg.set("RateDoubleTime", format!("{dt:.2}")); o.cfg.set("RateHalfTime", format!("{ht:.2}")) }
         }
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open || ip_open;
@@ -220,13 +220,13 @@ impl Ctx<'_> {
         let hdr = hdr_output(&o.cfg);
         if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) | (hdr != self.hdr.replace(hdr)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
         // "Use lazer skin layouts" changed: the skin reloads with or without its layout
-        if osm_render::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
+        if osm_render::extras::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
         // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): below 100 % the objects dimmed; past it, as far as gameplay
         // has the screen raised by now (`game`, eased by `brightness`), the frame drawn at 1/that of the light and the objects at full
         // osmium's instafade (off with LEGACY=1)
-        osm_render::nxux::set(o.cfg.bool("Nxux", false));
+        osm_render::extras::nxux::set(o.cfg.bool("Nxux", false));
         osm_render::skinned::set_instafade(osm_render::extras::enabled() && o.cfg.bool("Instafade", false));
-        let lift = osm_render::brightness::lift();
+        let lift = osm_render::extras::brightness::lift();
         let k = self.object_k.get();
         osm_render::skinned::set_object_brightness(if k < 1.0 { k } else { lift });
         osm_render::gpu::set_frame_dim(1.0 / lift);
@@ -330,7 +330,7 @@ impl Ctx<'_> {
         let auto = if mode == volume::Mode::Play { self.cursor_auto.get() } else { 1.0 };
         osm_render::skinned::set_cursor_size(o.cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto);
         osm_render::skinned::set_cursor_trail(o.cfg.bool("CursorTrail", true));
-        osm_render::addons::set_logo_animation(o.cfg.bool("LogoAnimation", true));
+        osm_render::extras::addons::set_logo_animation(o.cfg.bool("LogoAnimation", true));
         // (the chat's typing keeps Up / Down for its history)
         // input handling off (the welcome sequence, exiting): stable reads no wheel, buttons or keys at all, so the volume can't change
         let off = self.no_input.get() || exiting;

@@ -26,10 +26,10 @@ fn main() {
     // OSM_NXUX=1: NXUX, entered straight from the title screen (a striped background, the cookie in the middle); OSM_NXUX_LEAVE=<ms>:
     // shot that long into the switch back
     if std::env::var_os("OSM_NXUX").is_some() {
-        osm_render::nxux::set(true);
+        osm_render::extras::nxux::set(true);
         let px: Vec<u8> = (0..640 * 360).flat_map(|i| if (i % 640 / 40 + i / 640 / 40) % 2 == 0 { [200, 60, 120, 255] } else { [40, 40, 90, 255] }).collect();
         let img = std::sync::Arc::new(osm_assets::Image { w: 640, h: 360, rgba: px });
-        s.nxux_from = Some(osm_render::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![], parallax: true, items: vec![] });
+        s.nxux_from = Some(osm_render::extras::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![], parallax: true, items: vec![] });
         s.nxux_intro = true;
     }
     let mut t = 0.0;
@@ -45,7 +45,7 @@ fn main() {
         // a stand-in for the title screen's interface: a white band across the middle (should sit under song select's panels)
         let mut items = osm_render::draw::Canvas::new(w, h, 0);
         items.rect(0.0, h as f32 * 0.45, w as f32, h as f32 * 0.55, [255.0; 3], 1.0, false);
-        s.nxux_live = s.nxux_from.clone().map(|f| osm_render::nxux::Handoff { items: items.cmds, ..f });
+        s.nxux_live = s.nxux_from.clone().map(|f| osm_render::extras::nxux::Handoff { items: items.cmds, ..f });
     }
     let cv = s.draw(t, (w, h), &sprites);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();

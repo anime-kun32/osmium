@@ -27,7 +27,9 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, sync::Arc};
 
+#[path = "extras/direct/import.rs"]
 mod import;
+#[path = "extras/direct/sources.rs"]
 mod sources;
 /// The top bit of an osu!direct panel row id that is an Import tab set, not a download.
 pub const IMPORT_ROW: u64 = 1 << 63;

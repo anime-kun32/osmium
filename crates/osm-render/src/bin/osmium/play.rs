@@ -223,7 +223,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let lift_to = object_target(&ctx.opts.borrow().cfg);
     ctx.object_k.set(lift_to);
     struct Unlift<'a>(&'a std::cell::Cell<f32>);
-    impl Drop for Unlift<'_> { fn drop(&mut self) { osm_render::brightness::set_lift(1.0); self.0.set(1.0) } }
+    impl Drop for Unlift<'_> { fn drop(&mut self) { osm_render::extras::brightness::set_lift(1.0); self.0.set(1.0) } }
     let _unlift = Unlift(&ctx.object_k);
     // the player's own speeds for DT / NC / HT (osmium's custom speed); a watched replay plays at stable's
     // (the replay of the play just finished keeps the rates it was played at)
@@ -298,17 +298,17 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // osmium's add-ons may change the map (their mods' and "beatmap" handlers), not for the editor's test play. A watched replay runs
     // the add-on mods its .osr recorded, with their settings (none: no add-on mod), instead of the player's
     let replay_addons = replay.as_ref().and(ctx.watch_osr.borrow().as_deref()).and_then(|b| osm_db::parse_osr(b).ok())
-        .map(|r| osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref())).unwrap_or_default();
+        .map(|r| osm_render::extras::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref())).unwrap_or_default();
     let addon_hooks = test.is_none() && (replay.is_none() || !replay_addons.is_empty());
     // a watched replay's version: under the Lazer mod it tells a lazer-format replay (Relax's presses in its frames) from a legacy one
     let lazer_version = replay.as_ref().and(ctx.watch_osr.borrow().as_deref()).and_then(|b| osm_db::parse_osr(b).ok()).map(|r| r.score.version)
         .filter(|_| ctx.mods.get() & osm_render::modselect::LAZER != 0).unwrap_or(Opts::default().version);
     struct ReplayAddons;
-    impl Drop for ReplayAddons { fn drop(&mut self) { osm_render::addons::set_replay_mods(None) } }
+    impl Drop for ReplayAddons { fn drop(&mut self) { osm_render::extras::addons::set_replay_mods(None) } }
     let _replay_addons = ReplayAddons;
-    osm_render::addons::set_replay_mods(replay.is_some().then_some(replay_addons));
-    osm_render::addons::reset_altered();
-    if addon_hooks { osm_render::addons::beatmap(&mut bm, mode_n, ctx.mods.get(), PLAY_SEED.load(Relaxed)); }
+    osm_render::extras::addons::set_replay_mods(replay.is_some().then_some(replay_addons));
+    osm_render::extras::addons::reset_altered();
+    if addon_hooks { osm_render::extras::addons::beatmap(&mut bm, mode_n, ctx.mods.get(), PLAY_SEED.load(Relaxed)); }
     // osu! / catch plays of maps with 7000+ objects (the header count) always play with ScoreV2 (added to the selected mods, where it stays)
     if !mania && !taiko && bm.object_count >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
@@ -444,9 +444,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // (what the game knows is the server's, so a ppy.sh-first lookup leaves it for the fallback)
         let known = (mods & osm_render::modselect::AUTO == 0 && !ppy_first).then(|| ctx.known_player(&player)).flatten();
         let (id, (avatar, flag)) = known.map_or((None, (None, None)), |(id, images)| (Some(id), images));
-        let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
-        let want_images = (avatar.is_none() || flag.is_none()) && (shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag));
-        let want_team = shows(osm_render::hud_layout::Kind::TeamFlag);
+        let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::extras::hud_layout::Place::Native);
+        let want_images = (avatar.is_none() || flag.is_none()) && (shows(osm_render::extras::hud_layout::Kind::Avatar) || shows(osm_render::extras::hud_layout::Kind::Flag));
+        let want_team = shows(osm_render::extras::hud_layout::Kind::TeamFlag);
         if (replay.is_some() || id.is_some()) && mods & osm_render::modselect::AUTO == 0 && (want_images || want_team) {
             let (tx, name, inst, (a0, f0)) = (images_tx.clone(), player.clone(), ctx.inst.to_path_buf(), (avatar.clone(), flag.clone()));
             std::thread::spawn(move || {
@@ -457,7 +457,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         }
         scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar, flag);
         // the pp counter's calculation, when the layout has one
-        if l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
+        if l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], osm_render::extras::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::extras::hud_layout::Place::Native) {
             scene.set_live_pp(std::fs::read(map_path).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, mode_n, mods)));
         }
     }
@@ -994,10 +994,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // add-ons: the play starts; the judgements they were told about
     let mut addon_seen = 0usize;
     let addon_base = { let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
-        osm_render::addons::PlayInfo { mods, mode: mode_n, replay: replaying || generated, artist: m("Artist"), title: m("Title"), version: m("Version"), creator: m("Creator"), ..Default::default() } };
+        osm_render::extras::addons::PlayInfo { mods, mode: mode_n, replay: replaying || generated, artist: m("Artist"), title: m("Title"), version: m("Version"), creator: m("Creator"), ..Default::default() } };
     let addon_info = |t: f64, ev: Option<&osm_beatmap::judge::Event>, max_combo: i32, paused: bool, failed: bool| addon_base.at(t, ev, max_combo, paused, failed);
     let mut addon_max_combo = 0;
-    osm_render::addons::play_start(addon_info(0.0, None, 0, false, false), addon_hooks);
+    osm_render::extras::addons::play_start(addon_info(0.0, None, 0, false, false), addon_hooks);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
         // a match joined from elsewhere (an invite, Discord): the play goes at once, on the way to match setup
@@ -1042,7 +1042,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // the window gaining / losing focus (minimised, alt-tabbed): an active play pauses (not in multiplayer, which isn't ported), and
         // the pause screen's Retry / Back are locked while it is away
         // raised (eased) while the window has focus; losing it puts the screen's own brightness back at once (no bright desktop behind an alt-tab)
-        if win.focused() { osm_render::brightness::set_lift(lift_to) } else { osm_render::brightness::restore() }
+        if win.focused() { osm_render::extras::brightness::set_lift(lift_to) } else { osm_render::extras::brightness::restore() }
         if win.focused() != was_focused {
             was_focused = win.focused();
             // (stable: unpaused and not playing, nothing happens)
@@ -1841,10 +1841,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             {
                 let ev = session.events();
                 if ev.len() < addon_seen { addon_seen = 0 }
-                for e in &ev[addon_seen..] { addon_max_combo = addon_max_combo.max(e.combo); if addon_hooks { osm_render::addons::judgement(e) } }
+                for e in &ev[addon_seen..] { addon_max_combo = addon_max_combo.max(e.combo); if addon_hooks { osm_render::extras::addons::judgement(e) } }
                 addon_seen = ev.len();
-                osm_render::addons::play_update(addon_info(t as f64, ev.last(), addon_max_combo, paused_at.is_some(), session.failed().is_some()));
-                if osm_render::addons::take_fail() && addon_hooks && session.failed().is_none() { session.force_fail(t) }
+                osm_render::extras::addons::play_update(addon_info(t as f64, ev.last(), addon_max_combo, paused_at.is_some(), session.failed().is_some()));
+                if osm_render::extras::addons::take_fail() && addon_hooks && session.failed().is_none() { session.force_fail(t) }
             }
             if let Some(play) = session.mania_play() {
                 // mania plays a note's sound when its key is pressed (or the column's next note's on an empty press)
@@ -2176,7 +2176,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     ctx.paused.set(false);
     ctx.player_bloom.set(false);
     // the play is over: the screen's brightness eases back for the ranking (not gameplay)
-    osm_render::brightness::set_lift(1.0);
+    osm_render::extras::brightness::set_lift(1.0);
     // the play screen ends (stable's Player disposal): a play counts, and a retry adds to the retries in a row, any other exit ends them
     // (Auto and watched replays are replay mode: neither)
     if !(replaying || generated) {
@@ -2186,7 +2186,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     quit.store(true, Relaxed);
     if let Renderer::Thread(r) = renderer { let _ = r.join(); }
     let j = session.snapshot(&bm, false);
-    osm_render::addons::play_end((passed || to_rank) && fail.is_none() && session.failed().is_none());
+    osm_render::extras::addons::play_end((passed || to_rank) && fail.is_none() && session.failed().is_none());
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
@@ -2274,7 +2274,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
 fn auto_osr(map_path: &Path, mode: i32, mods: i32) -> Vec<u8> {
     osm_db::write_score(&osm_db::Score { mode: mode as u8, version: osm_assets::local::game_build(), beatmap_md5: std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default(),
         player: "osu!".into(), mods: mods | osm_render::modselect::AUTO, timestamp_ticks: scores::now_ticks(), replay_data: osm_db::compress_replay(&[], PLAY_SEED.load(Relaxed)),
-        speed: osm_beatmap::score::custom_rate(mods).then(|| osm_beatmap::score::rate(mods)), extra_mods: osm_render::addons::played_mods().iter().map(|m| m.json()).collect(), ..Default::default() })
+        speed: osm_beatmap::score::custom_rate(mods).then(|| osm_beatmap::score::rate(mods)), extra_mods: osm_render::extras::addons::played_mods().iter().map(|m| m.json()).collect(), ..Default::default() })
 }
 
 /// A play as a local score: the ranking's counts and grade (F when `failed`), the recorder's replay and score frames.
@@ -2283,7 +2283,7 @@ pub(crate) fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_
         mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else if j.taiko.is_some() { 1 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
         frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0, target: s.target,
-        addon_mods: osm_render::addons::played_mods().iter().map(|m| m.json()).collect(), lazer_score: s.lazer_score.clone(),
+        addon_mods: osm_render::extras::addons::played_mods().iter().map(|m| m.json()).collect(), lazer_score: s.lazer_score.clone(),
         speed: osm_beatmap::score::custom_rate(s.mods).then(|| osm_beatmap::score::rate(s.mods)) }
 }
 
@@ -2299,7 +2299,7 @@ pub(crate) fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys:
     // (nor does a play an add-on changed)
     // (nor does a Lazer mod play: stable's servers rank stable's rules)
     let unranked = mods & (AUTO | TARGET | osm_render::modselect::LAZER) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k)) || osm_beatmap::score::custom_rate(mods)
-        || osm_render::addons::altered();
+        || osm_render::extras::addons::altered();
     if not_submitted || unranked { return false }
     // a submittable play takes the map off the unplayed list (offline or signed out too): its set's panel turns orange
     if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == map_path) { d.played = true }

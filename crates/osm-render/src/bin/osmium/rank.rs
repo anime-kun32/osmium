@@ -22,7 +22,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     // a mania score records the key mod of the key count played (none when it is the map's own)
     if mania && watched.is_none() { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
     // (osmium's add-on mods the play ran with)
-    if watched.is_none() { s.addon_mods = osm_render::addons::played_mods().iter().map(|m| m.key()).collect() }
+    if watched.is_none() { s.addon_mods = osm_render::extras::addons::played_mods().iter().map(|m| m.key()).collect() }
     // "Artist - Title [Version]"
     s.title = format!("{}{}", if artist.is_empty() { title } else { format!("{artist} - {title}") }, if version.is_empty() { String::new() } else { format!(" [{version}]") });
     s.creator = m("Creator");
@@ -45,7 +45,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let play = (!replaying).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
     // (nor a play an add-on changed)
     // (nor a Lazer mod play: scores.db has no place for its rules, its score would read as stable's)
-    let local = play.clone().filter(|_| mods & (osm_render::modselect::RX | osm_render::modselect::AP | osm_render::modselect::LAZER) == 0 && !osm_beatmap::score::custom_rate(mods) && !osm_render::addons::altered());
+    let local = play.clone().filter(|_| mods & (osm_render::modselect::RX | osm_render::modselect::AP | osm_render::modselect::LAZER) == 0 && !osm_beatmap::score::custom_rate(mods) && !osm_render::extras::addons::altered());
     // the map's local scores in this mode, before this play is added
     let mode = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
@@ -119,7 +119,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
             if reply.is_empty() { ctx.notice.borrow_mut().show(&added, 1000.0, now, h) } else { ctx.notice.borrow_mut().show(&reply, 2000.0, now, h) }
         }
         // (osmium's own: a play with add-on mods isn't kept as a local score, but its replay can be saved, the mods in it)
-        let addon_play = osm_render::extras::enabled() && (osm_render::addons::altered() || mods & osm_render::modselect::LAZER != 0);
+        let addon_play = osm_render::extras::enabled() && (osm_render::extras::addons::altered() || mods & osm_render::modselect::LAZER != 0);
         if let (Some(mut p), Some((name, save))) = (if addon_play { play.clone() } else { local.clone() }, rk.dialog_choice()) {
             if !name.is_empty() && !logged_in { p.player = name }
             p.online_id = rk.online_score_id().unwrap_or(0);
@@ -156,7 +156,7 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     let osr = std::fs::read(&rp).ok().filter(|_| online.is_none()).and_then(|b| osm_db::parse_osr(&b).ok());
     let mut s = Score::from_saved(osr.as_ref().map_or(sc, |r| &r.score));
     // (osmium's add-on mods the replay recorded)
-    s.addon_mods = osm_render::addons::RecordedMod::from_lazer_info(osr.as_ref().and_then(|r| r.score.lazer_info.as_deref())).iter().map(|m| m.key()).collect();
+    s.addon_mods = osm_render::extras::addons::RecordedMod::from_lazer_info(osr.as_ref().and_then(|r| r.score.lazer_info.as_deref())).iter().map(|m| m.key()).collect();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     s.title = osm_render::replay_overlay::display_title(&m("Artist"), &m("Title"), &m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
     s.creator = m("Creator");
@@ -188,7 +188,7 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     // osmium's own: a replay made at a custom speed (its .osr says so) plays at it
     if let Some(x) = r.score.speed.filter(|_| osm_render::extras::enabled()) { let (dt, ht) = osm_beatmap::score::rates_with(r.score.mods, x); osm_beatmap::score::set_rates(dt, ht); ctx.keep_rates.set(true) }
     // (osmium's add-on mods stay in it: the replay runs them)
-    let extra_mods = osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref()).iter().map(|m| m.json()).collect();
+    let extra_mods = osm_render::extras::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref()).iter().map(|m| m.json()).collect();
     *ctx.watch_osr.borrow_mut() = Some(osm_db::write_score(&osm_db::Score { replay_data: osm_db::compress_replay(&r.frames, r.seed), extra_mods, ..r.score.clone() }));
     // a mania frame's x is the key value: back to held columns (the skin's special column on the right shifts them)
     let stage = (r.score.mode == 3).then(|| {

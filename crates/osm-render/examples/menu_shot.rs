@@ -7,14 +7,14 @@ fn main() {
     // OSM_ADDONS=<dir>: the add-ons in it and the built-in ones (OSM_ADDONS_OFF=<id,...>: without these)
     if let Some(d) = std::env::var_os("OSM_ADDONS") {
         let off = std::env::var("OSM_ADDONS_OFF").unwrap_or_default();
-        osm_render::addons::load(d.as_ref(), &|k| k.strip_prefix("Addon.").filter(|k| !k.contains('.')).map(|k| if off.split(',').any(|o| o == k) { "0" } else { "1" }.into()));
+        osm_render::extras::addons::load(d.as_ref(), &|k| k.strip_prefix("Addon.").filter(|k| !k.contains('.')).map(|k| if off.split(',').any(|o| o == k) { "0" } else { "1" }.into()));
     }
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: h >= 800 };
     let sprites = Sprites::load(&skin).unwrap();
     // OSM_NXUX=1: NXUX on
-    if std::env::var_os("OSM_NXUX").is_some() { osm_render::nxux::set(true) }
+    if std::env::var_os("OSM_NXUX").is_some() { osm_render::extras::nxux::set(true) }
     let ms: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1000.0);
     // OSM_ME=name,pp,acc,rank,total score: a signed-in user for the panel (OSM_PRIVILEGES=<bits>: 2 the bat, 4 the supporter heart)
     if let Ok(v) = std::env::var("OSM_ME") {
@@ -24,13 +24,13 @@ fn main() {
     }
     let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
     // OSM_WELCOME=<Data/lazer dir>: with OSM_INTRO, lazer's Welcome intro
-    m.welcome_intro = std::env::var_os("OSM_WELCOME").and_then(|d| osm_render::intro_welcome::Welcome::load(d.as_ref()));
+    m.welcome_intro = std::env::var_os("OSM_WELCOME").and_then(|d| osm_render::extras::intro_welcome::Welcome::load(d.as_ref()));
     // OSM_INTRO=1: the startup welcome sequence from 0 ms
     // OSM_TRIANGLES=<Data/lazer dir>: with OSM_INTRO, lazer's Triangles intro (OSM_RELOADED=1: Triangles Reloaded)
-    let mut text = [(osm_render::intro_triangles::TEXT_KEY.to_string(), osm_render::intro_triangles::TEXT.to_string())];
-    osm_render::addons::strings("en", &mut text);
-    m.triangles = std::env::var_os("OSM_TRIANGLES").and_then(|d| osm_render::intro_triangles::Triangles::load(d.as_ref(), 1, false, &text[0].1));
-    if let Some(tr) = &mut m.triangles { tr.reloaded = std::env::var_os("OSM_RELOADED").and_then(|_| osm_render::intro_triangles::Reloaded::new(&b)) }
+    let mut text = [(osm_render::extras::intro_triangles::TEXT_KEY.to_string(), osm_render::extras::intro_triangles::TEXT.to_string())];
+    osm_render::extras::addons::strings("en", &mut text);
+    m.triangles = std::env::var_os("OSM_TRIANGLES").and_then(|d| osm_render::extras::intro_triangles::Triangles::load(d.as_ref(), 1, false, &text[0].1));
+    if let Some(tr) = &mut m.triangles { tr.reloaded = std::env::var_os("OSM_RELOADED").and_then(|_| osm_render::extras::intro_triangles::Reloaded::new(&b)) }
     if std::env::var_os("OSM_INTRO").is_some() { m.start_intro(0.0) }
     // OSM_SNOW=1: MenuSnow on
     m.snow_on = std::env::var_os("OSM_SNOW").is_some();
@@ -49,7 +49,7 @@ fn main() {
     let mut cv = m.draw(t, (w, h), &sprites);
     // (the game draws this over its overlays)
     if let (Some(_), Some(ms)) = (std::env::var_os("OSM_RELOADED"), m.reveal_since(t)) {
-        use osm_render::intro_triangles::{draw_splash, splash};
+        use osm_render::extras::intro_triangles::{draw_splash, splash};
         draw_splash(&mut cv, &std::sync::Arc::new(splash((w, h))), ms);
     }
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();

@@ -1,7 +1,8 @@
 //! osmium's own: the cookie (the osu! logo) with something moving inside it (`osmium.logo.animate` in add-ons; the built-in one is
 //! osu!(lazer)'s floating triangles, or on osmium's own logo light moving over its facets). The logo is one flat image, so its face (what the white ring encloses) is told apart from what
 //! lies on it (the ring, the text): the logo is drawn as ever, then the animation cut to the face, then the ring and text again.
-use crate::{addons::{self, LogoDraw, LogoFrame}, draw::{Canvas, Cmd}, menu::Track, skinned::{sprite, Sp}};
+use super::addons::{self, LogoDraw, LogoFrame};
+use crate::{draw::{Canvas, Cmd}, menu::Track, skinned::{sprite, Sp}};
 use osm_assets::Image;
 use std::sync::Arc;
 
@@ -302,7 +303,7 @@ mod tests {
         let root = std::env::temp_dir().join("osm_addons_logo");
         let _ = std::fs::remove_dir_all(&root);
         addons::load(&root, &|_| None);
-        let logo = Sp { img: Arc::new(osm_assets::decode_png(include_bytes!("../assets/osmium-logo/menu-osu.png")).unwrap()), scale: 1 };
+        let logo = Sp { img: Arc::new(osm_assets::decode_png(include_bytes!("../../assets/osmium-logo/menu-osu.png")).unwrap()), scale: 1 };
         let corners = |f: &Floating| f.cmds.as_ref().unwrap().iter().flat_map(|c| match c { Cmd::Tris { pts, .. } => pts.clone(), _ => vec![] }).collect::<Vec<_>>();
         let cell = FaceCell::new();
         let mut f = Floating::default();
@@ -395,7 +396,7 @@ mod tests {
     fn fading_copy_fades_as_one() {
         let _turn = addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         addons::load(&std::env::temp_dir().join("osm_addons_copy"), &|_| None);
-        let logo = Sp { img: Arc::new(osm_assets::decode_png(include_bytes!("../assets/osmium-logo/menu-osu.png")).unwrap()), scale: 1 };
+        let logo = Sp { img: Arc::new(osm_assets::decode_png(include_bytes!("../../assets/osmium-logo/menu-osu.png")).unwrap()), scale: 1 };
         let channels = |p: u32| [p >> 16 & 255, p >> 8 & 255, p & 255].map(|c| c as f32);
         for osmium in [false, true] {
             let cell = FaceCell::new();

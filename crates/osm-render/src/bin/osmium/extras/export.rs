@@ -2,7 +2,7 @@
 //! simulated clock, the way the game shows a watched replay but with nothing to click (no replay overlay, no skip button), then shows its
 //! results screen. Frames are drawn by the game's GL renderer without a window (the CPU rasteriser where there's no GPU), optionally
 //! motion-blurred from oversampled sub-frames, and encoded with the mixed audio (music, hitsounds, the Player's sounds) by `ffmpeg`. Anything not given on the command line comes from the game's settings.
-use super::*;
+use super::super::*;
 use osm_render::{draw::{Canvas, Cmd}, modselect};
 use std::io::Write;
 
@@ -286,9 +286,9 @@ pub fn run(a: &[String], inst: &Path) {
     let auto = r.frames.is_empty() && r.score.mods & modselect::AUTO != 0;
     if r.frames.is_empty() && !auto { fatal("the replay has no frames") }
     // osmium's add-ons, as the game loads them (their replaced assets, HUDs); the replay's recorded add-on mods run instead of the player's
-    let _ = osm_render::addons::load(&addons_dir(inst), &|k| cfg.str(k).map(str::to_string));
-    let addon_mods = osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref());
-    osm_render::addons::set_replay_mods(Some(addon_mods.clone()));
+    let _ = osm_render::extras::addons::load(&addons_dir(inst), &|k| cfg.str(k).map(str::to_string));
+    let addon_mods = osm_render::extras::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref());
+    osm_render::extras::addons::set_replay_mods(Some(addon_mods.clone()));
     let missing = osm_render::modselect::unsupported_mods(r.score.lazer_info.as_deref());
     if !missing.is_empty() { eprintln!("osmium: warning: {}", unsupported_text(&missing)) }
     eprintln!("osmium: looking up the beatmap");
@@ -325,16 +325,16 @@ pub fn run(a: &[String], inst: &Path) {
     let mode = if map_mode == 0 { r.score.mode as i32 } else { map_mode };
     let (taiko, catch, mania) = (mode == 1, mode == 2, mode == 3);
     let addon_hooks = !addon_mods.is_empty();
-    if addon_hooks { osm_render::addons::beatmap(&mut bm, mode, mods, r.seed); }
+    if addon_hooks { osm_render::extras::addons::beatmap(&mut bm, mode, mods, r.seed); }
     let addon_base = { let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
-        osm_render::addons::PlayInfo { mods, mode, replay: true, artist: m("Artist"), title: m("Title"), version: m("Version"), creator: m("Creator"), ..Default::default() } };
-    osm_render::addons::play_start(addon_base.clone(), addon_hooks);
+        osm_render::extras::addons::PlayInfo { mods, mode, replay: true, artist: m("Artist"), title: m("Title"), version: m("Version"), creator: m("Creator"), ..Default::default() } };
+    osm_render::extras::addons::play_start(addon_base.clone(), addon_hooks);
     let (mut addon_seen, mut addon_max_combo) = (0usize, 0);
 
     // the skin and its sprites (the map's own images too, unless beatmap skins are off)
     let res: &'static [Resources] = Box::leak(osm_assets::builtin().into_boxed_slice());
     let builtin: &'static [&'static Resources] = Box::leak(res.iter().collect::<Vec<_>>().into_boxed_slice());
-    osm_render::hud_layout::set_enabled(cfg.bool("LazerSkinLayout", true));
+    osm_render::extras::hud_layout::set_enabled(cfg.bool("LazerSkinLayout", true));
     let skin_dir = skin_dir(inst, &cfg);
     if cfg.str("Skin").is_some_and(|s| s != "Default" && !s.is_empty()) && skin_dir.is_none() { eprintln!("osmium: skin {:?} not found, using the default skin", cfg.str("Skin").unwrap_or("")) }
     let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin, hires: use_hires(h, &cfg, i32::MAX) };
@@ -426,23 +426,23 @@ pub fn run(a: &[String], inst: &Path) {
     let auto_size = if cfg.bool("AutomaticCursorSizing", false) && mode == 0 { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 };
     osm_render::skinned::set_cursor_size(cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto_size);
     osm_render::skinned::set_cursor_trail(cfg.bool("CursorTrail", true));
-    osm_render::addons::set_logo_animation(cfg.bool("LogoAnimation", true));
+    osm_render::extras::addons::set_logo_animation(cfg.bool("LogoAnimation", true));
     let player = Some(r.score.player.clone()).filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "Guest".into());
     // the profile the HUD's player images came from, so the intro card shows that same player
     let mut source = None;
     if let Some(l) = sprites.layout.as_ref() {
         let stars_pp = if l.wants_difficulty() { std::fs::read(&map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode, mods)) } else { None };
         // the player's avatar and flag, when the layout shows them (from the bancho server, else osu.ppy.sh)
-        let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
-        let want_team = shows(osm_render::hud_layout::Kind::TeamFlag);
-        let [avatar, flag, team] = if shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag) || want_team {
+        let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::extras::hud_layout::Place::Native);
+        let want_team = shows(osm_render::extras::hud_layout::Kind::TeamFlag);
+        let [avatar, flag, team] = if shows(osm_render::extras::hud_layout::Kind::Avatar) || shows(osm_render::extras::hud_layout::Kind::Flag) || want_team {
             let (found, images) = player_images(inst, &player, player_id.map(|id| (id, player_country.clone())), ppy_first, want_team);
             source = found;
             images
         } else { [None, None, None] };
         scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), avatar.clone(), flag.clone());
         if want_team { scene.set_hud_images(avatar, flag, team) }
-        if l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
+        if l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], osm_render::extras::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::extras::hud_layout::Place::Native) {
             scene.set_live_pp(std::fs::read(&map_path).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, mode, mods)));
         }
     }
@@ -510,8 +510,8 @@ pub fn run(a: &[String], inst: &Path) {
         let fade_by = (at as f64 - 500.0 - start_at) / (tempo * freq);
         // the player's card (avatar and stats from the bancho server, else osu.ppy.sh; the HUD's profile when it found one)
         let (avatar, stats) = player_profile(inst, &player, player_id, mode.clamp(0, 3) as u8, ppy_first, source);
-        let card_player = osm_render::intro_card::Player { name: player.clone(), avatar, stats };
-        Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, Some(card_player), fade_by, h, 0.0)?))
+        let card_player = osm_render::extras::intro_card::Player { name: player.clone(), avatar, stats };
+        Some((at, osm_render::extras::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, Some(card_player), fade_by, h, 0.0)?))
     });
     // song time the intro card is gone by: the skip point, or its own fade's end (`fade_at` + 500 real ms) if sooner
     let card_gone = intro_card.as_ref().map(|(at, c)| (*at).min((start_at + (c.fade_at() + 500.0) * tempo * freq).ceil() as i32));
@@ -707,10 +707,10 @@ pub fn run(a: &[String], inst: &Path) {
                 {
                     let ev = session.events();
                     if ev.len() < addon_seen { addon_seen = 0 }
-                    for e in &ev[addon_seen..] { addon_max_combo = addon_max_combo.max(e.combo); if addon_hooks { osm_render::addons::judgement(e) } }
+                    for e in &ev[addon_seen..] { addon_max_combo = addon_max_combo.max(e.combo); if addon_hooks { osm_render::extras::addons::judgement(e) } }
                     addon_seen = ev.len();
-                    osm_render::addons::play_update(addon_base.at(t as f64, ev.last(), addon_max_combo, false, session.failed().is_some()));
-                    if osm_render::addons::take_fail() && addon_hooks && session.failed().is_none() { session.force_fail(t) }
+                    osm_render::extras::addons::play_update(addon_base.at(t as f64, ev.last(), addon_max_combo, false, session.failed().is_some()));
+                    if osm_render::extras::addons::take_fail() && addon_hooks && session.failed().is_none() { session.force_fail(t) }
                 }
                 let rate = osm_audio::samples_rate(&bm, mods);
                 let hits: Vec<osm_audio::Hit> = if let Some(play) = session.mania_play() {
@@ -935,7 +935,7 @@ pub fn run(a: &[String], inst: &Path) {
                     let addon_cfg = |k: &str| cfg.str(k).map(str::to_string);
                     // (the cursor was taken off already: drawn at the end, the cursor index left as it was)
                     let cursor_index = cv.cursor.take();
-                    let _ = osm_render::addons::frame(&mut cv, &osm_render::addons::FrameInput { screen: "play", now, size: (w, h), mouse: (-1e4, -1e4), buttons: 0, clicked: 0, wheel: 0.0,
+                    let _ = osm_render::extras::addons::frame(&mut cv, &osm_render::extras::addons::FrameInput { screen: "play", now, size: (w, h), mouse: (-1e4, -1e4), buttons: 0, clicked: 0, wheel: 0.0,
                         keys_down: vec![], keys_pressed: vec![], typed: "", cfg: &addon_cfg });
                     cv.cursor = cursor_index;
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }

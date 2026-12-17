@@ -21,15 +21,15 @@ pub fn supported() -> bool { crate::extras::enabled() }
 struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])] }
 
 const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "The osmium! experience. Disable this for the vanilla look and feel.",
-    assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png")),
-        ("menu-copyright", include_bytes!("../../assets/osmium-logo/menu-copyright.png")), ("menu-copyright@2x", include_bytes!("../../assets/osmium-logo/menu-copyright@2x.png")),
-        ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png")),
+    assets: &[("menu-osu", include_bytes!("../../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../../assets/osmium-logo/menu-osu@2x.png")),
+        ("menu-copyright", include_bytes!("../../../assets/osmium-logo/menu-copyright.png")), ("menu-copyright@2x", include_bytes!("../../../assets/osmium-logo/menu-copyright@2x.png")),
+        ("menu-copyright-hover", include_bytes!("../../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../../assets/osmium-logo/menu-copyright-hover@2x.png")),
         // the Triangles intro's logo drawing itself
-        ("triangles-logo-highlight", include_bytes!("../../assets/osmium-logo/triangles-logo-highlight.png")),
-        ("triangles-logo-background", include_bytes!("../../assets/osmium-logo/triangles-logo-background.png")),
+        ("triangles-logo-highlight", include_bytes!("../../../assets/osmium-logo/triangles-logo-highlight.png")),
+        ("triangles-logo-background", include_bytes!("../../../assets/osmium-logo/triangles-logo-background.png")),
         // the beat's shockwave in the logo's shape (its own name: the cursor's click ripple stays round)
-        ("menu-osmium-shockwave", include_bytes!("../../assets/osmium-logo/menu-osmium-shockwave.png")),
-        ("menu-osmium-shockwave@2x", include_bytes!("../../assets/osmium-logo/menu-osmium-shockwave@2x.png"))] }];
+        ("menu-osmium-shockwave", include_bytes!("../../../assets/osmium-logo/menu-osmium-shockwave.png")),
+        ("menu-osmium-shockwave@2x", include_bytes!("../../../assets/osmium-logo/menu-osmium-shockwave@2x.png"))] }];
 
 /// The logo's built-in animation (the "Animated cookie" option), run as the first add-on without being listed as one; its id can't be
 /// a folder's.

@@ -8,7 +8,10 @@ use osm_beatmap::{judge::Input, Beatmap};
 use std::{path::{Path, PathBuf}, sync::Arc};
 
 // osmium's NXUX interface: its title screen parts
-#[path = "nxux/menu.rs"]
+#[path = "extras/menu.rs"]
+mod extras;
+use extras::{logo_outline, outline_at};
+#[path = "extras/nxux/menu.rs"]
 mod nxux;
 use nxux::turned;
 
@@ -191,7 +194,7 @@ fn track_from(files: Vec<(String, Vec<u8>)>) -> Option<Track> {
 pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool, pub level: f32 }
 
 pub struct MenuSprites { logo: Sp, /// osmium's own: the logo taken apart, for what moves inside it
-    face: crate::cookie::FaceCell, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, /// the skin's `menu-background.jpg` (no per-track cycling)
+    face: crate::extras::cookie::FaceCell, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, /// the skin's `menu-background.jpg` (no per-track cycling)
     pub skin_bg: Option<Arc<Image>>, user: UserPanel, /// Aller, Aller Light (tips)
     fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp>,
     /// the osu!direct tab: `menu-osudirect` and its `-over` (built-in only)
@@ -208,30 +211,9 @@ pub struct MenuSprites { logo: Sp, /// osmium's own: the logo taken apart, for w
     /// the blends between `copyright` and `copyright_hover` made so far, by step (`CREDIT_STEPS`)
     credit_blends: std::sync::Mutex<Vec<Option<Arc<Image>>>> }
 
-/// Directions `logo_outline` samples, evenly around the logo from +x, clockwise on screen.
-const OUTLINE_DIRS: usize = 720;
 /// stable's cookie's edge (its first pixel of alpha >= 128 from the outside) from its centre, as a share of its width, the same in
 /// every direction: its bars start at the circle that matches it
 const COOKIE_EDGE: f32 = 0.471;
-
-/// A logo's edge in each of `OUTLINE_DIRS` directions from its centre: the farthest pixel of alpha >= 128, as a share of its width.
-fn logo_outline(img: &Image) -> Vec<f32> {
-    let (w, h) = (img.w as f32, img.h as f32);
-    let alpha = |x: f32, y: f32| { let (x, y) = (x as i64, y as i64); x >= 0 && y >= 0 && x < img.w as i64 && y < img.h as i64 && img.rgba[(y as usize * img.w as usize + x as usize) * 4 + 3] >= 128 };
-    let steps = (w.max(h) * 2.0) as usize;
-    (0..OUTLINE_DIRS).map(|i| {
-        let (s, c) = (std::f32::consts::TAU * i as f32 / OUTLINE_DIRS as f32).sin_cos();
-        let r = (0..=steps).rev().map(|k| k as f32 / 4.0).find(|r| alpha(w / 2.0 + c * r, h / 2.0 + s * r)).unwrap_or(0.0);
-        r / w
-    }).collect()
-}
-
-/// The edge of `logo_outline` in direction `ang` (rad, clockwise on screen), linearly between its samples.
-fn outline_at(o: &[f32], ang: f32) -> f32 {
-    let f = ang.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * o.len() as f32;
-    let (i, k) = (f as usize % o.len(), f.fract());
-    o[i] + (o[(i + 1) % o.len()] - o[i]) * k
-}
 
 /// Steps a credit fade (`MenuSprites::credit_blend`) is made of.
 const CREDIT_STEPS: usize = 32;
@@ -465,14 +447,14 @@ impl Hover {
         let t = (now - self.since) as f32;
         if self.on { self.x0 + (20.0 - self.x0) * out_elastic(t / 580.0) }
         // (NXUX: smoother, OutQuint over 500 ms)
-        else if crate::nxux::on() { self.x0 * (1.0 - out_quint(t / 500.0)) } else { self.x0 * (1.0 - out_cubic(t / 400.0)) }
+        else if crate::extras::nxux::on() { self.x0 * (1.0 - out_quint(t / 500.0)) } else { self.x0 * (1.0 - out_cubic(t / 400.0)) }
     }
     fn over_a(&self, now: f64) -> f32 {
         if let Some(f) = self.frozen { return f.1 }
         let t = (now - self.since) as f32;
         if self.on { self.a0 + (1.0 - self.a0) * (t / 30.0).clamp(0.0, 1.0) }
         // (NXUX: on the slide back's OutQuint, so the glow drops off as the button settles)
-        else if crate::nxux::on() { self.a0 * (1.0 - out_quint(t / 500.0)) } else { self.a0 * (1.0 - (t / 500.0).clamp(0.0, 1.0)) }
+        else if crate::extras::nxux::on() { self.a0 * (1.0 - out_quint(t / 500.0)) } else { self.a0 * (1.0 - (t / 500.0).clamp(0.0, 1.0)) }
     }
     fn set(&mut self, on: bool, now: f64) { if on != self.on && self.frozen.is_none() { *self = Hover { on, since: now, x0: self.dx(now), a0: self.over_a(now), frozen: None } } }
 }
@@ -600,9 +582,9 @@ pub struct Menu {
     /// intro start (wall ms), see `start_intro`
     intro: Option<f64>,
     /// osmium's own "Intro sequence" option on Triangles: lazer's intro over the cover instead of the welcome text (set before the intro)
-    pub triangles: Option<crate::intro_triangles::Triangles>,
+    pub triangles: Option<crate::extras::intro_triangles::Triangles>,
     /// the same option on Welcome: lazer's Welcome intro
-    pub welcome_intro: Option<crate::intro_welcome::Welcome>,
+    pub welcome_intro: Option<crate::extras::intro_welcome::Welcome>,
     /// Triangles Reloaded: the logo all in white, for its flash as it lands
     white_logo: Option<Sp>,
     /// `hold_intro`: the intro waits for its transition
@@ -620,7 +602,7 @@ pub struct Menu {
     rot: f32,
     logo_a: f32,
     /// osmium's own: what moves inside the logo
-    floating: crate::cookie::Floating,
+    floating: crate::extras::cookie::Floating,
     /// when the bars start fading from blue to grey (200 ms)
     vis_grey_at: f64,
 }
@@ -792,7 +774,7 @@ impl Menu {
         if !on { return (a0 * (1.0 - ((now - t0) / 100.0).clamp(0.0, 1.0)) as f32, 1.0) }
         if now < t0 { return (a0, 1.0) }
         // (started during lazer's Welcome sequence: only that sequence's fade, `intro_appear`; the pop still plays)
-        let own_fade = !(self.welcome_intro.is_some() && self.intro.is_some_and(|i| t0 < i + crate::intro_welcome::LIFT_MS));
+        let own_fade = !(self.welcome_intro.is_some() && self.intro.is_some_and(|i| t0 < i + crate::extras::intro_welcome::LIFT_MS));
         if !own_fade { return (1.0, 0.25 + 0.75 * crate::back::out_elastic(((now - t0) / 1200.0) as f32)) }
         (((now - t0) / 200.0).clamp(0.0, 1.0) as f32, 0.25 + 0.75 * crate::back::out_elastic(((now - t0) / 1200.0) as f32))
     }
@@ -804,7 +786,7 @@ impl Menu {
         Some(((w as f32 - [50.0, 20.0][i] * ratio, h as f32 - 30.0 * ratio), self.sp.perm_icons[i].as_ref()?))
     }
     /// One of lazer's intros plays: when its sequence ends.
-    fn lazer_lift(&self) -> Option<f64> { if let Some(t) = &self.triangles { Some(t.lift_ms()) } else { self.welcome_intro.as_ref().map(|_| crate::intro_welcome::LIFT_MS) } }
+    fn lazer_lift(&self) -> Option<f64> { if let Some(t) = &self.triangles { Some(t.lift_ms()) } else { self.welcome_intro.as_ref().map(|_| crate::extras::intro_welcome::LIFT_MS) } }
     /// When the background starts to show (ms from the intro's start): as the cover lifts, or a bit before (`Triangles::reveal_ms`).
     fn reveal_ms(&self) -> f64 { self.triangles.as_ref().map_or(self.lift_ms(), |t| t.reveal_ms()) }
     fn reloaded(&self) -> bool { self.triangles.as_ref().is_some_and(|t| t.reloaded.is_some()) }
@@ -1008,7 +990,7 @@ impl Menu {
     fn logo_x_at(&self, now: f64) -> f32 {
         let (from, to, t0, dur) = self.logo_x;
         // (NXUX: its own curves)
-        if crate::nxux::on() && dur > 1.0 { return self.nxux_logo_x(from, to, t0, dur, now) }
+        if crate::extras::nxux::on() && dur > 1.0 { return self.nxux_logo_x(from, to, t0, dur, now) }
         tw(from, to, t0, dur, now)
     }
 
@@ -1018,7 +1000,7 @@ impl Menu {
             let (a0, dx) = self.btn_vis(i, now);
             let on = self.sp.buttons[i].1 == self.tier;
             // the new tier snaps back and slides in; the others stop moving and fade out from where they are
-            if on && !self.idle { self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::nxux::on() { 0.0 } else { 80.0 }, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0, elastic: crate::nxux::on() } }
+            if on && !self.idle { self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::extras::nxux::on() { 0.0 } else { 80.0 }, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0, elastic: crate::extras::nxux::on() } }
             else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, lead, slide: 0.0, a0, dx0: dx, dx1: dx, elastic: false } }
         }
     }
@@ -1045,7 +1027,7 @@ impl Menu {
                 if self.sp.buttons[i].1 != self.tier { continue }
                 let a0 = self.btn_vis(i, now).0;
                 // (NXUX: no fade, the turn brings them in)
-                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::nxux::on() { 0.0 } else { 350.0 }, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::nxux::on() };
+                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::extras::nxux::on() { 0.0 } else { 350.0 }, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::extras::nxux::on() };
             }
         }
     }
@@ -1311,7 +1293,7 @@ impl Menu {
             // the playing track's spectrum (stable's `Visualisation.data`), × epicness: 2 during the intro, 1.6 after
             let gain = if covered { 2.0 } else { 1.6 };
             self.data = spectrum(&tr.music, audio.song_ms).into_iter().map(|v| v * gain).collect();
-        } else if let Some((wl, t)) = self.welcome_intro.as_ref().zip(it).filter(|&(_, t)| covered && !self.intro_held && t < crate::intro_welcome::LIFT_MS) {
+        } else if let Some((wl, t)) = self.welcome_intro.as_ref().zip(it).filter(|&(_, t)| covered && !self.intro_held && t < crate::extras::intro_welcome::LIFT_MS) {
             // lazer's Welcome sequence: no track yet, the bars follow its piano sample (as they follow circles! in stable's intro)
             // the sample swells from silence over 1.5 s: raised to its loud part's level (peak 0.65), so the bars are there from the
             // start and come in by the sequence's fade like everything else
@@ -1460,9 +1442,9 @@ impl Menu {
         // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered (before its gate: offset 0, scale 1)
         let (bpar, bs) = match self.bg_parallax(now, self.prev_mouse, (w, h)) { Some(p) => (p, 1.01), None => ((0.0, 0.0), 1.0) };
         // (NXUX: enlarged a little more, see `nxux::bg_zoom`)
-        let bs = bs * crate::nxux::bg_zoom(w as f32, h as f32);
+        let bs = bs * crate::extras::nxux::bg_zoom(w as f32, h as f32);
         // Triangles Reloaded: pinched (a reverse fisheye) as the logo hits
-        let pinch = self.flash_ms(now).filter(|&t| self.reloaded() && crate::intro_triangles::bg_pinch(t) > 0.0);
+        let pinch = self.flash_ms(now).filter(|&t| self.reloaded() && crate::extras::intro_triangles::bg_pinch(t) > 0.0);
         // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
         if self.bg_dark < 0.99 {
             let out = self.bg_out.iter().map(|(img, t, a0)| (img, a0 * (1.0 - ((now - t) / 250.0).clamp(0.0, 1.0) as f32)));
@@ -1473,7 +1455,7 @@ impl Menu {
                 let (bx, by, bw, bh) = (cx - bpar.0 / 3.0, cy - bpar.1 / 3.0, bg.w as f32 * s * bs, bg.h as f32 * s * bs);
                 if let Some(t) = pinch {
                     // with the drop's motion blur: copies over the last shutter (none before the hit), each at 1/(i + 1) to average
-                    use crate::intro_triangles::{bg_pinch, draw_pinched, DROP_BLUR_SAMPLES as N, DROP_SHUTTER_MS};
+                    use crate::extras::intro_triangles::{bg_pinch, draw_pinched, DROP_BLUR_SAMPLES as N, DROP_SHUTTER_MS};
                     for i in 0..N {
                         let ti = (t - DROP_SHUTTER_MS * (N - 1 - i) as f64 / (N - 1) as f64).max(0.0);
                         draw_pinched(&mut cv, bg, (bx, by, bw, bh), [1.0 - self.bg_dark; 3], alpha / (i + 1) as f32, bg_pinch(ti));
@@ -1534,7 +1516,7 @@ impl Menu {
         // after the Welcome sequence the background and logo come in from black over 200 ms, the visualiser between them at full
         // shortcut: lazer fades only those two; here the shockwaves, flashes and stars behind the cover too
         let shown = it.filter(|_| !early && self.welcome_intro.is_some())
-            .map_or(1.0, |t| ((t - crate::intro_welcome::LIFT_MS) / crate::intro_welcome::FADE_MS).clamp(0.0, 1.0) as f32);
+            .map_or(1.0, |t| ((t - crate::extras::intro_welcome::LIFT_MS) / crate::extras::intro_welcome::FADE_MS).clamp(0.0, 1.0) as f32);
         if shown < 1.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0 - shown, false) }
         // the bars' colour: skin.ini MenuGlow on a non-Default skin (supporters only, `extras::supporter_skin`), else (128,128,160)
         let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
@@ -1544,9 +1526,9 @@ impl Menu {
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         cv.cookie = logo..cv.cmds.len();
         // Triangles Reloaded: it slammed down too far, and bounces back
-        if let Some(t) = self.flash_ms(now).filter(|_| self.reloaded()) { crate::draw::zoom_shift(&mut cv, bars.., crate::intro_triangles::bounce(t), (lcx, lcy), (0.0, 0.0)) }
+        if let Some(t) = self.flash_ms(now).filter(|_| self.reloaded()) { crate::draw::zoom_shift(&mut cv, bars.., crate::extras::intro_triangles::bounce(t), (lcx, lcy), (0.0, 0.0)) }
         // and sends a shockwave out, over the splash like the cookie
-        if let Some((k, a)) = self.flash_ms(now).filter(|_| self.reloaded()).and_then(crate::intro_triangles::wave) {
+        if let Some((k, a)) = self.flash_ms(now).filter(|_| self.reloaded()).and_then(crate::extras::intro_triangles::wave) {
             blit_mode(&mut cv, &self.sp.shock, lcx, lcy, ratio, 0.625 * logo_s * k, (255, 255, 255), a, true);
             cv.cookie.end = cv.cmds.len();
         }
@@ -1557,20 +1539,20 @@ impl Menu {
         // Triangles Reloaded's logo drops: the background already shows around it (the caller's splash over that, under the logo)
         let dropping = triangles.is_some_and(|t| t >= self.reveal_ms());
         // (its pulse with the music grows in on the way down, from none in the scene before to the menu's own as it lands)
-        let drop_s = 1.05 + (logo_s - 1.05) * triangles.map_or(1.0, |t| crate::intro_triangles::arrival(t).2);
+        let drop_s = 1.05 + (logo_s - 1.05) * triangles.map_or(1.0, |t| crate::extras::intro_triangles::arrival(t).2);
         if let Some(t) = triangles {
             // black until the sequence ends; then the menu at once under the flash (Triangles), or fading in (Welcome, above)
             if !dropping { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 1.0, false) }
             else {
                 cv.cmds.truncate(logo);
-                let (k, ang, _) = crate::intro_triangles::arrival(t);
+                let (k, ang, _) = crate::extras::intro_triangles::arrival(t);
                 blit_rot(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * drop_s * k, ang, (0, 0, 0), 1.0);
             }
             if !dropping { if let (Some(tr), false) = (&self.triangles, self.intro_held) { tr.draw(&mut cv, t, (w, h)) } }
             else {
                 // motion blur: the drop drawn at `DROP_BLUR_SAMPLES` moments over the last `DROP_SHUTTER_MS` (never before it began),
                 // each over the earlier ones at 1/(i + 1) so they average out
-                use crate::intro_triangles::{arrival, DROP_BLUR_SAMPLES as N, DROP_SHUTTER_MS};
+                use crate::extras::intro_triangles::{arrival, DROP_BLUR_SAMPLES as N, DROP_SHUTTER_MS};
                 for i in 0..N {
                     let ti = (t - DROP_SHUTTER_MS * (N - 1 - i) as f64 / (N - 1) as f64).max(self.reveal_ms());
                     let drop_s = 1.05 + (logo_s - 1.05) * arrival(ti).2;
@@ -1616,7 +1598,7 @@ impl Menu {
         cv.ui = layer..layer;
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
-        if crate::nxux::on() {
+        if crate::extras::nxux::on() {
             self.nxux_bars(&mut cv, bw, h as f32, ratio, bar_a);
         } else {
             cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
@@ -1665,9 +1647,9 @@ impl Menu {
         if let Some(f) = self.flake() { self.snow.draw(&mut cv, f, ratio, now) }
         if appear < 1.0 { fade_from(&mut cv, over_cover, appear) }
         // Triangles Reloaded: the flash over the whole menu, behind the cookie
-        if let Some(t) = self.flash_ms(now).filter(|&t| self.reloaded() && t < crate::intro_triangles::FLASH_MS) {
-            cv.cmds.push(Cmd::Dodge { rgb: [255.0; 3], alpha: crate::intro_triangles::BG_FLASH * crate::intro_triangles::flash_alpha(t) });
-            crate::intro_triangles::cookie_on_top(&mut cv);
+        if let Some(t) = self.flash_ms(now).filter(|&t| self.reloaded() && t < crate::extras::intro_triangles::FLASH_MS) {
+            cv.cmds.push(Cmd::Dodge { rgb: [255.0; 3], alpha: crate::extras::intro_triangles::BG_FLASH * crate::extras::intro_triangles::flash_alpha(t) });
+            crate::extras::intro_triangles::cookie_on_top(&mut cv);
             // (white at most, as Triangles' flash)
             cv.sdr = true;
         }
@@ -1878,8 +1860,8 @@ impl Menu {
             crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, rot, (255, 255, 255), ga, self.kiai)
         }
         // Triangles Reloaded: the logo's own flash
-        if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::intro_triangles::FLASH_MS) {
-            crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), crate::intro_triangles::flash_alpha(t) * logo_a, false)
+        if let Some((white, t)) = self.white_logo.as_ref().zip(self.flash_ms(now)).filter(|x| x.1 < crate::extras::intro_triangles::FLASH_MS) {
+            crate::skinned::sprite(cv, white, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), crate::extras::intro_triangles::flash_alpha(t) * logo_a, false)
         }
     }
 }
@@ -1964,17 +1946,17 @@ mod tests {
     /// name: the cursor's click ripple falls back to the round one and stays round).
     #[test]
     fn shockwave_follows_the_logo() {
-        let _turn = crate::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::extras::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let root = std::env::temp_dir().join("osm_addons_shock");
         let width = || MenuSprites::load(&skin, &b, 1).unwrap().shock.img.w;
-        crate::addons::load(&root, &|_| None);
+        crate::extras::addons::load(&root, &|_| None);
         assert_eq!(width(), 1100);
-        crate::addons::load(&root, &|k| (k == "Addon.osmium-logo").then(|| "0".into()));
+        crate::extras::addons::load(&root, &|k| (k == "Addon.osmium-logo").then(|| "0".into()));
         assert_eq!(width(), 1040);
-        crate::addons::load(&root, &|_| None);
+        crate::extras::addons::load(&root, &|_| None);
     }
 
     /// With lazer's Welcome intro the bars show from early on in its sequence, and go behind the logo as soon as the menu appears.
@@ -1988,7 +1970,7 @@ mod tests {
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
         // a 1 kHz tone swelling from silence, as the piano does
         let pcm = (0..44100 * 5 / 2).flat_map(|i| { let t = i as f32 / 44100.0; [(t * 1000.0 * std::f32::consts::TAU).sin() * 0.65 * (t / 1.5).min(1.0).powi(2); 2] }).collect();
-        m.welcome_intro = Some(crate::intro_welcome::Welcome { text: (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), 1.0), piano: Arc::new(osm_audio::Music::from_pcm(pcm)) });
+        m.welcome_intro = Some(crate::extras::intro_welcome::Welcome { text: (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), 1.0), piano: Arc::new(osm_audio::Music::from_pcm(pcm)) });
         m.set_tip(Some("tip".into()), -1000.0);
         m.start_intro(0.0);
         let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
@@ -2003,11 +1985,11 @@ mod tests {
             t += 16.0;
             m.update(t, (40.0, 40.0), 0, &[], size, &audio, false);
             // (the menu tip waits for the menu)
-            if t <= crate::intro_welcome::LIFT_MS { assert_eq!(m.tip_alpha(t), 0.0, "tip at {t}") }
+            if t <= crate::extras::intro_welcome::LIFT_MS { assert_eq!(m.tip_alpha(t), 0.0, "tip at {t}") }
             if (300.0..316.0).contains(&t) { assert!(at(&m, t).0.is_some(), "no bars at {t}") }
-            if t > crate::intro_welcome::LIFT_MS { let (bar, logo) = at(&m, t); assert!(bar.is_some() && bar < logo, "{bar:?} {logo:?} at {t}") }
+            if t > crate::extras::intro_welcome::LIFT_MS { let (bar, logo) = at(&m, t); assert!(bar.is_some() && bar < logo, "{bar:?} {logo:?} at {t}") }
         }
-        assert_eq!(m.tip_alpha(crate::intro_welcome::LIFT_MS + 500.0), 0.5);
+        assert_eq!(m.tip_alpha(crate::extras::intro_welcome::LIFT_MS + 500.0), 0.5);
     }
 
     #[test]
@@ -2090,7 +2072,7 @@ mod tests {
         let at = |deg: f32| outline_at(&hex, deg.to_radians());
         assert!(at(0.0) > at(30.0) + 0.03 && (at(0.0) - at(60.0)).abs() < 0.005 && (at(90.0) - at(30.0)).abs() < 0.005, "{} {} {}", at(0.0), at(30.0), at(90.0));
         // stable's own cookie: no add-on's replacement (the add-on tests set them)
-        let _turn = crate::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::extras::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         osm_assets::clear_overrides();
         let res: Vec<Resources> = osm_assets::builtin();
         let Some(cookie) = res.iter().find_map(|r| r.image("menu-osu@2x")) else { return eprintln!("skip: no assets") };
@@ -2468,9 +2450,9 @@ mod tests {
         }
         // lazer's Welcome intro reveals the background at its lift, before game time 2558: the background's gate opens there
         let mut wm = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
-        wm.welcome_intro = Some(crate::intro_welcome::Welcome { text: (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), 1.0), piano: Arc::new(osm_audio::Music::from_pcm(vec![])) });
+        wm.welcome_intro = Some(crate::extras::intro_welcome::Welcome { text: (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), 1.0), piano: Arc::new(osm_audio::Music::from_pcm(vec![])) });
         wm.start_intro(100.0);
-        let lift = 100.0 + crate::intro_welcome::LIFT_MS;
+        let lift = 100.0 + crate::extras::intro_welcome::LIFT_MS;
         assert!(wm.bg_parallax(lift - 1.0, mouse, size).is_none() && wm.bg_parallax(lift, mouse, size).is_some());
         // no intro: stage past 100 at once
         assert!(Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0).stage(0.0) > 100.0);
@@ -2506,7 +2488,7 @@ mod tests {
     /// Triangles Reloaded's slam in loud music: the outline doesn't jump as it starts, stays on the cookie, and lands at the menu's own size.
     #[test]
     fn reloaded_outline_follows_the_cookies_pulse() {
-        use crate::intro_triangles::{arrival, tests::blank, Reloaded, DROP_MS};
+        use crate::extras::intro_triangles::{arrival, tests::blank, Reloaded, DROP_MS};
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
         let res: Vec<Resources> = osm_assets::builtin();

@@ -23,8 +23,8 @@ fn main() {
     }
     // OSM_TURN=<open 0..1>: NXUX's turned screen behind Options over it (the whole frame blurred behind it: no background image)
     if let Some(o) = std::env::var("OSM_TURN").ok().and_then(|v| v.parse::<f32>().ok()) {
-        osm_render::nxux::set(true);
-        osm_render::nxux::turn_behind(&mut cv, o, w as f32 * 0.3);
+        osm_render::extras::nxux::set(true);
+        osm_render::extras::nxux::turn_behind(&mut cv, o, w as f32 * 0.3);
     }
     let mut win = Window::new("gpu_diff", w, h, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), std::env::var_os("OSM_HDR").is_some(), &builtin).expect("window");
     let (gw, gh) = win.get_size();

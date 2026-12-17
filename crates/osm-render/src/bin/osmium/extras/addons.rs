@@ -1,7 +1,7 @@
-//! osmium's add-ons in the game (`osm_render::addons`; off with LEGACY=1): each frame's hand-off, what they ask for, and the screen that
+//! osmium's add-ons in the game (`osm_render::extras::addons`; off with LEGACY=1): each frame's hand-off, what they ask for, and the screen that
 //! plays a map with an add-on's ruleset.
-use super::*;
-use osm_render::addons::{self as ad, FrameInput, Out};
+use super::super::*;
+use osm_render::extras::addons::{self as ad, FrameInput, Out};
 
 /// The `Add-ons` folder in the data folder.
 pub(crate) fn addons_dir(inst: &Path) -> PathBuf { inst.join("Add-ons") }

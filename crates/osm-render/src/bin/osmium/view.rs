@@ -108,7 +108,7 @@ pub fn run(a: &[String]) {
             scene.set_hud_images(i.avatar.clone(), i.flag.clone(), std::env::var_os("OSM_TEAM").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new));
         }
         // its pp counter: the calculation runs on its own thread, fed by a first render
-        if let Some(l) = sprites.layout.as_ref().filter(|l| l.places("osu", osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native)) {
+        if let Some(l) = sprites.layout.as_ref().filter(|l| l.places("osu", osm_render::extras::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::extras::hud_layout::Place::Native)) {
             let _ = l;
             scene.set_live_pp(std::fs::read(&a[2]).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, 0, mods)));
             scene.render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);

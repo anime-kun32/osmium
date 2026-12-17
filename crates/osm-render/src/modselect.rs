@@ -18,7 +18,7 @@
 //! the RateDoubleTime / RateHalfTime settings), drawn like stable's options sliders (`pSliderBar`): the label, then a 200-unit line, pink up
 //! to the `circle-empty` nub (pink), pink at half alpha after it, the nub easing to a new value over 100 ms; drag it, or Left / Right
 //! for 0.01 steps, `sliderbar` at 1 + 0.2 × the position.
-//! osmium's own (with `extras`): the add-ons' mods (`crate::addons`) get a compact "Add-ons" row under Special (icons at ¾ size, eight a
+//! osmium's own (with `extras`): the add-ons' mods (`crate::extras::addons`) get a compact "Add-ons" row under Special (icons at ¾ size, eight a
 //! row, so the options and the speed slider still fit on screen; they move down 25 units, 42 more per further row); an icon toggles its mod (the same switch as in Options > Add-ons), Reset All Mods turns them off too.
 //! Their icon is the add-on's own image, else a badge with the mod's acronym, made the size of the skin's mod icons (`addon_icon`).
 use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button, out_bounce, prog, shadowed},
@@ -248,18 +248,6 @@ const ADDON_COLS: usize = 8;
 const ADDON_SCALE: f32 = 0.75;
 const ADDON_Y: f32 = 165.0;
 const ADDON_ROW: f32 = 42.0;
-
-/// An add-on mod's icon, `like` a skin mod icon (same pixel size and scale): its own image fitted in, else a rounded badge in a
-/// colour of its acronym with the acronym on it. Made once per mod and size.
-pub(crate) fn addon_icon(m: &crate::addons::ModDecl, like: &Sp) -> Sp {
-    static CACHE: std::sync::Mutex<Option<HashMap<(String, u32, u32), Arc<Image>>>> = std::sync::Mutex::new(None);
-    let (w, h) = (like.img.w, like.img.h);
-    let key = (m.key.clone(), w, h);
-    if let Some(i) = CACHE.lock().unwrap().get_or_insert_default().get(&key) { return Sp { img: i.clone(), scale: like.scale } }
-    let img = Arc::new(match &m.icon { Some(i) => fit(i, w, h), None => badge(&m.acronym, w, h) });
-    CACHE.lock().unwrap().get_or_insert_default().insert(key, img.clone());
-    Sp { img, scale: like.scale }
-}
 
 /// The Lazer mod's icon, `like` a skin mod icon: an "LZ" badge. Made once per size.
 /// The Lazer mod's icon for `skin`, made to sit among its own mod icons:
@@ -586,15 +574,12 @@ pub struct ModSelect {
     addon: Vec<AddonSlot>, addon_toggles: Vec<(String, bool)>,
 }
 
-/// The speed slider's ranges: Double Time / Nightcore, Half Time (lazer's)
-const SPEED_RANGE: [(f64, f64); 2] = [(1.01, 2.0), (0.5, 0.99)];
+#[path = "extras/modselect.rs"]
+mod extras;
+use extras::speed_kind;
+pub(crate) use extras::addon_icon;
 /// the options panel's pink (stable's slider colour)
 const SPEED_PINK: [u8; 3] = [236, 117, 140];
-/// the speed slider's line length (virtual units)
-const SPEED_W: f32 = 200.0;
-
-/// Which speed the slider sets for `mods`: 0 Double Time (Nightcore too), 1 Half Time.
-fn speed_kind(mods: i32) -> Option<usize> { if mods & DT != 0 { Some(0) } else if mods & HT != 0 { Some(1) } else { None } }
 
 impl ModSelect {
     fn sprites(skin: &SkinLookup) -> (Vec<(i32, Option<Sp>)>, Option<Sp>, Option<(Sp, Sp, Sp)>, Option<Sp>) {
@@ -617,7 +602,7 @@ impl ModSelect {
     /// The add-ons' mods as icons (none with LEGACY=1), selected as they are now (animated from rest at `now`).
     fn load_addon_mods(&mut self, now: f64) {
         let like = self.icons.iter().find(|i| i.0 == HR).and_then(|i| i.1.clone());
-        self.addon = if crate::addons::supported() { crate::addons::mods() } else { vec![] }.into_iter().map(|m| {
+        self.addon = if crate::extras::addons::supported() { crate::extras::addons::mods() } else { vec![] }.into_iter().map(|m| {
             let mut s = AddonSlot { sp: like.as_ref().map(|l| addon_icon(&m, l)), key: m.key, name: format!("{} ({})", m.name, m.acronym), description: m.description, on: false,
                 scale: Tw::at(1.0), rot: Tw::at(0.0), light: Tw::at(0.0) };
             s.set(now, m.on);
@@ -760,54 +745,8 @@ impl ModSelect {
             .or_else(|| self.addon.iter().enumerate().position(|(k, a)| a.sp.as_ref().is_some_and(|sp| over(sp, a.scale.get(now) * ADDON_SCALE, Self::addon_centre(k, y0)))).map(|k| self.slots.len() + k))
     }
 
-    /// The speed slider's label text for `mods`.
-    fn speed_label(mods: i32, v: f64) -> String {
-        format!("{} speed: {v:.2}x", if mods & NC != 0 { "Nightcore" } else if mods & DT != 0 { "Double Time" } else { "Half Time" })
-    }
-
-    /// The speed slider's line: (x, centre y, length) in virtual units, label and line centred together under the options.
-    fn speed_bar(&mut self, y0: f32, vw: f32, h: usize, label: &str) -> (f32, f32, f32) {
-        let lw = self.img(label, 12.0, h, None).map_or(0.0, |t| t.w as f32 / (h as f32 / 480.0));
-        // (with add-on rows: kept on screen, still under the options)
-        let y = if self.addon.is_empty() { y0 + 305.0 } else { (y0 + 305.0 + self.addon_shift()).min(454.0).max(y0 + 284.0 + self.addon_shift()) };
-        (crate::half_width_scaled(vw) - (lw + 5.0 + SPEED_W) / 2.0 + lw + 5.0, y, SPEED_W)
-    }
-
-    /// The speed slider's value position (0..1) for `mods`.
-    fn speed_frac(&self, mods: i32) -> Option<f32> {
-        let (k, rates) = (speed_kind(mods)?, self.rates?);
-        let (lo, hi) = SPEED_RANGE[k];
-        Some((([rates.0, rates.1][k] - lo) / (hi - lo)).clamp(0.0, 1.0) as f32)
-    }
-
     /// The `sliderbar` sound's pitch: 1 + 0.2 × the slider's position (stable's sliders).
     pub fn slider_pitch(&self, mods: i32) -> f32 { 1.0 + 0.2 * self.speed_frac(mods).unwrap_or(0.0) }
-
-    /// The speed slider (shown with `rates` and DT / NC / HT on): a press on the line starts a drag that sets the rate from the mouse x,
-    /// Left / Right step it by 0.01. True when it took the press.
-    #[allow(clippy::too_many_arguments)]
-    fn speed_input(&mut self, now: f64, i: &In, m: (f32, f32), y0: f32, vw: f32, h: usize, press: i32, mods: i32, sounds: &mut Vec<&'static str>) -> bool {
-        let (Some(k), Some(rates)) = (speed_kind(mods), self.rates) else { self.speed_drag = false; return false };
-        let old = [rates.0, rates.1][k];
-        let (x, y, w) = self.speed_bar(y0, vw, h, &Self::speed_label(mods, old));
-        let (lo, hi) = SPEED_RANGE[k];
-        let nub_h = self.nub.as_ref().map_or(10.0, |n| n.img.h as f32 * 0.625 / n.scale as f32);
-        let on = m.0 >= x - nub_h / 2.0 && m.0 <= x + w + nub_h / 2.0 && (m.1 - y).abs() <= nub_h / 2.0 + 2.0;
-        let took = press & 1 != 0 && on;
-        if took { self.speed_drag = true }
-        if i.buttons & 1 == 0 { self.speed_drag = false }
-        let mut new = old;
-        if self.speed_drag { new = lo + ((m.0 - x) / w).clamp(0.0, 1.0) as f64 * (hi - lo) }
-        match i.key { Some("Left") => new -= 0.01, Some("Right") => new += 0.01, _ => {} }
-        let new = (new.clamp(lo, hi) * 100.0).round() / 100.0;
-        if new != old {
-            self.speed_nub = (((old - lo) / (hi - lo)) as f32, now);
-            let r = self.rates.as_mut().unwrap();
-            if k == 0 { r.0 = new } else { r.1 = new }
-            sounds.push("sliderbar");
-        }
-        took
-    }
 
     /// One frame; returns the sounds to play. `mods` is ModManager's current mods.
     pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize), binds: &Bindings, mods: &mut i32) -> Vec<&'static str> {
@@ -1119,17 +1058,17 @@ mod tests {
 
     #[test]
     fn addon_mods_row() {
-        let _turn = crate::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::extras::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let res = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
-        if b.is_empty() || !crate::addons::supported() { return eprintln!("skip: no assets / add-ons") }
+        if b.is_empty() || !crate::extras::addons::supported() { return eprintln!("skip: no assets / add-ons") }
         let root = std::env::temp_dir().join(format!("osm-modselect-addons-{}", std::process::id()));
         let d = root.join("m");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("icon.png"), crate::screenshot::encode(&[255, 0, 0, 0, 255, 0], 2, 1, false).unwrap()).unwrap();
         std::fs::write(d.join("main.lua"), "osmium.mods.register { id = 'one', acronym = 'ON', name = 'One', description = 'first' }\nosmium.mods.register { id = 'two', name = 'Two', icon = 'icon.png' }").unwrap();
         let cfg = |k: &str| match k { "Addon.m" | "Addon.m.mod.two" => Some("1".to_string()), _ => None };
-        crate::addons::load(&root, &cfg);
+        crate::extras::addons::load(&root, &cfg);
         let mut s = ModSelect::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false }, &b);
         let mut mods = 0;
         s.show(0.0, &mut mods, 0, String::new());
@@ -1150,7 +1089,7 @@ mod tests {
         step(&mut s, 600.0, (0.0, 0.0), 0, Some("D1"));
         assert_eq!(s.take_addon_toggles(), [("Addon.m.mod.one".to_string(), false), ("Addon.m.mod.two".to_string(), false)]);
         assert_eq!(s.addon_shift(), 25.0);
-        let _ = crate::addons::load(&root, &|_| Some("0".into()));
+        let _ = crate::extras::addons::load(&root, &|_| Some("0".into()));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1313,7 +1252,7 @@ pub fn unsupported_mods(lazer_info: Option<&str>) -> Vec<String> {
         if !STABLE.contains(&acronym.as_str()) { out.push(acronym.clone()) }
         else if settings.iter().any(|s| !(rate && *s == "speed_change")) { out.push(format!("{acronym} ({})", settings.join(", "))) }
     }
-    out.extend(crate::addons::missing_mods(&crate::addons::RecordedMod::from_lazer_info(lazer_info)));
+    out.extend(crate::extras::addons::missing_mods(&crate::extras::addons::RecordedMod::from_lazer_info(lazer_info)));
     out
 }
 

@@ -1,4 +1,11 @@
-//! osmium's own features, the ones osu!(stable) doesn't have. Every one of them checks `enabled()`; launching with
+//! osmium's own features, the ones osu!(stable) doesn't have. All osmium!-only code lives in this folder (the game binary's in its own
+//! `extras/`), so the files outside it read as stable's behaviour and reach osmium's through `extras::`:
+//! - a whole feature is a module here (`addons`, `nxux`, `hud_layout`, `cookie`, `brightness`, the lazer intros, `intro_card`);
+//! - what a feature adds inside a stable screen is that screen's child module, named after its file (`options.rs`, `menu.rs`, `ranking.rs`,
+//!   `modselect.rs`, `downloads.rs`, `direct/`, NXUX's in `nxux/`), mounted there with `#[path]` so it can reach the screen's private parts;
+//! - a value picked by one `enabled()` check stays inline where stable's code is.
+//!
+//! Every one of them checks `enabled()`; launching with
 //! `LEGACY=1` turns them all off and the game behaves as stable does there:
 //! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
 //! - HDR output and its option (half-float frame shown as scRGB, additive light past SDR white): 8-bit SDR output (`window`, `gpu`, `hdr_output`)
@@ -59,6 +66,16 @@
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
 //! beatmap mirror, the colour picker notice, and the browser / Wii U builds.
+
+pub mod addons;
+pub mod brightness;
+pub mod cookie;
+pub mod hud_layout;
+#[cfg(feature = "window")]
+pub mod intro_card;
+pub mod intro_triangles;
+pub mod intro_welcome;
+pub mod nxux;
 
 /// Stable's supporter-only skin parts (the skin's `menu-background.jpg`, `welcome_text`, "welcome" / "seeya" voices, menu visualiser
 /// `MenuGlow`): osmium gives them to everyone; with `extras` off only a signed-in supporter gets them, as in stable (permission 4).

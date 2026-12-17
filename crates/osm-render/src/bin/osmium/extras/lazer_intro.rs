@@ -1,8 +1,8 @@
 //! osmium's own "Intro sequence" option: the files of osu!(lazer)'s Triangles and Welcome intros, fetched once from ppy's
 //! osu-resources into `Data/lazer` (in the background, when the option is on one of them and its files are missing; until they're in,
 //! the Circles intro plays).
-use super::*;
-use osm_render::intro_triangles::SOURCE;
+use super::super::*;
+use osm_render::extras::intro_triangles::SOURCE;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
 
 pub(crate) fn dir(inst: &Path) -> PathBuf { inst.join("Data").join("lazer") }
@@ -15,7 +15,7 @@ impl Kind {
     fn from(v: u8) -> Option<Self> { match v { 1 => Some(Kind::Triangles), 2 => Some(Kind::Welcome), _ => None } }
     /// The option's value, and the name shown.
     pub(crate) fn name(self) -> &'static str { match self { Kind::Triangles => "Triangles", Kind::Welcome => "Welcome" } }
-    fn files(self) -> &'static [&'static str] { match self { Kind::Triangles => osm_render::intro_triangles::FILES, Kind::Welcome => osm_render::intro_welcome::FILES } }
+    fn files(self) -> &'static [&'static str] { match self { Kind::Triangles => osm_render::extras::intro_triangles::FILES, Kind::Welcome => osm_render::extras::intro_welcome::FILES } }
     /// All of its files together, in bytes (the pinned commits').
     fn total(self) -> u64 { match self { Kind::Triangles => 4_574_821, Kind::Welcome => 1_656_522 } }
     /// Its track: `Tracks/<this>.osz`, unpacked into the folder of this name.
@@ -99,15 +99,15 @@ pub(crate) fn load(ctx: &Ctx, m: &mut menu::Menu, voice: bool, size: (usize, usi
     match kind {
         Kind::Triangles => {
             let o = ctx.opts.borrow();
-            let mut tr = osm_render::intro_triangles::Triangles::load(&d, rng().next_int() as u64, voice, &o.l(osm_render::intro_triangles::TEXT_KEY))?;
+            let mut tr = osm_render::extras::intro_triangles::Triangles::load(&d, rng().next_int() as u64, voice, &o.l(osm_render::extras::intro_triangles::TEXT_KEY))?;
             if o.cfg.str("IntroSequence") == Some(RELOADED) {
-                tr.reloaded = osm_render::intro_triangles::Reloaded::new(ctx.builtin);
-                let _ = SPLASH.set(Arc::new(osm_render::intro_triangles::splash(size)));
+                tr.reloaded = osm_render::extras::intro_triangles::Reloaded::new(ctx.builtin);
+                let _ = SPLASH.set(Arc::new(osm_render::extras::intro_triangles::splash(size)));
             }
             m.triangles = Some(tr);
         }
         Kind::Welcome => {
-            let mut w = osm_render::intro_welcome::Welcome::load(&d)?;
+            let mut w = osm_render::extras::intro_welcome::Welcome::load(&d)?;
             // the skin's own text for supporters
             if osm_render::extras::supporter_skin() { if let Some(f) = ctx.skin().find_in("welcome_text", osm_assets::Source::Skin) { w.text = (Arc::new(f.img), f.scale as f32) } }
             m.welcome_intro = Some(w);
@@ -137,7 +137,7 @@ pub(crate) fn set_flash(at: f64) { FLASH_AT.store(at.to_bits(), Relaxed) }
 /// Draw Triangles' flash, or Triangles Reloaded's splash (its flash is the menu's own, behind the cookie), at `now`: over every overlay,
 /// under the cursor.
 pub(crate) fn draw_flash(cv: &mut osm_render::draw::Canvas, now: f64) {
-    use osm_render::intro_triangles::{draw_splash, flash_alpha, DROP_MS, FLASH_MS, REVEAL_MS};
+    use osm_render::extras::intro_triangles::{draw_splash, flash_alpha, DROP_MS, FLASH_MS, REVEAL_MS};
     let t = now - f64::from_bits(FLASH_AT.load(Relaxed));
     if !(0.0..if SPLASH.get().is_some() { DROP_MS + REVEAL_MS } else { FLASH_MS }).contains(&t) { return }
     let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
@@ -205,7 +205,7 @@ pub(crate) fn fetch_if_wanted(ctx: &Ctx) {
                 let path = d.join(f);
                 // (one already in counts as done)
                 if let Ok(m) = path.metadata() { GOT.fetch_add(m.len(), Relaxed); continue }
-                if fetch(&osm_render::intro_triangles::url(f), &path).is_none() { eprintln!("{name} intro: couldn't fetch {f}"); return }
+                if fetch(&osm_render::extras::intro_triangles::url(f), &path).is_none() { eprintln!("{name} intro: couldn't fetch {f}"); return }
             }
             let mut bad = vec![];
             match osm_assets::import::unzip(&d.join(format!("Tracks/{}.osz", kind.track())), &d.join(kind.track()), &mut bad) {

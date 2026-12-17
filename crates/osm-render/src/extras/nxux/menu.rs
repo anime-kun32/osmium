@@ -33,7 +33,7 @@ const NXUX_LEAN: f32 = 0.075;
 
 impl Menu {
     /// NXUX: the cookie, background, and the shockwaves, visualiser and ghost logo as drawn now, for song select to animate from.
-    pub fn handoff(&self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> crate::nxux::Handoff {
+    pub fn handoff(&self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> crate::extras::nxux::Handoff {
         let ratio = h as f32 / 480.0;
         let par = self.parallax(now, self.prev_mouse, (w, h));
         let lx = self.logo_x_at(now);
@@ -52,7 +52,7 @@ impl Menu {
         if !self.my_pc_sucks && !self.floating.draw_copy(&mut cv, &self.sp.face, x, y, ratio, 0.625 * gs, self.rot, ga, self.kiai) {
             crate::skinned::sprite(&mut cv, &self.sp.logo, x, y, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai)
         }
-        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * e), bg: Some(self.sp.bg.clone()), under, over: cv.cmds, parallax: self.parallax_on, items: vec![] }
+        crate::extras::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * e), bg: Some(self.sp.bg.clone()), under, over: cv.cmds, parallax: self.parallax_on, items: vec![] }
     }
 
     /// The cookie's slide: smoother, OutQuint over at least 500 ms (`dur` 1 is a snap, handled by the caller). Opening (moving away
@@ -67,7 +67,7 @@ impl Menu {
 
     /// NXUX: when button `i` of the tier starts appearing, after the ones before it (`now` without NXUX).
     pub(super) fn appear_at(&self, i: usize, now: f64) -> f64 {
-        if !crate::nxux::on() { return now }
+        if !crate::extras::nxux::on() { return now }
         let tier = self.sp.buttons[i].1;
         now + NXUX_STAGGER_MS * self.sp.buttons[..i].iter().filter(|b| b.1 == tier).count() as f64
     }
@@ -93,7 +93,7 @@ impl Menu {
     /// The logo leans away from where it's sliding, by how fast it's going (~6° at the slide out's fastest); only as it's clicked
     /// out, not as it returns when the buttons collapse.
     pub(super) fn nxux_lean(&self, now: f64) -> f32 {
-        if crate::nxux::on() && self.logo_x.1 < 0.0 { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 }
+        if crate::extras::nxux::on() && self.logo_x.1 < 0.0 { -(self.logo_x_at(now) - self.logo_x_at(now - 1.0)) * NXUX_LEAN } else { 0.0 }
     }
 }
 

@@ -5,7 +5,7 @@
 use super::*;
 use crate::{draw::{Canvas, Cmd}, hitcircle, slider_body};
 use std::sync::Arc;
-use crate::hud_layout::{self, Bounds, Kind as Hud, Native, Place};
+use crate::extras::hud_layout::{self, Bounds, Kind as Hud, Native, Place};
 use osm_beatmap::{judge, random::Random};
 use osm_assets::{Image, SkinLookup};
 
@@ -61,7 +61,7 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// `targetoverlay-pt-N`)
     target: (Sp, Option<Sp>), target_pieces: Vec<(Option<Sp>, Option<Sp>)>,
     /// lazer's HUD layout from the skin folder (`hud_layout`), and the images its `SkinnableSprite`s name
-    pub layout: Option<crate::hud_layout::Layout>, layout_sprites: Vec<(String, Sp)>,
+    pub layout: Option<crate::extras::hud_layout::Layout>, layout_sprites: Vec<(String, Sp)>,
     /// rendered layout texts by (text, face, px bits)
     layout_texts: std::sync::Mutex<std::collections::HashMap<(String, usize, u32), Option<Arc<Image>>>>,
     /// rounded avatars by (source image, w px, h px, radius bits)
@@ -91,7 +91,7 @@ impl Sprites {
         let get_flags = |n: &str, flags: u8| skin.find_flags(n, flags).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let cursor_flags = if skin_cursor { 3 } else { 7 };
         let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
-        let layout = crate::hud_layout::Layout::load(skin.skin_dir.as_deref());
+        let layout = crate::extras::hud_layout::Layout::load(skin.skin_dir.as_deref());
         let circle_pair = |n: &str| { let (name, c) = [n, "hitcircle"].into_iter().find_map(|k| get(k).map(|c| (k, c)))?; Some((c, get(&format!("{name}overlay")))) };
         let glyphs = |prefix: &str| -> Vec<(char, Sp)> { ('0'..='9').map(|c| (c, format!("{prefix}-{c}"))).chain([('.', format!("{prefix}-dot")), ('%', format!("{prefix}-percent")), (',', format!("{prefix}-comma")), ('x', format!("{prefix}-x")), (PP_CHAR, format!("{prefix}-pp"))]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect() };
         // `sliderb-nd` / `sliderb-spec` and the SliderBall tint only go with the built-in ball
@@ -3242,7 +3242,7 @@ mod cinema_tests {
         let knob_img = sp.bar.as_ref().unwrap().2[0].as_ref().unwrap().img.clone();
         // no global section (the health bar stays stable's), and an osu! section without / with a text item
         let mut draw = |osu: &str| {
-            sp.layout = crate::hud_layout::Layout::parse(&format!(r#"{{ "Version": 1, "DrawableInfo": {{ {osu} }} }}"#));
+            sp.layout = crate::extras::hud_layout::Layout::parse(&format!(r#"{{ "Version": 1, "DrawableInfo": {{ {osu} }} }}"#));
             let cmds = scene.draw_skinned(500, 640, 480, &sp).cmds;
             (cmds.iter().rposition(|c| matches!(c, Cmd::Sprite { img, .. } if std::sync::Arc::ptr_eq(img, &knob_img))).expect("the knob is drawn"), cmds.len())
         };

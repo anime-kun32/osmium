@@ -1020,7 +1020,7 @@ impl Window {
     /// `res`: the resource DLLs with stable's shaders. `fullscreen`: borderless on the current monitor (`set_display` changes it later);
     /// `gles`: ask for a GLES 2.0 context first (compatibility mode), else desktop GL. `hdr`: HDR output where the platform has it (`hdr()`).
     pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, gles: bool, hdr: bool, res: &[&Resources]) -> Result<Self, String> {
-        let attrs = WindowAttributes::default().with_visible(false).with_title(crate::addons::brand(title)).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        let attrs = WindowAttributes::default().with_visible(false).with_title(crate::extras::addons::brand(title)).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
         Self::open(attrs, gles, hdr, res)
     }
 
@@ -1352,7 +1352,7 @@ impl Window {
     /// Wheel movement since the last `update`, in notches (+ = away from the user), for native-style text boxes.
     pub fn wheel_notches(&self) -> f32 { self.st.wheel }
     pub fn typed(&self) -> &str { &self.st.typed }
-    pub fn set_title(&self, t: &str) { self.w.window.set_title(&crate::addons::brand(t)) }
+    pub fn set_title(&self, t: &str) { self.w.window.set_title(&crate::extras::addons::brand(t)) }
 
     /// Draw the list and read the frame back (0x00RRGGBB rows, top first) without presenting it; for comparing against `Canvas::raster`.
     /// Single-threaded only.

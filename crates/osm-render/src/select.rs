@@ -69,7 +69,7 @@ pub struct Diff {
 use osm_beatmap::bpm_range;
 
 // osmium's NXUX interface: its song select parts
-#[path = "nxux/select.rs"]
+#[path = "extras/nxux/select.rs"]
 mod nxux;
 
 /// Search terms: split at spaces; a quote right after '=' (or closing one) groups spaces, only while an even number
@@ -713,7 +713,7 @@ fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x 
 enum Face { Light, Regular, Bold, Awesome }
 
 struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>, /// osmium's own: the cookie taken apart, for what moves inside it
-    face: crate::cookie::FaceCell,
+    face: crate::extras::cookie::FaceCell,
     status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], mode_btn: [Option<Sp>; 4], tab: Option<Sp>, mode_big: [Option<Sp>; 4], lb_icons: [Option<Sp>; 6], lb_spinner: Option<Sp>,
     /// the mode menu's icons (`mode-*-med`) and whether each is the built-in one
     mode_med: [Option<(Sp, bool)>; 4],
@@ -839,7 +839,7 @@ pub struct SongSelect {
     /// the cookie's beat pulse and the star bursts
     pub clock: Option<(f64, f64, f64)>,
     /// osmium's own: what moves inside the cookie
-    floating: crate::cookie::Floating,
+    floating: crate::extras::cookie::Floating,
     /// star bursts (born, screen y, distance, rotation from → to); song time at the last update
     stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64,
     /// search text; when the filter runs (300 ms after the last change); search mode on/off since;
@@ -872,9 +872,9 @@ pub struct SongSelect {
     started: Option<(f64, f32)>,
     /// NXUX: what the title screen handed over (its background, for the switch back too); `nxux_intro`: this entry came straight
     /// from it (the screen animates in over it); `nxux_leave`: going back to it since (wall ms)
-    pub nxux_from: Option<crate::nxux::Handoff>, pub nxux_intro: bool, nxux_leave: Option<f64>,
+    pub nxux_from: Option<crate::extras::nxux::Handoff>, pub nxux_intro: bool, nxux_leave: Option<f64>,
     /// NXUX: going back, the title screen as it is this frame (running on behind this screen): where its cookie is and its extras
-    pub nxux_live: Option<crate::nxux::Handoff>,
+    pub nxux_live: Option<crate::extras::nxux::Handoff>,
     /// ModManager's mods, set by the caller each frame; the mods text image (text, window height)
     pub mods: i32, mods_img: Option<(String, usize, Option<Arc<Image>>)>,
     /// the play mode (0 osu!, 1 taiko, 2 catch, 3 mania; set by the caller before `enter`), when it last changed (NaN: on entry),
@@ -3166,7 +3166,7 @@ impl SongSelect {
     /// The mods text: ModManager's long mod names, size 30 at (60, 397), white α128 (drawn at 64), border effect 2,
     /// depth 0.3 (under the bars). osmium's add-on mods that are on follow them, by name.
     fn draw_mods(&mut self, cv: &mut Canvas) {
-        let addon: Vec<String> = if crate::addons::supported() { crate::addons::mods().into_iter().filter(|m| m.on).map(|m| m.name).collect() } else { vec![] };
+        let addon: Vec<String> = if crate::extras::addons::supported() { crate::extras::addons::mods().into_iter().filter(|m| m.on).map(|m| m.name).collect() } else { vec![] };
         let s = std::iter::once(crate::modselect::mod_string(self.mods)).chain(addon).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",");
         if self.mods_img.as_ref().is_none_or(|m| m.0 != s || m.1 != cv.h) {
             let px = 30.0 * cv.h as f32 / 768.0 * 4.0 / 3.0;

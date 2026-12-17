@@ -9,7 +9,6 @@
 #![windows_subsystem = "windows"]
 mod discord;
 mod downloads;
-mod export;
 mod featured;
 mod online;
 mod scores;
@@ -21,7 +20,6 @@ mod online_ui;
 mod library;
 mod platform;
 mod menu_screen;
-mod lazer_intro;
 mod direct_screen;
 mod multi;
 mod wizard;
@@ -29,7 +27,6 @@ mod edit;
 mod select_screen;
 mod play;
 mod rank;
-mod addons;
 #[cfg(all(unix, not(target_os = "android")))]
 mod single_instance;
 
@@ -44,6 +41,8 @@ use edit::*;
 use select_screen::*;
 use play::*;
 use rank::*;
+mod extras;
+use extras::{addons, export, hdr_output, lazer_intro, multi_threaded, object_target, user_rates};
 use addons::*;
 
 use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
@@ -183,7 +182,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// song select was opened by the menu's Edit button: picking a map edits it (until song select is left with Back)
     edit_select: std::cell::Cell<bool>,
     /// NXUX: the title screen <-> song select switch without the black fade (`cut`), and what the title screen hands over for it
-    seamless: std::cell::Cell<bool>, nxux_hand: RefCell<Option<osm_render::nxux::Handoff>>,
+    seamless: std::cell::Cell<bool>, nxux_hand: RefCell<Option<osm_render::extras::nxux::Handoff>>,
     /// the editor's test play (F5): the song time it starts at (stable's TestMode / TestTime)
     test_time: std::cell::Cell<Option<i32>>,
     /// the last map an import added, selected when song select opens next
@@ -286,7 +285,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
     perf_scan: Arc<AtomicBool>, perf_found: Mutex<mpsc::Receiver<&'static str>>,
     /// osmium's add-ons: what they asked for before the next frame; an add-on's ruleset is playing
-    addons_out: RefCell<Vec<osm_render::addons::Out>>, in_ruleset: std::cell::Cell<bool>,
+    addons_out: RefCell<Vec<osm_render::extras::addons::Out>>, in_ruleset: std::cell::Cell<bool>,
     /// multiplayer: the session (lobby / match state), where its packets send the game, a match asking for its password, users
     /// whose presence and avatar were asked for, the chat was open when the lobby opened (stable's `chatOpenOnStart`), the map the
     /// lobby opened with (stable's `BeatmapManager.Current`)
@@ -348,7 +347,7 @@ fn unavailable_options(win: &Window) -> Vec<&'static str> {
     let hdr = { let _ = win; false };
     let mut off = vec![];
     if !hdr { off.push("HdrOutput") }
-    if !osm_render::brightness::supported() { off.push("HitObjectLevel") }
+    if !osm_render::extras::brightness::supported() { off.push("HitObjectLevel") }
     if cfg!(any(target_os = "android", target_os = "wasi", target_os = "cafe")) { off.extend(["CompatibilityContext", "RawInput", "AbsoluteToOsuWindow", "AudioDevice"]) }
     if cfg!(any(target_os = "android", target_os = "cafe", target_os = "macos")) { off.push("ConfineMouse") }
     if cfg!(any(target_os = "android", target_os = "cafe")) { off.extend(["Fullscreen", "MinimiseOnAltTabFullscreen", "Tablet"]) }
@@ -511,7 +510,7 @@ impl Ctx<'_> {
         let o = self.opts.borrow();
         let text = if self.downloading() { "Exiting will cancel all active downloads!\nAre you sure you want to exit osu!?" }
             else if self.chat.borrow().unread_private() { "You have unread chat messages.\nAre you sure you want to exit osu!?" } else { "Are you sure you want to exit osu!?" };
-        self.dialogs.borrow_mut().show(Dialog::new(osm_render::addons::brand(text)).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+        self.dialogs.borrow_mut().show(Dialog::new(osm_render::extras::addons::brand(text)).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
     }
     /// Exiting asks first: `force` (Esc / Q, the Exit button with the chat open), ConfirmExit, osu!direct downloads queued or running,
     /// or unread private messages.
@@ -810,9 +809,9 @@ fn game_main() {
     let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let cfg = options::Cfg::load(inst);
     // osmium's add-ons, before anything reads the game's assets (they can replace them)
-    let addons_out = osm_render::addons::load(&addons_dir(inst), &|k| cfg.str(k).map(str::to_string));
+    let addons_out = osm_render::extras::addons::load(&addons_dir(inst), &|k| cfg.str(k).map(str::to_string));
     // a screen brightness a killed game left raised goes back (osmium's hit object brightness)
-    osm_render::brightness::init(inst.join("Data").join("brightness-restore"));
+    osm_render::extras::brightness::init(inst.join("Data").join("brightness-restore"));
     let skin_dir = skin_dir(inst, &cfg);
     let sample_dir = skin_dir.clone().filter(|_| cfg.bool("SkinSamples", true));
     // the screen setup comes from the cfg (`screen_setup`, applied once the window is up) unless a size is given on the command line;
@@ -845,7 +844,7 @@ fn game_main() {
     let (cfg_fs, cfg_compat) = (opts.cfg.bool("Fullscreen", true), opts.cfg.bool("CompatibilityContext", false));
     let cfg_lb = opts.cfg.bool("Letterboxing", cfg_fs);
     let (cfg_threaded, cfg_hdr) = (multi_threaded(&opts.cfg), hdr_output(&opts.cfg));
-    osm_render::hud_layout::set_enabled(opts.cfg.bool("LazerSkinLayout", true));
+    osm_render::extras::hud_layout::set_enabled(opts.cfg.bool("LazerSkinLayout", true));
     let (perf_scan, perf_rx) = start_perf_scan(opts.cfg.bool("DetectPerformanceIssues", true));
     // the audio output (AudioDevice, AudioCompatibility) before the first engine starts
     osm_audio::set_output(opts.cfg.str("AudioDevice").unwrap_or(""), opts.cfg.bool("AudioCompatibility", false));
@@ -912,7 +911,7 @@ fn game_main() {
     }
     ctx.finish_import();
     // a screen raised for gameplay back at once
-    osm_render::brightness::restore();
+    osm_render::extras::brightness::restore();
     ctx.online.borrow_mut().net.exit();
     ctx.save_db(&ctx.sets.borrow());
     // stable's exit: without seasonal backgrounds (Never, or the list failed this session) their cache folder is deleted
@@ -947,29 +946,6 @@ fn game_main() {
     }
     run(win)
 }
-
-/// The Threading mode option: multi-threaded unless the cfg says SingleThread (stable mode, `LEGACY=1`: always single-threaded).
-/// osmium's hit object brightness (Options > Gameplay, 0-100 % on the screen's own brightness scale; 0 = off; LEGACY=1: off): the light
-/// factor showing hit objects and the cursor as the screen would at that brightness, the rest staying at the brightness it has; 1 when off
-/// or no screen brightness can be controlled. Asks the system (a few ms): once per play.
-fn object_target(cfg: &options::Cfg) -> f32 {
-    let p = if osm_render::extras::enabled() { cfg.num("HitObjectLevel", 0.0).clamp(0.0, 100.0) as f32 } else { 0.0 };
-    if p <= 0.0 { return 1.0 }
-    osm_render::brightness::factor_to(p / 100.0).unwrap_or(1.0)
-}
-
-/// osmium's custom speeds (Options > Gameplay): the Double Time / Nightcore and Half Time rates, to the hundredth; stable's 1.5 / 0.75
-/// with `LEGACY=1`.
-fn user_rates(cfg: &options::Cfg) -> (f64, f64) {
-    if !osm_render::extras::enabled() { return osm_beatmap::score::STABLE_RATES }
-    let r = |k: &str, d: f64, lo: f64, hi: f64| (cfg.num(k, d).clamp(lo, hi) * 100.0).round() / 100.0;
-    (r("RateDoubleTime", 1.5, 1.01, 2.0), r("RateHalfTime", 0.75, 0.5, 0.99))
-}
-
-/// osmium's HDR output option (Options > Graphics, default on; read at start: the window's buffers depend on it).
-fn hdr_output(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.bool("HdrOutput", true) }
-
-fn multi_threaded(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.str("ThreadingMode").unwrap_or("MultiThreaded") == "MultiThreaded" }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
 fn fatal(msg: &str) -> ! {

@@ -11,7 +11,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let mut o = Options::new(inst, &skin, &b);
-    if std::env::var_os("OSM_NXUX").is_some() { osm_render::nxux::set(true) }
+    if std::env::var_os("OSM_NXUX").is_some() { osm_render::extras::nxux::set(true) }
     o.cfg.set("Language", a.get(4).cloned().unwrap_or("en".into()));
     let i = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false };
     // wait for a download

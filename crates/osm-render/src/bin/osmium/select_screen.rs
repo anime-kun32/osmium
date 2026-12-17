@@ -4,7 +4,7 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osm_audio::Engine>, paused: &mut bool, loader: &mut Loader, random: bool,
     // NXUX: the title screen's cookie extras as it draws them now (going back to it)
-    live: &mut dyn FnMut(f64, (usize, usize), (f32, f32), &menu::Audio) -> Option<osm_render::nxux::Handoff>) -> Option<PathBuf> {
+    live: &mut dyn FnMut(f64, (usize, usize), (f32, f32), &menu::Audio) -> Option<osm_render::extras::nxux::Handoff>) -> Option<PathBuf> {
     close_options(ctx);
     // (stable's mode change resets the window title)
     win.set_title("osu!");
@@ -85,7 +85,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     // OSM_PROFILE=1 (or =<ms>): print the frames slower than 25 ms (or <ms>) with where the time went (stderr)
     let profile = std::env::var("OSM_PROFILE").ok().map(|v| Duration::from_secs_f64(v.parse::<f64>().ok().filter(|&ms| ms > 1.0).unwrap_or(25.0) / 1000.0));
     // NXUX: straight from the title screen, song select animates in over what it showed (and back out to it on Back)
-    if osm_render::nxux::on() { sel.nxux_intro = ctx.seamless.get(); sel.nxux_from = ctx.nxux_hand.take().filter(|_| sel.nxux_intro); }
+    if osm_render::extras::nxux::on() { sel.nxux_intro = ctx.seamless.get(); sel.nxux_from = ctx.nxux_hand.take().filter(|_| sel.nxux_intro); }
     ctx.fade_in(win);
     // Play / Back chosen: the screen runs on without input until faded out
     let mut leaving: Option<Option<PathBuf>> = None;

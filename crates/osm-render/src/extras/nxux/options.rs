@@ -5,7 +5,7 @@ use super::*;
 
 impl Options {
     /// NXUX's reset button: on sliders and dropdowns that can be reset (not checkboxes, which have only the two values)
-    pub(super) fn has_reset(&self, j: usize) -> bool { crate::nxux::on() && matches!(&self.items[j].kind, Kind::Slider { .. } | Kind::Drop { reset: true, .. }) && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. }) }
+    pub(super) fn has_reset(&self, j: usize) -> bool { crate::extras::nxux::on() && matches!(&self.items[j].kind, Kind::Slider { .. } | Kind::Drop { reset: true, .. }) && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. }) }
     pub(super) fn reset_w(&self, j: usize) -> f32 { if self.has_reset(j) { RESET_W } else { 0.0 } }
     pub(super) fn on_reset(&self, j: usize, mx: f32) -> bool { self.has_reset(j) && mx >= 40.0 + self.items[j].x + ELEM - RESET_W }
 
@@ -28,7 +28,7 @@ impl Options {
     /// A press on the darkened screen right of the open panel closes it (an open dropdown's list closes first, as anywhere else).
     /// True: the press was taken.
     pub(super) fn nxux_click_outside(&mut self, press: bool, inside: bool, now: f64) -> bool {
-        if !(crate::nxux::on() && self.open && press && !inside && self.view.is_none() && self.drop.is_none()) { return false }
+        if !(crate::extras::nxux::on() && self.open && press && !inside && self.view.is_none() && self.drop.is_none()) { return false }
         crate::click::landed();
         self.set_open(false, now);
         true
@@ -37,7 +37,7 @@ impl Options {
     /// Before the panel is drawn at `k` closed (0 open, 1 closed): the screen behind turned away, its left side going back, and the
     /// panel set to where it rests (it doesn't slide; the caller puts its width / alpha back after). The screen's commands' index.
     pub(super) fn nxux_behind(&mut self, cv: &mut Canvas, k: f32, r: f32) -> Option<usize> {
-        let at = crate::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
+        let at = crate::extras::nxux::turn_behind(cv, 1.0 - k, 314.0 * (1.0 - k) * r);
         (self.w, self.a) = (COL + 1.0, 1.0);
         at
     }
