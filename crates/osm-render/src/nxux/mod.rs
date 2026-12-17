@@ -8,9 +8,11 @@ use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc};
 pub const SWITCH_MS: f64 = 500.0;
 
 /// What the title screen hands song select for the switch: its cookie (centre px, scale in the screens' shared units: the menu's logo
-/// scale, song select's 0.45), and its background image with the light it was drawn at.
+/// scale, song select's 0.45), and its background image.
+/// `under` / `over`: what goes with the cookie as drawn then, under it (the shockwaves and visualiser) and over it (the ghost logo),
+/// for song select to fade out (in) as the cookie flies.
 #[derive(Clone)]
-pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>> }
+pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>>, pub under: Vec<crate::draw::Cmd>, pub over: Vec<crate::draw::Cmd> }
 
 /// `t` (0..1) on OutQuint.
 pub fn out_quint(t: f64) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0) as f32).powi(5) }

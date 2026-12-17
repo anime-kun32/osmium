@@ -81,7 +81,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let mut m = menu::Menu::new(sprites, 0.0);
     // on to song select: faded to black (stable), or (NXUX) at once, song select animating in from what the menu shows now
     let to_select = |m: &menu::Menu, now: f64, size: (usize, usize)| if osm_render::nxux::on() {
-        *ctx.nxux_hand.borrow_mut() = Some(m.handoff(now, size));
+        *ctx.nxux_hand.borrow_mut() = Some(m.handoff(now, size, &ctx.sprites()));
         ctx.cut();
     } else { ctx.fade_out(false) };
     m.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);

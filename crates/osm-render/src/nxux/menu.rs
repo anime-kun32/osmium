@@ -32,12 +32,27 @@ const NXUX_STAGGER_MS: f64 = 60.0;
 const NXUX_LEAN: f32 = 0.075;
 
 impl Menu {
-    /// NXUX: the cookie and background as drawn now, for song select to animate from.
-    pub fn handoff(&self, now: f64, (w, h): (usize, usize)) -> crate::nxux::Handoff {
+    /// NXUX: the cookie, background, and the shockwaves, visualiser and ghost logo as drawn now, for song select to animate from.
+    pub fn handoff(&self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> crate::nxux::Handoff {
         let ratio = h as f32 / 480.0;
         let par = self.parallax(now, self.prev_mouse, (w, h));
-        let (x, y) = (w as f32 / 2.0 - par.0 + self.logo_x_at(now) * ratio, h as f32 / 2.0 - par.1);
-        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * ease_out(self.v)), bg: Some(self.sp.bg.clone()) }
+        let lx = self.logo_x_at(now);
+        let (x, y) = (w as f32 / 2.0 - par.0 + lx * ratio, h as f32 / 2.0 - par.1);
+        let mut cv = Canvas::new(w, h, 0);
+        // (as `draw_logo` draws them, around the cookie where it is)
+        for &(t0, a, s, slx) in &self.shocks {
+            let f = ((now - t0) / 1000.0) as f32;
+            blit_mode(&mut cv, &self.sp.shock, x + (slx - lx) * ratio, y, ratio, 0.625 * s * (1.0 + 0.4 * ease_out(f)), (255, 255, 255), a * (1.0 - f), true);
+        }
+        let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
+        self.draw_bars(&mut cv, x, y, ratio, lx, self.pop, None, now, glow);
+        let under = std::mem::take(&mut cv.cmds);
+        let e = ease_out(self.v);
+        let (ga, gs) = (if self.kiai { 0.1 } else { 0.4 } * (1.0 - e) * self.ghost_level, 1.05 + self.pop + 0.03 * e);
+        if !self.my_pc_sucks && !self.floating.draw_copy(&mut cv, &self.sp.face, x, y, ratio, 0.625 * gs, self.rot, ga, self.kiai) {
+            crate::skinned::sprite(&mut cv, &self.sp.logo, x, y, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai)
+        }
+        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * e), bg: Some(self.sp.bg.clone()), under, over: cv.cmds }
     }
 
     /// The cookie's slide: smoother, OutQuint over at least 500 ms (`dur` 1 is a snap, handled by the caller). Opening (moving away

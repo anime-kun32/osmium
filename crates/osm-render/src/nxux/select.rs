@@ -61,7 +61,21 @@ impl SongSelect {
         let (tx, ty, ts) = if self.nxux_leave.is_some() { (w / 2.0, h / 2.0, 1.05) } else { from.cookie };
         let (sx, sy) = ((vw - 40.0) * r, 450.0 * r);
         let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
-        zoom(&mut cv.cmds[cookie], (sx, sy), (tx + (sx - tx) * k, ty + (sy - ty) * k), s);
+        let to = (tx + (sx - tx) * k, ty + (sy - ty) * k);
+        zoom(&mut cv.cmds[cookie.clone()], (sx, sy), to, s);
+        // the title screen's shockwaves and visualiser (under the cookie) and ghost logo (over it), flying with it and fading out
+        // (in, going back)
+        let (hx, hy, hs) = from.cookie;
+        let extras = |list: &[Cmd]| {
+            let mut v = list.to_vec();
+            zoom(&mut v, (hx, hy), to, 0.45 * s / hs);
+            for c in &mut v { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } = c { *alpha *= 1.0 - k } }
+            v
+        };
+        let (under, over) = (extras(&from.under), extras(&from.over));
+        let end = cookie.end + under.len();
+        cv.cmds.splice(cookie.start..cookie.start, under);
+        cv.cmds.splice(end..end, over);
     }
 }
 

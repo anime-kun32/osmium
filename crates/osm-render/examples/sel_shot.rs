@@ -29,7 +29,7 @@ fn main() {
         osm_render::nxux::set(true);
         let px: Vec<u8> = (0..640 * 360).flat_map(|i| if (i % 640 / 40 + i / 640 / 40) % 2 == 0 { [200, 60, 120, 255] } else { [40, 40, 90, 255] }).collect();
         let img = std::sync::Arc::new(osm_assets::Image { w: 640, h: 360, rgba: px });
-        s.nxux_from = Some(osm_render::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img) });
+        s.nxux_from = Some(osm_render::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![] });
         s.nxux_intro = true;
     }
     let mut t = 0.0;
