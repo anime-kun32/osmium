@@ -32,15 +32,14 @@ impl SongSelect {
         }.filter(|&k| k < 1.0)
     }
 
-    /// During the switch, the title screen's background under this one's (going back, this screen's background unblurred, as the
-    /// title screen shows it), then a layer for this one to fade in on. True: the caller merges that layer at the progress.
-    /// `(px, py, ps)`: the background's parallax (offset, zoom), as on both screens in stable.
-    pub(super) fn nxux_under(&self, cv: &mut Canvas, bg: &Arc<Image>, nx: Option<f32>, w: f32, h: f32, (px, py, ps): (f32, f32, f32)) -> bool {
+    /// During the switch, the title screen's background (as it handed it over) under this one's, then a layer for this one to fade in on. True: the caller merges that layer at the progress.
+    /// `(px, py, ps)`: the background's parallax (offset, zoom), as on both screens in stable; `tint`: its darkness, which both share (stable's background manager).
+    pub(super) fn nxux_under(&self, cv: &mut Canvas, nx: Option<f32>, w: f32, h: f32, (px, py, ps): (f32, f32, f32), tint: [f32; 3]) -> bool {
         let (Some(k), Some(from)) = (nx, self.nxux_from.as_ref()) else { return false };
-        let Some(img) = (if self.nxux_leave.is_some() { Some(bg.clone()) } else { from.bg.clone() }) else { return false };
+        let Some(img) = from.bg.clone() else { return false };
         let d = 50.0 * h / 768.0 * k;
         let s = (w / img.w as f32).max(h / img.h as f32) * ps * (1.0 + 2.0 * d / w);
-        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - px - d, cy: h / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [from.bg_light; 3], alpha: 1.0, additive: false });
+        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - px - d, cy: h / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0, additive: false });
         cv.cmds.push(Cmd::Hold { additive: false });
         true
     }

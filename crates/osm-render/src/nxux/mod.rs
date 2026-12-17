@@ -10,7 +10,7 @@ pub const SWITCH_MS: f64 = 500.0;
 /// What the title screen hands song select for the switch: its cookie (centre px, scale in the screens' shared units: the menu's logo
 /// scale, song select's 0.45), and its background image with the light it was drawn at.
 #[derive(Clone)]
-pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>>, pub bg_light: f32 }
+pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>> }
 
 /// `t` (0..1) on OutQuint.
 pub fn out_quint(t: f64) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0) as f32).powi(5) }

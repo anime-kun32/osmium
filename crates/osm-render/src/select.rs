@@ -2177,7 +2177,7 @@ impl SongSelect {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * ps * grow;
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0 - px + dx, cy: h as f32 / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
         };
-        let merge = self.nxux_under(&mut cv, &bg, nx, w as f32, h as f32, (px, py, ps));
+        let merge = self.nxux_under(&mut cv, nx, w as f32, h as f32, (px, py, ps), tint);
         // the background is global in stable: during the outro the player's own one is underneath
         let out = self.started.map(|(s, a0)| ((now - s).max(0.0), a0));
         if out.is_none() {
@@ -2224,7 +2224,7 @@ impl SongSelect {
         // it is to its last target + 500 (x 0.95^frames, y 0.875^frames). The port runs no `update` then: ease here.
         let nx_out = self.nxux_leave.filter(|_| nx.is_some()).map(|t| (now - t).max(0.0));
         let fade500 = out.map(|(dt, _)| dt).or(nx_out).map_or(1.0, |dt| 1.0 - (dt / 500.0).min(1.0) as f32);
-        if out.is_some() || nx_out.is_some() {
+        if out.is_some() {
             let frames = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
             self.prev_t = self.prev_t.max(now);
             for p in self.panels.values_mut().filter(|p| p.live) {
@@ -2240,6 +2240,8 @@ impl SongSelect {
             let pk = self.pk(k);
             // only the update window's panels are in the carousel's sprite list
             let Some(mut p) = self.panels.get(&pk).copied().filter(|p| p.live) else { continue };
+            // NXUX: going back, the list slides out to the right with the switch
+            if nx_out.is_some() { p.x += vw * (1.0 - nx.unwrap_or(1.0)) }
             let sel = k.1.is_some_and(|d| (k.0, d) == self.sel);
             self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
             if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }

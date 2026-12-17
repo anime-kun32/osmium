@@ -37,7 +37,7 @@ impl Menu {
         let ratio = h as f32 / 480.0;
         let par = self.parallax(now, self.prev_mouse, (w, h));
         let (x, y) = (w as f32 / 2.0 - par.0 + self.logo_x_at(now) * ratio, h as f32 / 2.0 - par.1);
-        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * ease_out(self.v)), bg: Some(self.sp.bg.clone()), bg_light: 1.0 - self.bg_dark }
+        crate::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * ease_out(self.v)), bg: Some(self.sp.bg.clone()) }
     }
 
     /// The cookie's slide: smoother, OutQuint over at least 500 ms (`dur` 1 is a snap, handled by the caller). Opening (moving away
