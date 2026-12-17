@@ -9,7 +9,7 @@ mod extras;
 use extras::{accounts_on, ACCOUNT, SERVER_NOTICE};
 #[path = "extras/nxux/options.rs"]
 mod nxux;
-use nxux::{nxux_fade_top, nxux_over, nxux_pill, nxux_ramp};
+use nxux::{nxux_fade_top, nxux_pill, nxux_ramp, nxux_slide};
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -1821,20 +1821,19 @@ impl Options {
         let h = cv.h as f32;
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
-        // NXUX: the panel, the sidebar and the back button stay where they rest, uncovered as the screen swings open (drawn over them below)
-        // instead of the column being revealed, the screen darkened as it goes
-        let slide = crate::extras::nxux::on().then(|| 1.0 - self.w / (COL + 1.0));
-        let (real_w, real_a) = (self.w, self.a);
-        let mut screen = None;
-        if let Some(k) = slide { screen = self.nxux_behind(cv, k, r, now) }
+        // NXUX: the panel slides in whole (instead of being revealed) over the screen pushed aside, as lazer's
+        let slide = crate::extras::nxux::on().then(|| self.w / (COL + 1.0));
+        let real_w = self.w;
+        if slide.is_some() { self.nxux_behind(cv, r, now); self.w = COL + 1.0 }
         let slide_from = cv.cmds.len();
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
         let bg_a = (a * 4.0).min(1.0);
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
-        // (NXUX: none, the column is see-through; only the sidebar keeps its own)
-        if slide.is_none() { cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false) }
+        // (NXUX: what's behind it blurred too)
+        if slide.is_some() { crate::extras::nxux::blur_behind(cv, [0.0, 0.0, 314.0 * r, h], bg_a) }
+        cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false);
         let clip_from = cv.cmds.len();
         // hover highlight bar: (8,8,8) α0.7, 274 × (h + 10), OutBack 140 ms to the row; fades in 100 / out 500
         let bar = self.bar_at(now);
@@ -1904,9 +1903,9 @@ impl Options {
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         if slide.is_none() { self.back.draw(cv, now, a) }
-        if slide.is_some() {
-            nxux_over(cv, screen, slide_from);
-            (self.w, self.a) = (real_w, real_a);
+        if let Some(p) = slide {
+            nxux_slide(cv, slide_from, side_from, p, 314.0 * r, self.side * r);
+            self.w = real_w;
         }
         self.draw_view(cv, now, a);
         cv.cursor = Some(cv.cmds.len());

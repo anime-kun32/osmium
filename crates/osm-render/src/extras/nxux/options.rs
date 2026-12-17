@@ -1,18 +1,17 @@
-//! osmium's NXUX interface in Options: the screen behind swinging open over the panel, the reset buttons and closing the panel
+//! osmium's NXUX interface in Options: lazer's slide-in with the screen pushed aside, the reset buttons and closing the panel
 //! with a click beside it. A child of `options` (only NXUX's own code lives here; `options.rs` keeps stable's and calls in where NXUX
 //! changes it).
 use super::*;
 
-/// How long the panel takes to open / close (the screen's shrink; opening, its glide takes 1.5x and its turn 2.25x).
-const OPEN_MS: f64 = 350.0;
+/// lazer's settings transition: the panel slides over 600 ms and fades over half that (OutQuint).
+const OPEN_MS: f64 = 600.0;
 
 impl Options {
-    /// Opening / closing: OutQuint over 350 ms from where it was, so it ends cleanly (stable's 0.1-per-frame approach crawls on for
-    /// half a second and then snaps shut).
+    /// Opening / closing, as lazer's: `w` (how far it has slid in) OutQuint over 600 ms, `a` over 300 ms, from where they were.
     pub(super) fn nxux_open_step(&mut self, now: f64, tw: f32, ta: f32) {
         let (t0, w0, a0) = self.nxux_move;
-        let k = crate::extras::nxux::out_quint((now - t0) / OPEN_MS);
-        (self.w, self.a) = (w0 + (tw - w0) * k, a0 + (ta - a0) * k);
+        let q = crate::extras::nxux::out_quint;
+        (self.w, self.a) = (w0 + (tw - w0) * q((now - t0) / OPEN_MS), a0 + (ta - a0) * q((now - t0) / (OPEN_MS / 2.0)));
     }
 
     /// NXUX's reset button: on sliders and dropdowns that can be reset (not checkboxes, which have only the two values)
@@ -45,33 +44,22 @@ impl Options {
         true
     }
 
-    /// Before the panel is drawn at `k` closed (0 open, 1 closed): the screen behind turned away, its left side going back, and the
-    /// panel set to where it rests (it doesn't slide; the caller puts its width / alpha back after). The screen's commands' index.
-    pub(super) fn nxux_behind(&mut self, cv: &mut Canvas, k: f32, r: f32, now: f64) -> Option<usize> {
-        // (opening: the turn takes 1.5x as long as the shrink)
+    /// Before the panel is drawn: the screen behind pushed right as lazer's (by 5% of its settings' 600 width, damped with a 100 ms
+    /// half-life) and darkened to half (OutQuint 500 ms).
+    pub(super) fn nxux_behind(&self, cv: &mut Canvas, r: f32, now: f64) {
         let (t0, w0, _) = self.nxux_move;
-        let from = w0 / (COL + 1.0);
-        let turn = if self.open { from + (1.0 - from) * crate::extras::nxux::out_quint((now - t0) / (2.25 * OPEN_MS)) } else { 1.0 - k };
-        // (and glides from the centre to the right over the turn, on the gentler OutCubic, so the shrink stays ahead of it)
-        let x = ((now - t0) / (1.5 * OPEN_MS)).clamp(0.0, 1.0) as f32;
-        let glide = if self.open { from + (1.0 - from) * (1.0 - (1.0 - x).powi(3)) } else { 1.0 - k };
-        let at = crate::extras::nxux::turn_behind(cv, 1.0 - k, turn, glide, 314.0 * r);
-        (self.w, self.a) = (COL + 1.0, 1.0);
-        at
+        let (from, to) = (w0 / (COL + 1.0), if self.open { 1.0 } else { 0.0 });
+        let push = from + (to - from) * (1.0 - 0.5f64.powf((now - t0) / 100.0)) as f32;
+        let dim = from + (to - from) * crate::extras::nxux::out_quint((now - t0) / 500.0);
+        crate::extras::nxux::push_behind(cv, 30.0 * 480.0 / 768.0 * r * push, 0.5 * dim);
     }
 }
 
-/// After the panel (drawn from `panel`): the turned screen (and its shadow), from `screen`, moved over it, so the panel stays put as
-/// the screen swings open; not open at all, the screen covers everything.
-pub(super) fn nxux_over(cv: &mut Canvas, screen: Option<usize>, panel: usize) {
-    match screen {
-        Some(at) => {
-            let tail: Vec<Cmd> = cv.cmds.drain(at..panel).collect();
-            cv.cmds.push(Cmd::Clip(None));
-            cv.cmds.extend(tail);
-        }
-        None => cv.cmds.truncate(panel),
-    }
+/// After the panel (drawn from `from`, its sidebar from `side_from`) at `p` slid in: the column moved in from the left by the whole
+/// panel's width, the sidebar by its own (`side` px), as lazer's.
+pub(super) fn nxux_slide(cv: &mut Canvas, from: usize, side_from: usize, p: f32, width: f32, side: f32) {
+    crate::draw::shift_from(cv, from, (-(1.0 - p) * width, 0.0));
+    crate::draw::shift_from(cv, side_from, ((1.0 - p) * (width - side), 0.0));
 }
 
 /// The column's rows fading out over the 25 units before `top` px (the header's bottom), by each one's centre.
