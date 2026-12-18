@@ -2230,8 +2230,8 @@ impl SongSelect {
         // jumps to 500 and stable keeps updating the old screen until it is disposed, so every panel goes on easing from where
         // it is to its last target + 500 (x 0.95^frames, y 0.875^frames). The port runs no `update` then: ease here.
         let nx_out = self.nxux_leave.filter(|_| nx.is_some()).map(|t| (now - t).max(0.0));
-        // (NXUX's switch back to the title screen: over 250 ms)
-        let fade500 = out.map(|(dt, _)| dt).or(nx_out.map(|dt| dt * 2.0)).map_or(1.0, |dt| 1.0 - (dt / 500.0).min(1.0) as f32);
+        // (NXUX's switch back to the title screen: no fade, the leaderboard slides out to the left instead, below)
+        let fade500 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 500.0).min(1.0) as f32);
         if out.is_some() {
             let frames = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
             self.prev_t = self.prev_t.max(now);
@@ -2266,6 +2266,7 @@ impl SongSelect {
             let p = crate::skinned::ease_out((((now - shown - 400.0) % 1000.0) / 1000.0) as f32);
             put(cv, n, 118.0, 200.0, (0.5, 0.5), if update_at.is_some() { 2.0 - p } else { 1.0 + p }, WHITE, (1.0 - p) * a, r);
         };
+        let lb_from = cv.cmds.len();
         if let Some((i, t)) = self.status_icon {
             if let Some(n) = self.tex.lb_icons[i].clone() {
                 let g = if i == 4 { self.icon_green(now) } else { 0.0 };
@@ -2289,6 +2290,8 @@ impl SongSelect {
             let ang = (((now - self.entered) / 1500.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32;
             cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: 118.0 * r, cy: 200.0 * r, w, h, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: sa * fade500, additive: false });
         }
+        // (NXUX's switch back: the leaderboard, its status icon and spinner slide out to the left with the switch)
+        if let (Some(_), Some(k)) = (nx_out, nx) { crate::draw::shift_from(&mut cv, lb_from, (-(1.0 - k) * 340.0 * r, 0.0)) }
         self.draw_picker(&mut cv, now, vw);
         let chrome = cv.cmds.len();
         // outro: (first command, side) per group of sprites, the side from where stable anchors them (see the slide below)
