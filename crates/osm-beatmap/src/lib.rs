@@ -136,6 +136,14 @@ pub struct Load<'a> {
     pub storyboard: Option<&'a str>,
 }
 
+/// Only the header pass (what song select lists a map by: general, metadata, difficulty, timing points, background, header counts
+/// and lengths), as stable reads a map's headers when it processes a folder; no objects, colours or storyboard.
+pub fn parse_headers(text: &str) -> Beatmap {
+    let mut bm = Beatmap { format_version: 14, ..Default::default() };
+    loader::header_pass(&mut bm, text);
+    bm
+}
+
 pub fn parse_with(text: &str, load: &Load) -> Beatmap {
     let mut bm = Beatmap { format_version: 14, ..Default::default() };
     loader::header_pass(&mut bm, text);

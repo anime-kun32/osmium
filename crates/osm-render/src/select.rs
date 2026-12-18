@@ -234,7 +234,8 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> { rescan(inst, sort, vec!
 /// One .osu file's map: its header and difficulty from the file, ids, offsets, grades, ratings, dates and flags from osu!.db's entry `e`.
 pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> Option<Diff> {
     let bytes = std::fs::read(path).ok()?;
-    let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
+    // what song select lists a map by is all in the header pass (stable reads only that when it processes a folder)
+    let bm = osm_beatmap::parse_headers(&osm_beatmap::decode(&bytes));
     let d = path.parent()?;
     let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
     let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -308,9 +309,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(osm_assets::songs_dir(&inst)).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).map(|e| e.path()).collect();
     dirs.sort();
     let mut old: HashMap<PathBuf, Vec<Diff>> = old.into_iter().filter_map(|s| Some((s.first()?.path.parent()?.to_path_buf(), s))).collect();
-    let mut sets: Vec<Vec<Diff>> = dirs.iter().filter_map(|d| {
-        if let Some(keep) = changed.filter(|c| !c.contains(d)).and_then(|_| old.remove(d)) { return Some(keep) }
-        progress(&d.file_name()?.to_string_lossy());
+    let read_set = |d: &Path| -> Option<Vec<Diff>> {
         let folder = d.file_name()?.to_string_lossy().to_lowercase();
         let mut v: Vec<Diff> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).filter_map(|path| {
             let e = entries.get(&(folder.clone(), path.file_name()?.to_string_lossy().to_lowercase())).copied();
@@ -318,7 +317,22 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
         }).collect();
         v.sort_by(|a, b| a.app_mode.cmp(&b.app_mode).then(a.stars.unwrap_or(0.0).total_cmp(&b.stars.unwrap_or(0.0))).then((a.circles + a.sliders + a.spinners).cmp(&(b.circles + b.sliders + b.spinners))));
         (!v.is_empty()).then_some(v)
-    }).collect();
+    };
+    let mut sets: Vec<Option<Vec<Diff>>> = dirs.iter().map(|d| changed.filter(|c| !c.contains(d)).and_then(|_| old.remove(d))).collect();
+    // the folders to read, spread over the cores; `progress` hears of each as it is done
+    let todo: Vec<usize> = (0..dirs.len()).filter(|&i| sets[i].is_none()).collect();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(todo.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            let tx = tx.clone();
+            sc.spawn(|| { let tx = tx; while let Some(&i) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { if tx.send((i, read_set(&dirs[i]))).is_err() { break } } });
+        }
+        drop(tx);
+        for (i, set) in rx { if let Some(f) = dirs[i].file_name() { progress(&f.to_string_lossy()) } sets[i] = set }
+    });
+    let mut sets: Vec<Vec<Diff>> = sets.into_iter().flatten().collect();
     let key = |s: &Vec<Diff>| match sort { "Artist" => s[0].artist.to_lowercase(), "Creator" => s[0].creator.to_lowercase(), _ => s[0].title.to_lowercase() };
     sets.sort_by_key(key);
     sets
