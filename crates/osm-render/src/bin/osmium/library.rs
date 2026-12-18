@@ -538,7 +538,8 @@ pub(crate) fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], delet
 /// The osu!.db entry stable makes for a map it finds in Songs (its header pass), with the session's grades, ratings and flags.
 pub(crate) fn new_db_entry(d: &osm_render::select::Diff) -> Option<osm_db::BeatmapEntry> {
     let bytes = std::fs::read(&d.path).ok()?;
-    let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
+    // (everything the entry holds is in the header pass)
+    let bm = osm_beatmap::parse_headers(&osm_beatmap::decode(&bytes));
     let general = |k: &str| bm.general.get(k).map(|v| v.trim().to_string());
     let modified = std::fs::metadata(&d.path).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     let count = |k: usize| bm.header_counts[k].clamp(0, u16::MAX as i32) as u16 as i16;

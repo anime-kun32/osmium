@@ -361,7 +361,15 @@ const SORTS: [(&str, &str); 8] = [("Artist", "SongSelection_ByArtist"), ("BPM", 
 /// shortcut: accents folded for Latin-1 and Latin Extended-A only (other scripts compare by code point, kana types merged), no
 /// contractions; extend `fold` if a title sorts differently from stable.
 pub fn cmp_text(a: &str, b: &str) -> std::cmp::Ordering {
-    let (ka, kb) = (nls_key(a), nls_key(b));
+    // song select sorts thousands of maps by a few strings each: a string's key is made once, not at every comparison
+    type Key = std::rc::Rc<(Vec<u32>, Vec<u32>, Vec<u8>, Vec<(usize, char)>)>;
+    thread_local! { static KEYS: std::cell::RefCell<HashMap<String, Key>> = Default::default() }
+    let key = |s: &str| KEYS.with_borrow_mut(|m| {
+        if let Some(k) = m.get(s) { return k.clone() }
+        if m.len() >= 100_000 { m.clear() }
+        m.entry(s.to_owned()).or_insert_with(|| std::rc::Rc::new(nls_key(s))).clone()
+    });
+    let (ka, kb) = (key(a), key(b));
     ka.0.cmp(&kb.0).then_with(|| ka.1.cmp(&kb.1)).then_with(|| ka.2.cmp(&kb.2)).then_with(|| ka.3.cmp(&kb.3))
 }
 
