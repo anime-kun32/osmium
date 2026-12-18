@@ -259,7 +259,10 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     // a map new to osu!.db gets its file's checksum at once (stable's header pass), so replays / scores find it before a restart
     let md5 = e.map_or_else(|| crate::bancho::md5_hex(&bytes), |e| e.md5.clone());
     // (osmium's beatmap source: the source game's own ratings)
-    let ratings = crate::extras::source_ratings::get(&md5).or(e.map(|e| &e.star_ratings));
+    let source = crate::extras::source_ratings::get(&md5);
+    let ratings = source.map(|s| &s.stars).or(e.map(|e| &e.star_ratings));
+    // (and its beatmap id for a file that has none)
+    let ids = if ids[0] == 0 { [source.map_or(0, |s| s.beatmap_id), ids[1], ids[2]] } else { ids };
     Some(Diff { search, ids, drain: [bm.drain_length, bm.real_drain_length], db_drain: e.map(|e| e.drain_time), title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
         db_visual: e.map_or([false; 5], |e| [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override]),
         md5, date: e.map_or_else(|| file_ticks(path), |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
@@ -2471,7 +2474,7 @@ impl SongSelect {
         let loaded = if let (true, Some(file)) = (self.thumbs, &thumb) { let t = &mut p.thumb; if live { let gap = now - t[0];
             t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now;
             if t[1] >= if k.1.is_some() { 100.0 } else { 500.0 } && t[2].is_nan() {
-                if file.exists() { t[2] = now } else if self.thumbs_asked.insert(file.clone()) { self.thumb_requests.push((set_id, file.clone(), d.bg.clone())) }
+                if file.exists() { t[2] = now } else if self.thumbs_asked.insert(file.clone()) { self.thumb_requests.push((set_id, file.clone(), set_bg(&self.sets[k.0]).or(d.bg.clone()))) }
             } } t[2] } else { f64::NAN };
         if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
             // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) while collapsed; expanding switches
@@ -3239,6 +3242,10 @@ impl SongSelect {
     }
 
 }
+
+/// A set's background for a thumbnail made from it (osmium's beatmap source, `source_thumbs`): its first-uploaded difficulty's (the
+/// lowest beatmap id), the one the website's thumbnail is made from.
+fn set_bg(set: &[Diff]) -> Option<PathBuf> { set.iter().filter(|d| d.ids[0] > 0).min_by_key(|d| d.ids[0]).and_then(|d| d.bg.clone()) }
 
 /// A map's background `p` in its folder `dir`, decoded.
 pub fn load_background(dir: Option<&Path>, p: &Path) -> Option<Arc<Image>> {

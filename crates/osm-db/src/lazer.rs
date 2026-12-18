@@ -39,18 +39,19 @@ pub fn file_path(data_dir: &Path, hash: &str) -> Option<PathBuf> {
     Some(data_dir.join("files").join(&hash[..1]).join(&hash[..2]).join(hash))
 }
 
-/// lazer's star rating of every difficulty it has rated, by the .osu file's MD5: (ruleset online id, stars). Only in the difficulty's own
-/// ruleset and without mods (lazer keeps no others); a difficulty not rated yet (negative) is left out.
-pub fn read_ratings(bytes: Vec<u8>) -> R<HashMap<String, (i64, f64)>> {
+/// Every difficulty lazer has, by the .osu file's MD5: (ruleset online id, star rating, online beatmap id (-1: none)). The rating is
+/// only in the difficulty's own ruleset and without mods (lazer keeps no others); None when lazer hasn't rated it yet (negative).
+pub fn read_difficulties(bytes: Vec<u8>) -> R<HashMap<String, (i64, Option<f64>, i64)>> {
     let realm = Realm::open(bytes)?;
     let (maps, rulesets) = (realm.table("class_Beatmap")?, realm.table("class_Ruleset")?);
     let ruleset_rows = rulesets.by_key()?;
     let mut out = HashMap::new();
     for m in maps.rows()? {
-        let (Some(md5), Some(stars)) = (maps.string(m, "MD5Hash")?, maps.double(m, "StarRating")?) else { continue };
+        let Some(md5) = maps.string(m, "MD5Hash")?.filter(|s| !s.is_empty()) else { continue };
         let Some(r) = maps.link(m, "Ruleset")?.and_then(|r| ruleset_rows.get(&r).copied()) else { continue };
         let Some(mode) = rulesets.int(r, "OnlineID")? else { continue };
-        if stars >= 0.0 && !md5.is_empty() { out.insert(md5, (mode, stars)); }
+        let stars = maps.double(m, "StarRating")?.filter(|s| *s >= 0.0);
+        out.insert(md5, (mode, stars, maps.int(m, "OnlineID")?.unwrap_or(-1)));
     }
     Ok(out)
 }

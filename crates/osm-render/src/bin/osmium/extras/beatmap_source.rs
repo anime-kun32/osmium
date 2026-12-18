@@ -48,7 +48,7 @@ fn lazer_dir(inst: &Path) -> Option<(PathBuf, osm_render::extras::source_ratings
         Ok((added, failed)) => if added + failed > 0 { eprintln!("osmium: linked {added} osu!(lazer) beatmap sets ({failed} couldn't be)") },
         Err(e) => { eprintln!("osmium: osu!(lazer)'s beatmaps: {e}"); return None }
     }
-    let ratings = std::fs::read(data.join("client.realm")).map_err(|e| e.to_string()).and_then(osm_db::lazer::read_ratings);
+    let ratings = std::fs::read(data.join("client.realm")).map_err(|e| e.to_string()).and_then(osm_db::lazer::read_difficulties);
     let ratings = ratings.map_or_else(|e| { eprintln!("osmium: osu!(lazer)'s star ratings: {e}"); Default::default() }, osm_render::extras::source_ratings::from_lazer);
     Some((dir, ratings))
 }

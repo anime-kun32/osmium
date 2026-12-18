@@ -1,7 +1,7 @@
 //! `fixtures/lazer-like.realm`: made by `fixtures/lazer-like-gen` with the Realm .NET SDK (lazer's class / field names, synthetic data):
 //! 300 sets of 2 difficulties, set s: online id 1000 + s (set 7: none), title "Title s" (set 9: null, 10: 100 't', 11: 5000 'T'),
 //! creator "mapper s", preview s·10, difficulties "Diff 0/1" on rulesets (s + d) % 4, files audio.mp3 / "map s.osu" / sb/bg.jpg;
-//! set 3 is marked deleted, set 4 protected (both left out); star ratings s + d/2 (set 5's second difficulty -1, not rated), MD5s "md5-s-d".
+//! set 3 is marked deleted, set 4 protected (both left out); star ratings s + d/2 (set 5's second difficulty -1, not rated), MD5s "md5-s-d", beatmap online ids 5000 + 2s + d (set 7: -1).
 #[test]
 fn reads_lazer_like_realm() {
     let sets = osm_db::lazer::read_sets(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lazer-like.realm")).unwrap()).unwrap();
@@ -28,12 +28,14 @@ fn reads_lazer_like_realm() {
 }
 
 #[test]
-fn reads_lazer_star_ratings() {
-    let r = osm_db::lazer::read_ratings(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lazer-like.realm")).unwrap()).unwrap();
-    // every difficulty but the unrated one (deleted / protected sets' too: the table is by file, looked up only for files in the library)
-    assert_eq!(r.len(), 599);
-    assert_eq!((r["md5-299-0"], r["md5-299-1"]), ((3, 299.0), (0, 299.5)));
-    assert!(!r.contains_key("md5-5-1"));
+fn reads_lazer_difficulties() {
+    let r = osm_db::lazer::read_difficulties(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lazer-like.realm")).unwrap()).unwrap();
+    // every difficulty (deleted / protected sets' too: the table is by file, looked up only for files in the library)
+    assert_eq!(r.len(), 600);
+    assert_eq!((r["md5-299-0"], r["md5-299-1"]), ((3, Some(299.0), 5598), (0, Some(299.5), 5599)));
+    assert_eq!(r["md5-7-0"].2, -1);
+    // not rated yet
+    assert_eq!(r["md5-5-1"].1, None);
 }
 
 #[test]
