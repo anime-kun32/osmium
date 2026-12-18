@@ -2,7 +2,7 @@
 //! set's files are (`files/<h[0]>/<h[0..2]>/<sha256>`, stored by content hash, the names only in the database). Nothing here writes to
 //! the lazer folder; the database is read into memory whole.
 use crate::realm::{Realm, R};
-use std::path::{Path, PathBuf};
+use std::{collections::HashMap, path::{Path, PathBuf}};
 
 /// One beatmap set: online id (−1 none), lazer's online status, metadata of its first difficulty, difficulties (name, ruleset online
 /// id: 0 osu!, 1 taiko, 2 catch, 3 mania, −1 another ruleset), files (name, content hash), audio file name, preview point (ms, −1 none).
@@ -37,6 +37,22 @@ pub fn find_data_dir() -> Option<PathBuf> {
 pub fn file_path(data_dir: &Path, hash: &str) -> Option<PathBuf> {
     if hash.len() < 2 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) { return None }
     Some(data_dir.join("files").join(&hash[..1]).join(&hash[..2]).join(hash))
+}
+
+/// lazer's star rating of every difficulty it has rated, by the .osu file's MD5: (ruleset online id, stars). Only in the difficulty's own
+/// ruleset and without mods (lazer keeps no others); a difficulty not rated yet (negative) is left out.
+pub fn read_ratings(bytes: Vec<u8>) -> R<HashMap<String, (i64, f64)>> {
+    let realm = Realm::open(bytes)?;
+    let (maps, rulesets) = (realm.table("class_Beatmap")?, realm.table("class_Ruleset")?);
+    let ruleset_rows = rulesets.by_key()?;
+    let mut out = HashMap::new();
+    for m in maps.rows()? {
+        let (Some(md5), Some(stars)) = (maps.string(m, "MD5Hash")?, maps.double(m, "StarRating")?) else { continue };
+        let Some(r) = maps.link(m, "Ruleset")?.and_then(|r| ruleset_rows.get(&r).copied()) else { continue };
+        let Some(mode) = rulesets.int(r, "OnlineID")? else { continue };
+        if stars >= 0.0 && !md5.is_empty() { out.insert(md5, (mode, stars)); }
+    }
+    Ok(out)
 }
 
 /// The sets of a `client.realm` (read into `bytes`); sets marked for deletion and lazer's own bundled ones (protected) are left out.

@@ -6,30 +6,42 @@ use crate::Ctx;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-/// The Songs folder for this run: cfg `BeatmapSource` "stable" (the install's Songs folder) / "lazer" (`lazer_dir`) when osmium's
-/// features are on and that source is there, else stable's `BeatmapDirectory`.
+/// The Songs folder for this run: cfg `BeatmapSource` "stable" (`stable_dir`) / "lazer" (`lazer_dir`) when osmium's features are on
+/// and that source is there, else stable's `BeatmapDirectory`. A stable / lazer source's star ratings are read from its database.
 pub fn songs_dir(inst: &Path, cfg: &mut Cfg) -> PathBuf {
+    use osm_render::extras::source_ratings;
     if osm_render::extras::enabled() {
         let found = match cfg.str("BeatmapSource") {
-            Some("stable") => osm_assets::local::find_install().ok().map(|i| osm_render::direct::stable_songs(&i)).filter(|d| d.is_dir()),
+            Some("stable") => stable_dir(),
             Some("lazer") => lazer_dir(inst),
             _ => None,
         };
-        if let Some(d) = found { return d }
+        if let Some((d, ratings)) = found { source_ratings::set(ratings); return d }
     }
     cfg.songs_folder()
 }
 
+/// The stable install's Songs folder, with the star ratings of its osu!.db (none when it can't be read).
+fn stable_dir() -> Option<(PathBuf, osm_render::extras::source_ratings::Ratings)> {
+    let install = osm_assets::local::find_install().ok()?;
+    let dir = Some(osm_render::direct::stable_songs(&install)).filter(|d| d.is_dir())?;
+    let db = std::fs::read(install.join("osu!.db")).map_err(|e| e.to_string()).and_then(|b| osm_db::parse_osu_db(&b).map_err(|e| e.to_string()));
+    let ratings = db.as_ref().map_or_else(|e| { eprintln!("osmium: osu!(stable)'s osu!.db: {e}"); Default::default() }, osm_render::extras::source_ratings::from_osu_db);
+    Some((dir, ratings))
+}
+
 /// lazer's library as a Songs folder: `Data/lazer-songs`, each set a folder of links to lazer's own files (`mirror_lazer`; nothing of
-/// lazer's is written). None without a lazer install.
-fn lazer_dir(inst: &Path) -> Option<PathBuf> {
+/// lazer's is written), with the star ratings of lazer's database. None without a lazer install.
+fn lazer_dir(inst: &Path) -> Option<(PathBuf, osm_render::extras::source_ratings::Ratings)> {
     let data = osm_db::lazer::find_data_dir()?;
     let dir = inst.join("Data").join("lazer-songs");
     match osm_render::direct::mirror_lazer(&data, &dir) {
         Ok((added, failed)) => if added + failed > 0 { eprintln!("osmium: linked {added} osu!(lazer) beatmap sets ({failed} couldn't be)") },
         Err(e) => { eprintln!("osmium: osu!(lazer)'s beatmaps: {e}"); return None }
     }
-    Some(dir)
+    let ratings = std::fs::read(data.join("client.realm")).map_err(|e| e.to_string()).and_then(osm_db::lazer::read_ratings);
+    let ratings = ratings.map_or_else(|e| { eprintln!("osmium: osu!(lazer)'s star ratings: {e}"); Default::default() }, osm_render::extras::source_ratings::from_lazer);
+    Some((dir, ratings))
 }
 
 /// The sources: (name, cfg `BeatmapSource`, dialog button id).

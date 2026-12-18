@@ -1,5 +1,5 @@
 //! A read-only reader for Realm database files (file format 24, as written by current Realm SDKs), enough to walk tables of plain
-//! objects: integers, bools, strings, links and lists of links. It works on bytes already in memory and never writes anything.
+//! objects: integers, bools, doubles, strings, links and lists of links. It works on bytes already in memory and never writes anything.
 //!
 //! Layout (all integers little-endian; a "ref" is a byte offset into the file, a "tagged" value is `v << 1 | 1`):
 //! - file header: top refs [2] (u64), "T-DB", file format [2], reserved, flags (bit 0 picks the live top ref). A top ref of all ones
@@ -35,6 +35,7 @@ impl Node {
 pub const INT: u8 = 0;
 pub const BOOL: u8 = 1;
 pub const STRING: u8 = 2;
+pub const DOUBLE: u8 = 10;
 pub const LINK: u8 = 12;
 
 #[derive(Clone, Debug)]
@@ -214,6 +215,17 @@ impl<'a> Table<'a> {
             return Ok((x != null).then_some(x));
         }
         Ok(Some(self.realm.get(v, row.ndx)?))
+    }
+
+    /// A double column's value (an array of raw little-endian f64s); `None` when null (a NaN, as Realm keeps nulls there).
+    pub fn double(&self, row: Row, col: &str) -> R<Option<f64>> {
+        let c = self.column(col)?;
+        if c.kind() != DOUBLE || c.list() { return Err(format!("{col} is not a double column")) }
+        let v = self.values(row, c)?;
+        let at = v.at + 8 + row.ndx * 8;
+        let b = self.realm.data.get(at..at + 8).filter(|_| row.ndx < v.size).ok_or_else(|| format!("{col}: row {} past its array", row.ndx))?;
+        let x = f64::from_le_bytes(b.try_into().unwrap());
+        Ok((!x.is_nan()).then_some(x))
     }
 
     pub fn string(&self, row: Row, col: &str) -> R<Option<String>> {

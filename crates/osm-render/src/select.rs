@@ -256,17 +256,20 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id),
         e.map_or_else(|| m("BeatmapSetID").parse().ok().filter(|&s| s > 0).unwrap_or_else(folder_id), |e| e.set_id), e.map_or(0, |e| e.thread_id)];
     let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
+    // a map new to osu!.db gets its file's checksum at once (stable's header pass), so replays / scores find it before a restart
+    let md5 = e.map_or_else(|| crate::bancho::md5_hex(&bytes), |e| e.md5.clone());
+    // (osmium's beatmap source: the source game's own ratings)
+    let ratings = crate::extras::source_ratings::get(&md5).or(e.map(|e| &e.star_ratings));
     Some(Diff { search, ids, drain: [bm.drain_length, bm.real_drain_length], db_drain: e.map(|e| e.drain_time), title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
         db_visual: e.map_or([false; 5], |e| [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override]),
-        // a map new to osu!.db gets its file's checksum at once (stable's header pass), so replays / scores find it before a restart
-        md5: e.map_or_else(|| crate::bancho::md5_hex(&bytes), |e| e.md5.clone()), date: e.map_or_else(|| file_ticks(path), |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
+        md5, date: e.map_or_else(|| file_ticks(path), |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
         top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
         title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
         title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
         bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
         stars: None, mod_stars: vec![], grade: 9, app_mode: 0,
-        stars_by: std::array::from_fn(|m| e.and_then(|e| e.star_ratings[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
-        mod_stars_by: std::array::from_fn(|m| e.map(|e| e.star_ratings[m].clone()).unwrap_or_default()),
+        stars_by: std::array::from_fn(|m| ratings.and_then(|r| r[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
+        mod_stars_by: std::array::from_fn(|m| ratings.map(|r| r[m].clone()).unwrap_or_default()),
         grades: e.map_or([9; 4], |e| e.grades),
         played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), mode,
         circles: count(0), sliders: count(1), spinners: count(2), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
@@ -498,7 +501,8 @@ pub fn last_added(before: &std::collections::HashSet<PathBuf>, sets: &[Vec<Diff>
 /// the selected set's maps for it in the background).
 fn mod_stars(d: &Diff, mods: i32) -> f64 {
     let m = d.rating_mods(mods);
-    d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars.filter(|_| m == 0)).unwrap_or(0.0)
+    // (osmium's beatmap source: nothing is calculated, so a combination the source lacks shows the nomod rating)
+    d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars.filter(|_| m == 0 || crate::extras::source_ratings::active())).unwrap_or(0.0)
 }
 
 /// The signed-in user's recommended star rating: pp^0.4 · 0.195 once their stats arrived with pp > 0, else 0 (guests: the easiest).
@@ -2026,6 +2030,7 @@ impl SongSelect {
     /// without a rating are queued first, then one more of the library per frame. A map needs one when its mode's table has no nomod
     /// entry (or a negative one).
     fn rate_maps(&mut self, h: u32) {
+        if crate::extras::source_ratings::active() { return }
         let finished = self.calc.finished();
         for (path, mode, ratings) in &finished {
             let m = (*mode).clamp(0, 3) as usize;
