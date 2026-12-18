@@ -87,8 +87,10 @@ pub fn sort_title(artist: &str, title: &str, file: &str) -> String {
 
 /// Stable's beatmap list: every difficulty in osu!.db order (those whose .osu still exists), then the .osu files the db doesn't know,
 /// each inserted where `List.BinarySearch` by file name puts it (the list isn't sorted, so this is the search's own spot).
-pub fn scan_maps(songs: &Path) -> Vec<SongEntry> {
-    let db = songs.parent().and_then(crate::select::osu_db);
+pub fn scan_maps(inst: &Path) -> Vec<SongEntry> {
+    // the game's own osu!.db: the Songs folder may be elsewhere (another beatmap source)
+    let (songs, db) = (osm_assets::songs_dir(inst), crate::select::osu_db(inst));
+    let songs = songs.as_path();
     let mut known = std::collections::HashSet::new();
     let mut v: Vec<SongEntry> = db.iter().flat_map(|d| &d.beatmaps).filter_map(|e| {
         let dir = songs.join(&e.folder);
@@ -107,7 +109,7 @@ pub fn scan_maps(songs: &Path) -> Vec<SongEntry> {
             let file = path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
             if known.contains(&(folder.clone(), file.to_lowercase())) { continue }
             let Ok(bytes) = std::fs::read(&path) else { continue };
-            let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
+            let bm = osm_beatmap::parse_headers(&osm_beatmap::decode(&bytes));
             let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
             let audio = bm.general.get("AudioFilename").is_some_and(|a| osm_assets::find_ci_name(&d, a.trim()).is_some());
             let at = binary_search_spot(&v, &file);
@@ -1914,7 +1916,7 @@ mod tests {
         assert_eq!(binary_search_spot(&[], "x"), 0);
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         let Some(db) = std::fs::read(inst.join("osu!.db")).ok().and_then(|b| osm_db::parse_osu_db(&b).ok()) else { return eprintln!("skip: no install") };
-        let maps = scan_maps(&inst.join("Songs"));
+        let maps = scan_maps(&inst);
         let in_db: Vec<PathBuf> = db.beatmaps.iter().map(|b| inst.join("Songs").join(&b.folder).join(&b.osu_file)).filter(|p| p.is_file()).collect();
         // the db's maps keep their order; more than one per set
         assert_eq!(maps.iter().map(|m| m.path.clone()).filter(|p| in_db.contains(p)).collect::<Vec<_>>(), in_db);

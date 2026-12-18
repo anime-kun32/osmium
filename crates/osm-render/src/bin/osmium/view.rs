@@ -67,7 +67,7 @@ pub fn run(a: &[String]) {
         let sprites = osm_render::skinned::Sprites::load(&skin).expect("sprites");
         let n = |i: usize, d: usize| a.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
         let (w, h, at) = (n(3, 1280), n(4, 720), n(5, 9000));
-        let maps = menu::scan_maps(&inst.join("Songs"));
+        let maps = menu::scan_maps(&inst);
         let track = maps.first().and_then(|e| menu::load_track(&e.path));
         let mut m = Menu::new(MenuSprites::load(&skin, &builtin, 4).expect("menu sprites"), 0.0);
         let mut t = 0.0;
