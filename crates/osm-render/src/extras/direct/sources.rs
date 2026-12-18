@@ -19,11 +19,13 @@ impl Source {
 pub struct LocalSet { pub folder: String, pub map: OnlineMap, pub exists: bool, pub audio: String, pub preview: i32 }
 
 
-/// The sets in `install`'s Songs/ (osu!.db's entries, then folders it doesn't know read from their .osu files), by folder name.
+/// The Songs folder of the stable install `install` (its cfg's `BeatmapDirectory`).
+pub fn stable_songs(install: &Path) -> PathBuf { crate::options::Cfg::load(install).songs_folder() }
+
+/// The sets in `install`'s Songs folder (osu!.db's entries, then folders it doesn't know read from their .osu files), by folder name.
 /// `exists`: a folder of that name is in `songs` (osmium's Songs/) or the set id is in `have`.
-// shortcut: stable's Songs folder is assumed at <install>/Songs; a custom BeatmapDirectory in the user's osu!.<user>.cfg isn't read
 pub fn scan_stable(install: &Path, songs: &Path, have: &std::collections::HashSet<u32>) -> Vec<LocalSet> {
-    let src = install.join("Songs");
+    let src = stable_songs(install);
     let mut sets: std::collections::BTreeMap<String, LocalSet> = Default::default();
     #[allow(clippy::too_many_arguments)]
     let add = |sets: &mut std::collections::BTreeMap<String, LocalSet>, folder: &str, artist: &str, title: &str, creator: &str, status: u8, set_id: i32, diff: String, audio: &str, preview: i32| {
@@ -79,7 +81,7 @@ fn dir_size(dir: &Path) -> u64 {
 /// Makes `inst`'s Songs/<name> with `fill`: built in Downloads/ first, then moved in whole, so the Songs watcher sees one finished
 /// folder. Refuses a name Songs/ already has.
 fn install_folder(inst: &Path, name: &str, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
-    let dest = inst.join("Songs").join(name);
+    let dest = osm_assets::songs_dir(inst).join(name);
     if dest.exists() { return Err(io::ErrorKind::AlreadyExists.into()) }
     let stage = inst.join("Downloads").join(format!("{name}.importing"));
     let _ = fs::remove_dir_all(&stage);
@@ -153,16 +155,73 @@ pub fn copy_lazer_set(data_dir: &Path, files: &LazerFiles, folder: &str, inst: &
     let mut done = 0u64;
     install_folder(inst, folder, |stage| {
         for (name, hash) in files {
-            let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
-            if parts.is_empty() || parts.iter().any(|p| *p == ".." || p.contains(':')) { return Err(io::Error::other(format!("unsafe file name {name:?}"))) }
-            let to = parts.iter().fold(stage.to_path_buf(), |p, s| p.join(s));
-            if let Some(d) = to.parent() { fs::create_dir_all(d)? }
-            let from = osm_db::lazer::file_path(data_dir, hash).ok_or_else(|| io::Error::other(format!("bad hash for {name:?}")))?;
+            let (from, to) = lazer_paths(data_dir, stage, name, hash)?;
             done += fs::copy(&from, &to)?;
             progress(done as f64 / total as f64);
         }
         Ok(())
     })
+}
+
+/// A lazer set's file `name` (content `hash`): where lazer keeps it and where it goes under `dir` (its folders made). A name that
+/// would leave `dir` (absolute, "..", a drive) is an error.
+fn lazer_paths(data_dir: &Path, dir: &Path, name: &str, hash: &str) -> io::Result<(PathBuf, PathBuf)> {
+    let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
+    if parts.is_empty() || parts.iter().any(|p| *p == ".." || p.contains(':')) { return Err(io::Error::other(format!("unsafe file name {name:?}"))) }
+    let to = parts.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+    if let Some(d) = to.parent() { fs::create_dir_all(d)? }
+    let from = osm_db::lazer::file_path(data_dir, hash).ok_or_else(|| io::Error::other(format!("bad hash for {name:?}")))?;
+    Ok((from, to))
+}
+
+/// A link at `to` to lazer's file `from`, never a copy (lazer's file is never opened for writing; the game replaces files it saves
+/// by renaming a new one over them, which replaces the link): a symbolic link, or on Windows a hard link (a symbolic one needs
+/// developer mode there).
+// shortcut: on Windows a library on another drive than the data folder can't be hard-linked and, without developer mode, its sets are skipped; copy them if that matters
+fn link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(from, to);
+    #[cfg(windows)]
+    return fs::hard_link(from, to).or_else(|_| std::os::windows::fs::symlink_file(from, to));
+    #[cfg(not(any(unix, windows)))]
+    return Err(io::ErrorKind::Unsupported.into());
+}
+
+/// Keeps `dir` a Songs folder of lazer's library at `data_dir`: each set a folder (`scan_lazer`'s names) of links to lazer's files.
+/// Sets it has already stay as they are; a folder of a set lazer no longer has goes when it holds nothing but symbolic links (a hard
+/// link still has the file, and anything else is the user's). Returns the sets added and the ones that couldn't be.
+// shortcut: built at start-up only; sets imported into lazer while the game runs show after a restart
+pub fn mirror_lazer(data_dir: &Path, dir: &Path) -> Result<(usize, usize), String> {
+    let (sets, files) = scan_lazer(data_dir, dir, &Default::default())?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let keep: std::collections::HashSet<String> = sets.iter().map(|s| s.folder.to_lowercase()).collect();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if !keep.contains(&e.file_name().to_string_lossy().to_lowercase()) && p.is_dir() && only_symlinks(&p) { let _ = fs::remove_dir_all(&p); }
+    }
+    let (mut added, mut failed) = (0, 0);
+    for s in sets.iter().filter(|s| !s.exists) {
+        let (dest, stage) = (dir.join(&s.folder), dir.join(format!("{}.linking", s.folder)));
+        let _ = fs::remove_dir_all(&stage);
+        let r = fs::create_dir_all(&stage).and_then(|_| files[&s.folder].iter().try_for_each(|(name, hash)| { let (from, to) = lazer_paths(data_dir, &stage, name, hash)?; link(&from, &to) }))
+            .and_then(|_| fs::rename(&stage, &dest));
+        if r.is_ok() { added += 1 } else { let _ = fs::remove_dir_all(&stage); failed += 1 }
+    }
+    osm_assets::forget_listings();
+    Ok((added, failed))
+}
+
+/// `dir` holds files, and every one of them (in sub-folders too) is a symbolic link.
+fn only_symlinks(dir: &Path) -> bool {
+    fn walk(d: &Path, any: &mut bool) -> bool {
+        fs::read_dir(d).into_iter().flatten().flatten().all(|e| match e.file_type() {
+            Ok(t) if t.is_symlink() => { *any = true; true }
+            Ok(t) if t.is_dir() => walk(&e.path(), any),
+            _ => false,
+        })
+    }
+    let mut any = false;
+    walk(dir, &mut any) && any
 }
 
 #[cfg(test)]
@@ -235,6 +294,25 @@ mod tests {
         assert!(copy_lazer_set(&lazer, &vec![("../evil".into(), f[0].1.clone())], "x", &inst, &mut |_| ()).is_err());
         assert!(!inst.join("Songs/1101 Artist 101 - Title 101").exists() && !inst.join("Songs/x").exists() && !root.join("osmium/evil").exists());
         assert_eq!(fs::read_dir(inst.join("Downloads")).unwrap().count(), 0);
+        // lazer's library as a Songs folder: each set a folder of links to lazer's files; a stale folder of only links goes, the user's stays
+        #[cfg(unix)]
+        {
+            let mirror = root.join("mirror");
+            fs::create_dir_all(mirror.join("gone")).unwrap();
+            std::os::unix::fs::symlink(lazer.join("client.realm"), mirror.join("gone/a.osu")).unwrap();
+            fs::create_dir_all(mirror.join("mine")).unwrap();
+            fs::write(mirror.join("mine/a.osu"), "x").unwrap();
+            // (set 11's 5000-letter title makes a name too long for a folder: skipped, nothing of it left behind)
+            assert_eq!(mirror_lazer(&lazer, &mirror).unwrap(), (297, 1));
+            assert_eq!(fs::read_dir(&mirror).unwrap().count(), 298);
+            let set = mirror.join("1100 Artist 100 - Title 100");
+            assert!(fs::symlink_metadata(set.join("sb/bg.jpg")).unwrap().file_type().is_symlink());
+            assert_eq!(fs::read_to_string(set.join("map 100.osu")).unwrap(), "map 100.osu");
+            assert!(!mirror.join("gone").exists() && mirror.join("mine/a.osu").is_file());
+            // the next start adds nothing; lazer's files are untouched
+            assert_eq!(mirror_lazer(&lazer, &mirror).unwrap(), (0, 1));
+            assert_eq!(fs::read_to_string(osm_db::lazer::file_path(&lazer, &f[0].1).unwrap()).unwrap(), f[0].0);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }

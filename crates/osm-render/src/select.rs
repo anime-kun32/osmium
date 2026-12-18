@@ -299,7 +299,7 @@ pub fn osu_db(inst: &Path) -> Option<std::sync::Arc<osm_db::OsuDb>> {
 pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[PathBuf]>, progress: &mut dyn FnMut(&str)) -> Vec<Vec<Diff>> {
     let db = osu_db(inst);
     let entries: HashMap<(String, String), &osm_db::BeatmapEntry> = db.iter().flat_map(|d| &d.beatmaps).map(|e| ((e.folder.to_lowercase(), e.osu_file.to_lowercase()), e)).collect();
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(inst.join("Songs")).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).map(|e| e.path()).collect();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(osm_assets::songs_dir(&inst)).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).map(|e| e.path()).collect();
     dirs.sort();
     let mut old: HashMap<PathBuf, Vec<Diff>> = old.into_iter().filter_map(|s| Some((s.first()?.path.parent()?.to_path_buf(), s))).collect();
     let mut sets: Vec<Vec<Diff>> = dirs.iter().filter_map(|d| {

@@ -294,7 +294,7 @@ pub fn run(a: &[String], inst: &Path) {
     eprintln!("osmium: looking up the beatmap");
     // osu!.db's entry for the map first (its offsets and visual settings), the whole Songs folder read only when it has none
     let from_db = std::fs::read(inst.join("osu!.db")).ok().and_then(|b| osm_db::parse_osu_db(&b).ok()).and_then(|db| {
-        let songs = inst.join("Songs");
+        let songs = osm_assets::songs_dir(&inst);
         db.beatmaps.iter().find_map(|e| {
             let path = songs.join(&e.folder).join(&e.osu_file);
             let ok = match &map { Some(p) => *p == path, None => e.md5 == r.score.beatmap_md5 };

@@ -394,6 +394,13 @@ fn listing(dir: &Path) -> Arc<Listing> {
 /// Drop the remembered folder listings (call after the game adds, removes or renames files in a skin or beatmap folder).
 pub fn forget_listings() { *LISTINGS.lock().unwrap() = None }
 
+/// The Songs folder in use, when it isn't the data folder's own (stable's `BeatmapManager.SongsDirectory`); set once at start-up.
+static SONGS_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Uses `dir` as the Songs folder for this run (only the first call counts).
+pub fn set_songs_dir(dir: PathBuf) { let _ = SONGS_DIR.set(dir); }
+/// The Songs folder of the data folder `inst`: the one set at start-up, else `inst/Songs`.
+pub fn songs_dir(inst: &Path) -> PathBuf { SONGS_DIR.get().cloned().unwrap_or_else(|| inst.join("Songs")) }
+
 /// A listed entry is a folder (a symlink: what it points at). Reads the type the listing already has; `path().is_dir()` asks the disk
 /// again (an SD card round trip per entry on the Wii U).
 pub fn entry_is_dir(e: &fs::DirEntry) -> bool { e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && e.path().is_dir()) }

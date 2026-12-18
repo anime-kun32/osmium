@@ -104,6 +104,9 @@ pub(super) fn special_section(t: &mut Tree, cfg: &Cfg, skins: &[String]) {
     t.sub("Options_TabSkin", &[], false);
     // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
     t.check_lit("Use lazer skin layouts", "Places the in-game interface where the skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true);
+    t.sub("Options_TabMaintenance", &[], false);
+    // osmium's own: where song select's beatmaps come from (a dialog over the panel; game binary, `beatmap_source`)
+    t.push(Kind::Button { colour: BLUE }, "Change beatmap source...".into(), vec!["beatmap:source".into(), "songs folder".into(), "osu!(stable)".into(), "osu!(lazer)".into()]);
     t.sub("Video export", &["render", "record", "replay", "video"], false);
     let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
     t.drop("Resolution:", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());

@@ -43,7 +43,7 @@ pub(crate) fn close_options(ctx: &Ctx) {
 pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) -> Option<PathBuf> {
     close_options(ctx);
     win.set_title("osu!");
-    let mut maps = menu::scan_maps(&ctx.inst.join("Songs"));
+    let mut maps = menu::scan_maps(&osm_assets::songs_dir(ctx.inst));
     let had_maps = !maps.is_empty();
     let skin = ctx.skin();
     if ctx.menu_bg.get() == 0 { ctx.menu_bg.set(rng().next_range(1, 8) as u32) }
@@ -93,7 +93,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let mut banners = super::menu_banner::Banners::default();
     let banner_dir = ctx.inst.join("Data").join("a");
     // stable counts difficulties; online text whenever a username is configured, signed in or not
-    let count_maps = || std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
+    let count_maps = || std::fs::read_dir(osm_assets::songs_dir(ctx.inst)).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
         .map(|f| f.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "osu")).count()).sum::<usize>();
     // the library as of this count / track list (a new menu reads both again in stable; here: after song select imported)
     let (n_maps, mut lib_gen) = (std::cell::Cell::new(count_maps()), ctx.library_gen.get());
@@ -252,7 +252,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if let Some(p) = m.cursor_warp(now, (w, h)) { win.set_mouse_pos(p) }
         ctx.watch_songs(win, false);
         // the background import finished: its new maps can play here (stable's menu picks from the live list)
-        if ctx.poll_import(win, None) { maps = menu::scan_maps(&ctx.inst.join("Songs")) }
+        if ctx.poll_import(win, None) { maps = menu::scan_maps(&osm_assets::songs_dir(ctx.inst)) }
         let dropped = win.take_dropped();
         // NXUX: song select loads now, so opening it doesn't hitch
         if osm_render::extras::nxux::on() {
@@ -598,7 +598,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if back_here {
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
-            if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&ctx.inst.join("Songs")); n_maps.set(count_maps()); set_info(&mut m) }
+            if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&osm_assets::songs_dir(ctx.inst)); n_maps.set(count_maps()); set_info(&mut m) }
             if menu_skin != skin_now() { menu_skin = skin_now(); if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
             let seamless = ctx.seamless.get();
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0, seamless);

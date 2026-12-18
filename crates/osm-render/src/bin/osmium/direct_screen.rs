@@ -139,7 +139,7 @@ pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sf
                 Event::Download(m) => ctx.start_row_download(win, m, false, false),
                 Event::ImportScan(src) => {
                     use osm_render::direct::Source;
-                    let (songs, have) = (ctx.inst.join("Songs"), library());
+                    let (songs, have) = (osm_assets::songs_dir(ctx.inst), library());
                     let (stable, lazer) = (stable.clone(), lazer.clone());
                     std::thread::spawn(move || {
                         let got = match (src, stable, lazer) {
@@ -167,7 +167,7 @@ pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sf
                         for (f, files, title) in jobs {
                             let progress = &mut |p| { let _ = tx.send(CopyMsg::Progress(src, f.clone(), p)); };
                             let r = match (src, &stable, &lazer, &files) {
-                                (Source::Stable, Some(st), _, _) => osm_render::direct::copy_stable_set(&st.join("Songs").join(&f), &inst, progress),
+                                (Source::Stable, Some(st), _, _) => osm_render::direct::copy_stable_set(&osm_render::direct::stable_songs(st).join(&f), &inst, progress),
                                 (Source::Lazer, _, Some(lz), Some(files)) => osm_render::direct::copy_lazer_set(lz, files, &f, &inst, progress),
                                 _ => Err(std::io::Error::other("install not found")),
                             };
@@ -198,7 +198,7 @@ pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sf
                         let _ = tx2.send(Got::BigThumb(id, b.and_then(|b| osm_assets::decode_jpeg(&b))));
                     });
                     let audio = match src {
-                        Source::Stable => stable.as_ref().and_then(|st| osm_assets::find_ci_name(&st.join("Songs").join(&set.folder), &set.audio)),
+                        Source::Stable => stable.as_ref().and_then(|st| osm_assets::find_ci_name(&osm_render::direct::stable_songs(st).join(&set.folder), &set.audio)),
                         Source::Lazer => lazer.as_ref().zip(lazer_files.get(&set.folder)).and_then(|(lz, f)| osm_render::direct::lazer_file(lz, f, &set.audio)),
                     };
                     let _ = tx.send(Got::Preview(id, audio, set.preview, true));

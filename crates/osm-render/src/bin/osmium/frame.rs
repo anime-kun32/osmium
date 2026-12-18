@@ -83,6 +83,9 @@ impl Ctx<'_> {
         if pick == Some("account-create") { self.dialog_pick.set(None); self.account.borrow_mut().show(now) }
         if pick == Some("account-reset") { self.dialog_pick.set(None); open_url(&format!("{}/home/password-reset", osm_render::bancho::web("osu"))) }
         if pick == Some("skin-preview") { self.dialog_pick.set(None); self.lib(LibOp::SkinPreview, win.get_size().1 as f32) }
+        // osmium's beatmap source
+        if let Some(p) = pick.filter(|p| p.starts_with("source:")) { self.dialog_pick.set(None); self.beatmap_source_picked(p) }
+        self.poll_beatmap_source(now, win.get_size().1 as f32);
         let mut o = self.opts.borrow_mut();
         // stable's Alt + wheel is bound above the options, chat, dialogs and online layers (`AltOverrides`), and the wheel over a volume
         // knob above everything (`Highest`): it's the volume's everywhere
@@ -181,8 +184,9 @@ impl Ctx<'_> {
         // the button shows the dialog over the panel (which stays open under it, like stable's)
         let clicked = o.take_clicked();
         if clicked.as_deref() == Some("options_input_keybindings") { kb.show(now) }
+        if clicked.as_deref() == Some("beatmap:source") { self.beatmap_source_dialog(&o) }
         if clicked.as_deref() == Some("intro:song") {
-            let maps = menu::scan_maps(&self.inst.join("Songs"));
+            let maps = menu::scan_maps(&osm_assets::songs_dir(self.inst));
             let list = maps.iter().map(|e| osm_render::jump_to::Map { sort_title: e.sort_title.clone(), title: e.sort_title.clone(), folder: e.path.parent().map(Path::to_path_buf).unwrap_or_default(),
                 file: e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), md5: String::new(), last_played: 0 }).collect();
             let mut ip = self.intro_pick.borrow_mut();

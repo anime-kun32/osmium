@@ -75,6 +75,16 @@ impl Cfg {
         if c.str("MyPcSucks").is_some_and(|v| v.trim().parse::<i32>() == Ok(1)) { for k in MY_PC_SUCKS_OFF { c.session.insert(k.into(), "0".into()); } }
         c
     }
+    /// Stable's Songs folder (`BeatmapDirectory`, separators made the platform's, no trailing one): "Songs" (the default) is the one in
+    /// this cfg's folder; any other value is used as it is (relative: to this cfg's folder), or, when no such folder exists, set back
+    /// to the default.
+    pub fn songs_folder(&mut self) -> PathBuf {
+        let sep = std::path::MAIN_SEPARATOR;
+        let v = self.str("BeatmapDirectory").unwrap_or("Songs").replace(['\\', '/'], &sep.to_string()).trim_end_matches(sep).to_string();
+        if v != "Songs" && self.dir.join(&v).is_dir() { return self.dir.join(v) }
+        if v != "Songs" { self.set("BeatmapDirectory", "Songs".into()) }
+        self.dir.join("Songs")
+    }
     fn put(&mut self, key: &str, v: String) { if self.vals.insert(key.to_string(), v).is_none() { self.order.push(key.to_string()) } }
     /// Writes both files: keys with a `_` go to `osu!.cfg`, the rest to `osu!.<user>.cfg` under
     /// the `head` comment lines (`ConfigManager_*`), CRLF, each through a temp file renamed over the old one. The volumes are the live values.
@@ -2029,6 +2039,23 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 mod tests {
     use super::{drop_row_motion, Canvas, Cmd, Face, Image, In, Kind, Options, Scroll, WHITE};
     use std::sync::Arc;
+
+    #[test]
+    fn songs_folder_follows_beatmap_directory() {
+        let dir = std::env::temp_dir().join(format!("osm-songs-folder-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Maps")).unwrap();
+        let mut c = super::Cfg { dir: dir.clone(), ..Default::default() };
+        assert_eq!(c.songs_folder(), dir.join("Songs"));
+        // relative to the cfg's folder, a trailing separator dropped; an absolute one as it is
+        c.set("BeatmapDirectory", "Maps/".into());
+        assert_eq!(c.songs_folder(), dir.join("Maps"));
+        c.set("BeatmapDirectory", dir.join("Maps").to_string_lossy().into_owned());
+        assert_eq!(c.songs_folder(), dir.join("Maps"));
+        // a folder that isn't there: back to the default, as stable sets it
+        c.set("BeatmapDirectory", "Gone".into());
+        assert_eq!((c.songs_folder(), c.str("BeatmapDirectory")), (dir.join("Songs"), Some("Songs")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn my_pc_sucks_turns_settings_off_for_the_session_only() {

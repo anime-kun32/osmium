@@ -578,7 +578,7 @@ pub(crate) fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect
                     ctx.notes.borrow_mut().show(&t, RED, 3000.0, None, now, h);
                     let maps: Vec<PathBuf> = sel.all.iter().flatten().filter(|x| x.path.parent() == Some(&dir)).map(|x| x.path.clone()).collect();
                     // a map right in the Songs folder: only its audio file goes
-                    if dir == ctx.inst.join("Songs") {
+                    if dir == osm_assets::songs_dir(ctx.inst) {
                         let audio = std::fs::read(&d.path).ok().and_then(|b| osm_beatmap::parse(&osm_beatmap::decode(&b)).general.get("AudioFilename").map(|a| dir.join(a.trim())));
                         if let Some(a) = audio { let _ = osm_assets::trash::send(&a); }
                         deleted.extend(maps.iter().cloned());

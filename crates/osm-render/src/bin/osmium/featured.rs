@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 /// What to queue when stable would: (set id, file name, title) — the title is the name without ".osz" from its first '-', trimmed.
 pub fn start(inst: &Path, have_maps: bool) -> Vec<(u32, String, String)> {
-    let entries = fs::read_dir(inst.join("Songs")).map_or(0, |d| d.count());
+    let entries = fs::read_dir(osm_assets::songs_dir(&inst)).map_or(0, |d| d.count());
     if have_maps || entries >= 6 { return vec![] }
     let seed = week_seed();
     let mut q = vec![];

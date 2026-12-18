@@ -110,7 +110,7 @@ fn fetch(url: &str, inst: &Path, set_id: u32, name: &str, size: u64, sh: &Shared
         Some(true)
     })();
     if got != Some(true) { let _ = fs::remove_file(&dl); return got.map(|_| Done::NotAvailable(set_id)) }
-    let songs = inst.join("Songs");
+    let songs = osm_assets::songs_dir(&inst);
     let dest = songs.join(name);
     if dest.exists() && fs::remove_file(&dest).is_err() { let _ = fs::remove_file(&dl); return Some(Done::NotWriteable) }
     let len = fs::metadata(&dl).ok()?.len();
@@ -152,7 +152,7 @@ fn queue_runs_two_in_order_and_skips_duplicates() {
 #[ignore]
 fn fetch_live() {
     let inst = std::env::temp_dir().join(format!("osm-dl-{}", std::process::id()));
-    let _ = fs::create_dir_all(inst.join("Songs"));
+    let _ = fs::create_dir_all(osm_assets::songs_dir(&inst));
     let got = fetch("https://mirror.hinamizawa.ai/api/v1/hinai/d/1011011n", &inst, 1011011, "1011011.osz", 0, &Shared::default());
     let ok = matches!(got, Some(Done::Ok)) && fs::metadata(inst.join("Songs/1011011.osz")).is_ok_and(|m| m.len() > 100);
     let _ = fs::remove_dir_all(&inst);

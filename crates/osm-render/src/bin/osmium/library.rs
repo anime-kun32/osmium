@@ -107,7 +107,7 @@ impl Ctx<'_> {
 
     pub(crate) fn watch_songs(&self, win: &Window, in_select: bool) {
         use osm_assets::import::Change;
-        let songs = self.inst.join("Songs");
+        let songs = osm_assets::songs_dir(self.inst);
         for c in self.watch.poll() {
             let flagged = match c {
                 Change::Root => !self.import_pending.replace(true),
@@ -143,7 +143,7 @@ impl Ctx<'_> {
             "osz" | "osz2" | "zip" => {
                 let mut to = Goto::Select;
                 for f in files {
-                    match import::take_package(&self.inst.join("Songs"), f, ext == "osz2") {
+                    match import::take_package(&osm_assets::songs_dir(self.inst), f, ext == "osz2") {
                         Ok(()) => self.import_pending.set(true),
                         // a failed move ends it (a message box in stable)
                         Err(e) => { let stop = matches!(e, Failure::Move(_)); failures.push(e); if stop { to = Goto::Stay; break } }
@@ -354,7 +354,7 @@ impl Ctx<'_> {
         let inst = self.inst.to_path_buf();
         let worker = std::thread::spawn(move || {
             let old = scan.map_or(old, |h| h.join().unwrap_or_default());
-            let songs = inst.join("Songs");
+            let songs = osm_assets::songs_dir(&inst);
             let line = |s: String| { let _ = tx.send(ImportMsg::Line(s)); };
             let stored = stored.unwrap_or_else(|| std::fs::read(inst.join("osu!.db")).ok().filter(|b| b.len() >= 8).map_or(0, |b| i32::from_le_bytes([b[4], b[5], b[6], b[7]])));
             let listing = || std::fs::read_dir(&songs).map(|r| r.flatten().map(|e| e.file_name()).collect::<std::collections::HashSet<_>>()).unwrap_or_default();
@@ -528,7 +528,7 @@ pub(crate) fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], delet
         list.insert(at, osm_db::Entry::New(Box::new(e)));
     }
     // a new database: Songs' folder + file count, as stable stores it after its first import
-    let folders = folders.unwrap_or_else(|| if b.is_empty() { std::fs::read_dir(inst.join("Songs")).map_or(0, |r| r.count() as i32) } else { db.folder_count }) - removed;
+    let folders = folders.unwrap_or_else(|| if b.is_empty() { std::fs::read_dir(osm_assets::songs_dir(&inst)).map_or(0, |r| r.count() as i32) } else { db.folder_count }) - removed;
     let out = osm_db::patch_osu_db(&b, &db, &list, folders);
     if out == b { return Ok(folders) }
     let tmp = inst.join("osu!.db.tmp");

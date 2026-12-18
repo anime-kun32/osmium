@@ -126,6 +126,56 @@ pub(crate) fn pick_colour() -> Result<Option<[u8; 3]>, ()> {
 #[cfg(target_os = "wasi")]
 pub(crate) fn pick_colour() -> Result<Option<[u8; 3]>, ()> { Err(()) }
 
+/// The system's folder picker titled `title`: the folder, None when cancelled; Err when there is no picker to run.
+#[cfg(windows)]
+pub(crate) fn pick_folder(title: &str) -> Result<Option<std::path::PathBuf>, ()> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::{ffi::c_void, ptr::null_mut};
+    #[repr(C)]
+    struct BrowseInfo { owner: *mut c_void, root: *mut c_void, display: *mut u16, title: *const u16, flags: u32, callback: *mut c_void, param: isize, image: i32 }
+    #[link(name = "shell32")]
+    extern "system" { fn SHBrowseForFolderW(b: *mut BrowseInfo) -> *mut c_void; fn SHGetPathFromIDListW(id: *const c_void, path: *mut u16) -> i32; }
+    #[link(name = "ole32")]
+    extern "system" { fn CoInitializeEx(reserved: *mut c_void, mode: u32) -> i32; fn CoTaskMemFree(p: *mut c_void); }
+    let title: Vec<u16> = std::ffi::OsStr::new(title).encode_wide().chain([0]).collect();
+    let (mut name, mut path) = ([0u16; 260], [0u16; 260]);
+    // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+    let mut b = BrowseInfo { owner: null_mut(), root: null_mut(), display: name.as_mut_ptr(), title: title.as_ptr(), flags: 0x1 | 0x40, callback: null_mut(), param: 0, image: 0 };
+    // SAFETY: the buffers outlive the modal call; the item list is freed once read. The dialog needs COM on this (picker) thread.
+    unsafe {
+        CoInitializeEx(null_mut(), 2);
+        let id = SHBrowseForFolderW(&mut b);
+        if id.is_null() { return Ok(None) }
+        let ok = SHGetPathFromIDListW(id, path.as_mut_ptr()) != 0;
+        CoTaskMemFree(id);
+        let len = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+        Ok(ok.then(|| std::ffi::OsString::from_wide(&path[..len]).into()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn pick_folder(title: &str) -> Result<Option<std::path::PathBuf>, ()> {
+    let script = format!("POSIX path of (choose folder with prompt \"{}\")", title.replace('\\', "\\\\").replace('"', "\\\""));
+    let out = std::process::Command::new("osascript").args(["-e", &script]).output().map_err(|_| ())?;
+    let p = String::from_utf8_lossy(&out.stdout).trim_end_matches(['\n', '/']).to_string();
+    Ok((out.status.success() && !p.is_empty()).then(|| p.into()))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "wasi")))]
+pub(crate) fn pick_folder(title: &str) -> Result<Option<std::path::PathBuf>, ()> {
+    use std::process::{Command, Stdio};
+    let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stderr(Stdio::null()).output();
+    let zenity = ["--file-selection", "--directory", "--title", title];
+    let kdialog = ["--title", title, "--getexistingdirectory"];
+    let tools = if portal_is_kde() { [("kdialog", &kdialog[..]), ("zenity", &zenity[..])] } else { [("zenity", &zenity[..]), ("kdialog", &kdialog[..])] };
+    let out = tools.iter().find_map(|(cmd, args)| run(cmd, args).ok()).ok_or(())?;
+    let p = String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
+    Ok((out.status.success() && !p.is_empty()).then(|| p.into()))
+}
+
+#[cfg(target_os = "wasi")]
+pub(crate) fn pick_folder(_title: &str) -> Result<Option<std::path::PathBuf>, ()> { Err(()) }
+
 /// The desktop's dialogs come from KDE's portal: the backend xdg-desktop-portal would use for the file chooser (the dialog portal).
 /// Its config (portals.conf(5): `<desktop>-portals.conf` for each XDG_CURRENT_DESKTOP entry, then `portals.conf`, in the user, system
 /// and data dirs) lists backends; one only counts when its installed `.portal` file implements the file chooser (Hyprland's

@@ -33,7 +33,7 @@ mod import;
 mod sources;
 /// The top bit of an osu!direct panel row id that is an Import tab set, not a download.
 pub const IMPORT_ROW: u64 = 1 << 63;
-pub use sources::{copy_lazer_set, copy_stable_set, lazer_file, scan_lazer, scan_stable, LazerFiles, LocalSet, Source};
+pub use sources::{copy_lazer_set, copy_stable_set, lazer_file, mirror_lazer, scan_lazer, scan_stable, stable_songs, LazerFiles, LocalSet, Source};
 
 /// A beatmap mirror osu!direct searches and downloads from instead of the bancho server (no login sent): its search endpoint
 /// (stable's `osu-search.php` answer format; `r=&q=&m=&p=` appended) and download prefix (`<set>`, `<set>n` without video, appended).

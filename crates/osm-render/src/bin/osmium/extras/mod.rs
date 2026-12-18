@@ -2,6 +2,7 @@
 //! and how osmium's own options are read from the cfg.
 pub mod addons;
 pub mod export;
+pub mod beatmap_source;
 pub mod lazer_intro;
 use super::options;
 
