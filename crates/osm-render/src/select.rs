@@ -795,7 +795,7 @@ pub struct SongSelect {
     text: HashMap<(Face, String, u32), Arc<Image>>,
     images: HashMap<PathBuf, Option<Arc<Image>>>,
     /// for the caller: missing thumbnails to download as (set id, cache file); the ones already asked for
-    pub thumb_requests: Vec<(i32, PathBuf)>, thumbs_asked: std::collections::HashSet<PathBuf>,
+    pub thumb_requests: Vec<(i32, PathBuf, Option<PathBuf>)>, thumbs_asked: std::collections::HashSet<PathBuf>,
     /// background shown (kept until the next one is decoded); the one being decoded off the game thread
     bg: Arc<Image>, bg_load: Option<(PathBuf, mpsc::Receiver<Option<Arc<Image>>>)>,
     /// the background replaced at `.1` (fading out under the new one); NaN = no swap yet
@@ -2471,7 +2471,7 @@ impl SongSelect {
         let loaded = if let (true, Some(file)) = (self.thumbs, &thumb) { let t = &mut p.thumb; if live { let gap = now - t[0];
             t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now;
             if t[1] >= if k.1.is_some() { 100.0 } else { 500.0 } && t[2].is_nan() {
-                if file.exists() { t[2] = now } else if self.thumbs_asked.insert(file.clone()) { self.thumb_requests.push((set_id, file.clone())) }
+                if file.exists() { t[2] = now } else if self.thumbs_asked.insert(file.clone()) { self.thumb_requests.push((set_id, file.clone(), d.bg.clone())) }
             } } t[2] } else { f64::NAN };
         if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
             // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) while collapsed; expanding switches

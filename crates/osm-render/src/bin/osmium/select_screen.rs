@@ -458,8 +458,10 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         }
         let cv = sel.draw(now, (w, h), &ctx.sprites());
         // missing panel thumbnails (stable's web sprite: b.ppy.sh/thumb/<set>l.jpg into Data/bt); renamed into place so a partial file is never read
-        for (set, path) in sel.thumb_requests.drain(..) {
+        // (osmium's beatmap source: from the source game first)
+        for (set, path, bg) in sel.thumb_requests.drain(..) {
             std::thread::spawn(move || {
+                if osm_render::extras::source_thumbs::fill(set, &path, bg.as_deref()) { return Some(()) }
                 let b = http_get(&format!("{}/thumb/{set}l.jpg", osm_render::bancho::web("b")))?;
                 let tmp = path.with_extension("part");
                 std::fs::create_dir_all(path.parent()?).and_then(|_| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, &path)).ok()

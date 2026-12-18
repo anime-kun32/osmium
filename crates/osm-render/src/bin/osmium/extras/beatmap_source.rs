@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 /// The Songs folder for this run: cfg `BeatmapSource` "stable" (`stable_dir`) / "lazer" (`lazer_dir`) when osmium's features are on
-/// and that source is there, else stable's `BeatmapDirectory`. A stable / lazer source's star ratings are read from its database.
+/// and that source is there, else stable's `BeatmapDirectory`. A stable / lazer source's star ratings are read from its database, its
+/// thumbnails from it too (`source_thumbs`).
 pub fn songs_dir(inst: &Path, cfg: &mut Cfg) -> PathBuf {
     use osm_render::extras::source_ratings;
     if osm_render::extras::enabled() {
@@ -16,7 +17,15 @@ pub fn songs_dir(inst: &Path, cfg: &mut Cfg) -> PathBuf {
             Some("lazer") => lazer_dir(inst),
             _ => None,
         };
-        if let Some((d, ratings)) = found { source_ratings::set(ratings); return d }
+        if let Some((d, ratings)) = found {
+            source_ratings::set(ratings);
+            // (stable's thumbnail cache: <install>/Data/bt)
+            osm_render::extras::source_thumbs::set(match cfg.str("BeatmapSource") {
+                Some("stable") => osm_render::extras::source_thumbs::Source::Stable(osm_assets::local::find_install().map(|i| i.join("Data").join("bt")).unwrap_or_default()),
+                _ => osm_render::extras::source_thumbs::Source::Lazer,
+            });
+            return d
+        }
     }
     cfg.songs_folder()
 }

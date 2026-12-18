@@ -67,6 +67,8 @@
 //!   the cfg's BeatmapDirectory only, as stable reads it (the button's "Custom folder..." sets that one) (game binary, `beatmap_source`)
 //! - with a stable / lazer beatmap source, star ratings read from that game's database and no background difficulty calculation (a mod
 //!   combination it lacks shows the nomod rating): song select's calculation (`source_ratings`, `select.rs`)
+//! - with a stable / lazer beatmap source, panel thumbnails from stable's `Data/bt` cache or made from the lazer map's background: downloaded
+//!   (`source_thumbs`, game binary's song select)
 //! - the Lazer mod (osu!(lazer)'s gameplay rules for osu! plays, `osm_beatmap::judge::lazer`): no mod slot, the bit dropped from the mods
 //!   (`modselect::normalize_in`, `set_mode`)
 //! - NXUX, osmium's interface refresh, and its option (cfg Nxux, off by default; the chat blurring what's behind it and Options' column see-through (only its sidebar keeps a background), a reset button at the right of each slider / dropdown in Options, the panel, its sidebar and back button staying in place behind the screen, uncovered as it swings open (faster: 0.18 a 60 Hz frame instead of 0.1), instead of the panel being revealed (the first open too, without stable's scroll in from above) over a darkened screen turned on a hinge at its right edge (left side back) until its left edge is 30 units clear of the panel's right edge, with a 30-unit gap at its right and its right edge 85 units short of the top and bottom and a soft drop shadow and a reflection under it fading out downward, (not itself darkened), over the screen's background image (the whole screen where it isn't known) heavily blurred and darkened, which takes the mouse and closes the panel on a click, no back button in Options (ESC or a click beside the panel closes it), the search header blurring what scrolls under it, the main menu's top / bottom bars as gradients fading inward, the buttons appearing one after another, turning in from behind the cookie in 3D on OutElastic over 800 ms (its bounce at 0.35, without its last one) in strong perspective with no fade-in, the cookie leaning away from where it slides out when clicked (by its speed), its slide out overshooting a little and settling back (as long as the buttons' turn, 360 ms), its slide back and the buttons' hover-lost (their slide back and their hovered texture fading out together) on a smoother OutQuint): stable's interface (`nxux`, `options.rs`); title screen to song select without a fade: the cookie flies to its corner, the bars slide in and lazer's background move (with stable's parallax; both screens' backgrounds enlarged a little, as lazer's), all reversed on Back, with the title screen's own interface (bars, music controls, user panel, tip) fading in under song select's as it goes
@@ -84,6 +86,7 @@ pub mod intro_triangles;
 pub mod intro_welcome;
 pub mod nxux;
 pub mod source_ratings;
+pub mod source_thumbs;
 
 /// Stable's supporter-only skin parts (the skin's `menu-background.jpg`, `welcome_text`, "welcome" / "seeya" voices, menu visualiser
 /// `MenuGlow`): osmium gives them to everyone; with `extras` off only a signed-in supporter gets them, as in stable (permission 4).
