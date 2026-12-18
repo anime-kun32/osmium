@@ -43,7 +43,7 @@ pub(crate) fn close_options(ctx: &Ctx) {
 pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) -> Option<PathBuf> {
     close_options(ctx);
     win.set_title("osu!");
-    let mut maps = menu::scan_maps(ctx.inst);
+    let mut maps = ctx.menu_maps();
     let had_maps = !maps.is_empty();
     let skin = ctx.skin();
     if ctx.menu_bg.get() == 0 { ctx.menu_bg.set(rng().next_range(1, 8) as u32) }
@@ -185,6 +185,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let mut multi_next = false;
     // reopened after a play: song select stays on the map just played; opened from the menu: a random map
     let mut after_play = back_to.is_some();
+    let mut straight_to_select = back_to.is_some();
     // the intro's music starts with its transition (below)
     let mut engine = if intro { None } else { track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0)) };
     // stable's transition waits until 5 frames have been rendered (checked at once, then every 50 ms); until then the black cover shows
@@ -252,280 +253,283 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if let Some(p) = m.cursor_warp(now, (w, h)) { win.set_mouse_pos(p) }
         ctx.watch_songs(win, false);
         // the background import finished: its new maps can play here (stable's menu picks from the live list)
-        if ctx.poll_import(win, None) { maps = menu::scan_maps(ctx.inst) }
-        let dropped = win.take_dropped();
-        // NXUX: song select loads now, so opening it doesn't hitch
-        if osm_render::extras::nxux::on() {
-            ctx.preload_select_now();
-            // (and the playing map's background, so the switch slides straight into it)
-            if let Some((t, b)) = track.as_ref().and_then(|t| Some((t, t.bm.background.as_ref()?))) {
-                let dir = t.path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
-                let want = dir.join(b);
-                if ctx.nxux_bg.borrow().as_ref().is_none_or(|l| l.0 != want) {
-                    let p = want.clone();
-                    *ctx.nxux_bg.borrow_mut() = Some((want, std::thread::spawn(move || osm_render::select::load_background(Some(&dir), &p))));
+        if ctx.poll_import(win, None) { maps = ctx.menu_maps() }
+        // back from a play: straight on to song select (stable's Player changes to SelectPlay itself), the menu doesn't run
+        if !std::mem::take(&mut straight_to_select) {
+            let dropped = win.take_dropped();
+            // NXUX: song select loads now, so opening it doesn't hitch
+            if osm_render::extras::nxux::on() {
+                ctx.preload_select_now();
+                // (and the playing map's background, so the switch slides straight into it)
+                if let Some((t, b)) = track.as_ref().and_then(|t| Some((t, t.bm.background.as_ref()?))) {
+                    let dir = t.path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                    let want = dir.join(b);
+                    if ctx.nxux_bg.borrow().as_ref().is_none_or(|l| l.0 != want) {
+                        let p = want.clone();
+                        *ctx.nxux_bg.borrow_mut() = Some((want, std::thread::spawn(move || osm_render::select::load_background(Some(&dir), &p))));
+                    }
                 }
             }
-        }
-        let goto = ctx.open_files(win, &dropped, Screen::Menu);
-        if goto == Goto::Select && !ctx.fading_out() { to_select(&m, now, (w, h)) }
-        // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file
-        // whose mode replaces it (song select here; it arrives as a drop on the first frame) means no downloads
-        ctx.featured.get_or_init(|| if goto != Goto::Select && osm_render::direct::available() {
-            for (id, name, title) in featured::start(ctx.inst, had_maps) { ctx.downloads.borrow_mut().add(id, &name, &title, false, 0); }
-        });
-        let mouse = win.get_mouse_pos();
-        ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
-        ctx.screen.set(Screen::Menu);
-        ctx.menu_idle.set(m.idle());
-        ctx.menu_dialog.set(jump.taking_input());
-        let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
-        // a reload (stable's re-entry of the mode): out and back in, like coming back from song select
-        if ctx.reload.take() && !ctx.fading_out() { reload_menu = true; ctx.fade_out(false) }
-        // a skin preview's play (stable's mode change to Play)
-        if ctx.preview_play.borrow().is_some() && !ctx.fading_out() { ctx.fade_out(false) }
-        // the offset wizard (a mode of its own), with the menu's track
-        if ctx.offset_wizard.take() && !ctx.fading_out() && wizard_ready(ctx, track.as_ref(), win.get_size().1 as f32) { wizard_next = true; ctx.fade_out(false) }
-        if ctx.faded() { if let Some(p) = ctx.preview_play.take() { return Some(p) } }
-        // the language changed (stable reloads the menu): its texts, and the online image starts over (a new tip under the old image
-        // would overlap it; the reloaded image fades the tip out again)
-        if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { set_info(&mut m); m.set_tip(menu_tip(ctx), now); m.clear_banners(); banners.reset(now) }
-        let down = win.mouse_buttons();
-        let mut keys = vec![];
-        for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),
-            (Key::KeyV, 'v'), (Key::KeyR, 'r'), (Key::KeyJ, 'j'), (Key::KeyD, 'd'), (Key::ArrowLeft, '\u{2190}'), (Key::ArrowRight, '\u{2192}'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'),
-            (Key::F3, '\u{F003}'), (Key::F4, '\u{F004}'), (Key::F5, '\u{F005}'), (Key::F6, '\u{F006}'), (Key::KeyF, 'f'), (Key::KeyM, 'm'), (Key::KeyB, 'b')] { if win.is_key_pressed(k) { keys.push(c) } }
-        keys.extend(std::iter::repeat_n(menu::ANY_KEY, win.xna_keys().1.len()));
-        ctx.alt_enter(win);
-        // arrows the volume overlay used are not track changes
-        if taken.keys { keys.retain(|c| !"\u{2190}\u{2192}".contains(*c)) }
-        if ctx.opts_took.get() { keys.clear() }
-        let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
-        // stable's audio clock offset for the menu track (the universal offset can change in the options at any time)
-        refresh_track_offset(&mut track, &ctx.sets.borrow(), &mut track_offsets, &ctx.opts.borrow().cfg);
-        let len_ms = track.as_ref().map_or(0.0, |t| t.music.len_ms());
-        let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused, level: (ctx.music_k.get() / 100.0) as f32 };
-        // while fading out to song select the menu runs on without input
-        if ctx.fading_out() { keys.clear() }
-        // the Jump To window takes the input; stable passes its keys to the music controls first (the menu's music keys)
-        if ctx.fading_out() { jump.close(now) }
-        if jump.active() {
-            let free = |k: Key| !taken.keys && !ctx.opts_took.get() && win.is_key_pressed(k);
-            let ji = osm_render::jump_to::In { mouse: if taken.mouse { (-1e4, -1e4) } else { mouse }, buttons: if taken.mouse { 0 } else { down }, wheel: if taken.wheel { 0.0 } else { win.wheel() },
-                edits: if taken.keys || ctx.opts_took.get() { &[] } else { win.edits() }, up: free(Key::ArrowUp), down: free(Key::ArrowDown),
-                enter: free(Key::Enter) || free(Key::NumpadEnter), escape: free(Key::Escape) };
-            let cur = (!maps.is_empty()).then_some(idx);
-            play(&jump.update(now, &ji, cur, (w, h)));
-            jump_events.extend(jump.take_events());
-            keys.retain(|c| "zxcvrj\u{2190}\u{2192}\u{F001}\u{F002}\u{F003}\u{F004}\u{F005}\u{F006}".contains(*c));
-        }
-        m.music_over_dialog = jump.taking_input();
-        // (the Exit button forces the prompt while the chat is open)
-        m.confirm_exit = ctx.exit_needs_confirm(ctx.chat.borrow().visible());
-        m.connected = ctx.online.borrow().connected;
-        m.snow_on = ctx.opts.borrow().cfg.bool("MenuSnow", false);
-        m.parallax_on = ctx.opts.borrow().cfg.bool("MenuParallax", true);
-        let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out() || jump.taking_input() || !win.mouse_inside());
-        play(&sounds);
-        if std::mem::take(&mut close) { if ctx.exit_needs_confirm(false) { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
-        if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
-        // a restart (CompatibilityContext) exits first
-        if ctx.restart.get() && m.exit_progress(now).is_none() { play(&m.exit(now)) }
-        if m.exit_progress(now).is_some() { ctx.mark_exit() }
-        let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-        if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
-        if let Some(k) = m.perm_tooltip() { let text = ctx.opts.borrow().l(k); ctx.tip.borrow_mut().set(Some(&text), cnow) }
-        let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
-        // random track: not the playing song's title, with its audio file (up to 100 re-rolls)
-        let cur_title = track.as_ref().map(|t| { let m = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default();
-            menu::sort_title(&m("Artist"), &m("Title"), &t.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())) });
-        // while the Jump To window is open, random picks come from its rows (stable's play pool)
-        let pool = jump.pool();
-        let random = |_cur: usize| if pool.is_empty() { random_song(maps.len(), |r| cur_title.as_ref() == Some(&maps[r].sort_title) || !maps[r].audio) }
-            else { pool[random_in_pool(pool.len(), |k| cur_title.as_ref() == Some(&maps[pool[k]].sort_title) || !maps[pool[k]].audio)] };
-        let mut next_track = None;
-        for e in std::mem::take(&mut jump_events) {
-            use osm_render::jump_to::Event;
-            match e {
-                // the pick becomes the current map; stable then asks for a random song from the pool without forcing it (the draws
-                // happen, the current map stays) and loads its music, continuing it when it's already playing, then pushes it on the history
-                Event::Select { map, play } => if play {
-                    let title = maps.get(map).map(|e| e.sort_title.clone());
-                    random_in_pool(pool.len(), |k| title.as_ref() == Some(&maps[pool[k]].sort_title) || !maps[pool[k]].audio);
-                    let same = maps.get(map).zip(track.as_ref()).is_some_and(|(e, t)| e.path.parent() == t.path.parent());
-                    if same { idx = map } else { next_track = Some(map) }
-                    back.push(map);
-                } else { idx = map }
-                Event::Closed { selected } => if selected { user_stopped = false }
-                Event::Reset => {}
+            let goto = ctx.open_files(win, &dropped, Screen::Menu);
+            if goto == Goto::Select && !ctx.fading_out() { to_select(&m, now, (w, h)) }
+            // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file
+            // whose mode replaces it (song select here; it arrives as a drop on the first frame) means no downloads
+            ctx.featured.get_or_init(|| if goto != Goto::Select && osm_render::direct::available() {
+                for (id, name, title) in featured::start(ctx.inst, had_maps) { ctx.downloads.borrow_mut().add(id, &name, &title, false, 0); }
+            });
+            let mouse = win.get_mouse_pos();
+            ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
+            ctx.screen.set(Screen::Menu);
+            ctx.menu_idle.set(m.idle());
+            ctx.menu_dialog.set(jump.taking_input());
+            let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
+            // a reload (stable's re-entry of the mode): out and back in, like coming back from song select
+            if ctx.reload.take() && !ctx.fading_out() { reload_menu = true; ctx.fade_out(false) }
+            // a skin preview's play (stable's mode change to Play)
+            if ctx.preview_play.borrow().is_some() && !ctx.fading_out() { ctx.fade_out(false) }
+            // the offset wizard (a mode of its own), with the menu's track
+            if ctx.offset_wizard.take() && !ctx.fading_out() && wizard_ready(ctx, track.as_ref(), win.get_size().1 as f32) { wizard_next = true; ctx.fade_out(false) }
+            if ctx.faded() { if let Some(p) = ctx.preview_play.take() { return Some(p) } }
+            // the language changed (stable reloads the menu): its texts, and the online image starts over (a new tip under the old image
+            // would overlap it; the reloaded image fades the tip out again)
+            if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { set_info(&mut m); m.set_tip(menu_tip(ctx), now); m.clear_banners(); banners.reset(now) }
+            let down = win.mouse_buttons();
+            let mut keys = vec![];
+            for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),
+                (Key::KeyV, 'v'), (Key::KeyR, 'r'), (Key::KeyJ, 'j'), (Key::KeyD, 'd'), (Key::ArrowLeft, '\u{2190}'), (Key::ArrowRight, '\u{2192}'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'),
+                (Key::F3, '\u{F003}'), (Key::F4, '\u{F004}'), (Key::F5, '\u{F005}'), (Key::F6, '\u{F006}'), (Key::KeyF, 'f'), (Key::KeyM, 'm'), (Key::KeyB, 'b')] { if win.is_key_pressed(k) { keys.push(c) } }
+            keys.extend(std::iter::repeat_n(menu::ANY_KEY, win.xna_keys().1.len()));
+            ctx.alt_enter(win);
+            // arrows the volume overlay used are not track changes
+            if taken.keys { keys.retain(|c| !"\u{2190}\u{2192}".contains(*c)) }
+            if ctx.opts_took.get() { keys.clear() }
+            let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
+            // stable's audio clock offset for the menu track (the universal offset can change in the options at any time)
+            refresh_track_offset(&mut track, &ctx.sets.borrow(), &mut track_offsets, &ctx.opts.borrow().cfg);
+            let len_ms = track.as_ref().map_or(0.0, |t| t.music.len_ms());
+            let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused, level: (ctx.music_k.get() / 100.0) as f32 };
+            // while fading out to song select the menu runs on without input
+            if ctx.fading_out() { keys.clear() }
+            // the Jump To window takes the input; stable passes its keys to the music controls first (the menu's music keys)
+            if ctx.fading_out() { jump.close(now) }
+            if jump.active() {
+                let free = |k: Key| !taken.keys && !ctx.opts_took.get() && win.is_key_pressed(k);
+                let ji = osm_render::jump_to::In { mouse: if taken.mouse { (-1e4, -1e4) } else { mouse }, buttons: if taken.mouse { 0 } else { down }, wheel: if taken.wheel { 0.0 } else { win.wheel() },
+                    edits: if taken.keys || ctx.opts_took.get() { &[] } else { win.edits() }, up: free(Key::ArrowUp), down: free(Key::ArrowDown),
+                    enter: free(Key::Enter) || free(Key::NumpadEnter), escape: free(Key::Escape) };
+                let cur = (!maps.is_empty()).then_some(idx);
+                play(&jump.update(now, &ji, cur, (w, h)));
+                jump_events.extend(jump.take_events());
+                keys.retain(|c| "zxcvrj\u{2190}\u{2192}\u{F001}\u{F002}\u{F003}\u{F004}\u{F005}\u{F006}".contains(*c));
             }
-        }
-        use osm_render::music::Music;
-        match action {
-            // Solo: song select once the screen faded to black
-            // (NXUX: at once, song select animating in over the menu instead)
-            menu::Action::Solo => to_select(&m, now, win.get_size()),
-            // stable's SelectEdit: song select whose pick opens the editor
-            menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
-            menu::Action::ToggleFps => { let mut o = ctx.opts.borrow_mut(); let on = o.cfg.bool("FpsCounter", false); o.cfg.set("FpsCounter", if on { "0" } else { "1" }.into()) }
-            menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
-            // stable's `multiplayer_OnClick`: the lobby when connected, else a centre message
-            menu::Action::Multiplayer => if !ctx.online.borrow().connected {
-                let t = ctx.opts.borrow().l("Lobby_Bancho_Fail");
-                ctx.notice.borrow_mut().show(&t, 3000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, h as f32);
-            } else if !ctx.fading_out() {
+            m.music_over_dialog = jump.taking_input();
+            // (the Exit button forces the prompt while the chat is open)
+            m.confirm_exit = ctx.exit_needs_confirm(ctx.chat.borrow().visible());
+            m.connected = ctx.online.borrow().connected;
+            m.snow_on = ctx.opts.borrow().cfg.bool("MenuSnow", false);
+            m.parallax_on = ctx.opts.borrow().cfg.bool("MenuParallax", true);
+            let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out() || jump.taking_input() || !win.mouse_inside());
+            play(&sounds);
+            if std::mem::take(&mut close) { if ctx.exit_needs_confirm(false) { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
+            if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
+            // a restart (CompatibilityContext) exits first
+            if ctx.restart.get() && m.exit_progress(now).is_none() { play(&m.exit(now)) }
+            if m.exit_progress(now).is_some() { ctx.mark_exit() }
+            let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+            if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
+            if let Some(k) = m.perm_tooltip() { let text = ctx.opts.borrow().l(k); ctx.tip.borrow_mut().set(Some(&text), cnow) }
+            let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
+            // random track: not the playing song's title, with its audio file (up to 100 re-rolls)
+            let cur_title = track.as_ref().map(|t| { let m = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default();
+                menu::sort_title(&m("Artist"), &m("Title"), &t.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())) });
+            // while the Jump To window is open, random picks come from its rows (stable's play pool)
+            let pool = jump.pool();
+            let random = |_cur: usize| if pool.is_empty() { random_song(maps.len(), |r| cur_title.as_ref() == Some(&maps[r].sort_title) || !maps[r].audio) }
+                else { pool[random_in_pool(pool.len(), |k| cur_title.as_ref() == Some(&maps[pool[k]].sort_title) || !maps[pool[k]].audio)] };
+            let mut next_track = None;
+            for e in std::mem::take(&mut jump_events) {
+                use osm_render::jump_to::Event;
+                match e {
+                    // the pick becomes the current map; stable then asks for a random song from the pool without forcing it (the draws
+                    // happen, the current map stays) and loads its music, continuing it when it's already playing, then pushes it on the history
+                    Event::Select { map, play } => if play {
+                        let title = maps.get(map).map(|e| e.sort_title.clone());
+                        random_in_pool(pool.len(), |k| title.as_ref() == Some(&maps[pool[k]].sort_title) || !maps[pool[k]].audio);
+                        let same = maps.get(map).zip(track.as_ref()).is_some_and(|(e, t)| e.path.parent() == t.path.parent());
+                        if same { idx = map } else { next_track = Some(map) }
+                        back.push(map);
+                    } else { idx = map }
+                    Event::Closed { selected } => if selected { user_stopped = false }
+                    Event::Reset => {}
+                }
+            }
+            use osm_render::music::Music;
+            match action {
+                // Solo: song select once the screen faded to black
+                // (NXUX: at once, song select animating in over the menu instead)
+                menu::Action::Solo => to_select(&m, now, win.get_size()),
+                // stable's SelectEdit: song select whose pick opens the editor
+                menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
+                menu::Action::ToggleFps => { let mut o = ctx.opts.borrow_mut(); let on = o.cfg.bool("FpsCounter", false); o.cfg.set("FpsCounter", if on { "0" } else { "1" }.into()) }
+                menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
+                // stable's `multiplayer_OnClick`: the lobby when connected, else a centre message
+                menu::Action::Multiplayer => if !ctx.online.borrow().connected {
+                    let t = ctx.opts.borrow().l("Lobby_Bancho_Fail");
+                    ctx.notice.borrow_mut().show(&t, 3000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, h as f32);
+                } else if !ctx.fading_out() {
+                    multi_next = true;
+                    ctx.multi_chat_open.set(ctx.chat.borrow().visible());
+                    *ctx.multi_map.borrow_mut() = track.as_ref().map(|t| t.path.clone());
+                    ctx.fade_out(false)
+                },
+                menu::Action::Exit => {}
+                menu::Action::NotImplemented => ctx.not_implemented(h as f32),
+                menu::Action::User => ctx.user_panel(true),
+                // stable opens the server's website
+                menu::Action::Banner => if !ctx.chat.borrow().visible() { if let Some(u) = m.banner_clicked(now) { open_url(&u) } },
+                menu::Action::Copyright => if !ctx.chat.borrow().visible() { open_url(&if osm_render::extras::enabled() { "https://github.com/nmac101/osmium".to_string() } else { format!("{}/", osm_render::bancho::web("osu")) }) },
+                // One prompt at a time; the text is hard-coded English in stable
+                menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
+                // the Options action only opens; the panel runs on the ctx clock, not the menu's
+                menu::Action::Options => ctx.opts.borrow_mut().open(ctx.t0.elapsed().as_secs_f64() * 1000.0),
+                // the music control handlers
+                menu::Action::Music(Music::Next) => {
+                    notice(">> Next");
+                    back.push(idx);
+                    next_track = Some(fwd.pop().unwrap_or_else(|| random(idx)));
+                }
+                menu::Action::Music(Music::Random) => { back.push(idx); next_track = Some(random(idx)) }
+                menu::Action::Music(Music::Prev) => {
+                    notice("<< Prev");
+                    next_track = Some(match back.pop() { Some(b) => { fwd.push(idx); b } None => idx });
+                }
+                // Play: unpause, else restart the track
+                menu::Action::Music(Music::Play) => {
+                    notice("Play");
+                    if let Some(mut e) = engine.take() { e.stop() }
+                    let from = if paused && !user_stopped { resume_at } else { 0.0 };
+                    engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), from));
+                    (paused, user_stopped) = (false, false);
+                }
+                menu::Action::Music(Music::Pause) => {
+                    notice(if paused { "Unpause" } else { "Pause" });
+                    if let Some(mut e) = engine.take() { resume_at = song_ms; e.stop(); paused = true }
+                    else if let Some(t) = &track { engine = Some(osm_audio::Engine::start(Some(t.music.clone()), resume_at)); paused = false }
+                    user_stopped = paused;
+                }
+                menu::Action::Music(Music::Stop) => {
+                    notice("Stop Playing");
+                    if let Some(mut e) = engine.take() { e.stop() }
+                    (resume_at, paused, user_stopped) = (0.0, true, true);
+                }
+                menu::Action::Music(Music::Seek(f)) => {
+                    let to = f as f64 * len_ms;
+                    if let Some(mut e) = engine.take() { e.stop(); engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), to)) } else { resume_at = to }
+                }
+                menu::Action::Music(Music::Info { permanent }) => {
+                    notice(&format!("Song Info will be {}", if permanent { "permanently displayed." } else { "temporarily displayed." }));
+                    ctx.opts.borrow_mut().cfg.set("PermanentSongInfo", if permanent { "1".into() } else { "0".into() });
+                    if let Some(t) = &track { m.now_playing(np(t), now) }
+                }
+                menu::Action::Music(Music::Jump) => if jump.taking_input() { jump.close(now) } else if !maps.is_empty() {
+                    play(&["click-short-confirm"]);
+                    close_options(ctx);
+                    let unicode = show_unicode(&ctx.opts.borrow().cfg);
+                    let sets = ctx.sets.borrow();
+                    let by_path: std::collections::HashMap<&Path, &osm_render::select::Diff> = sets.iter().flatten().map(|d| (d.path.as_path(), d)).collect();
+                    let list = maps.iter().map(|e| {
+                        let d = by_path.get(e.path.as_path());
+                        let title = d.filter(|d| unicode && !d.artist_unicode.is_empty() && !d.title_unicode.is_empty()).map_or_else(|| e.sort_title.clone(), |d| format!("{} - {}", d.artist_unicode, d.title_unicode));
+                        osm_render::jump_to::Map { sort_title: e.sort_title.clone(), title, folder: e.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                            file: e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), md5: d.map_or(String::new(), |d| d.md5.clone()), last_played: d.map_or(0, |d| d.last_played) }
+                    }).collect();
+                    let collections = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok()).map(|c| c.1).unwrap_or_default();
+                    jump.show(now, list, collections, Some(idx), w as f32 / (h as f32 / 480.0), ctx.opts.borrow().strings());
+                }
+                menu::Action::Music(Music::None) => {}
+                menu::Action::None => {}
+            }
+            // the track ended (not after a user stop): a random one
+            // (the Welcome intro's theme loops)
+            if welcome_theme && welcome && engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms >= len_ms {
+                if let Some(mut e) = engine.take() { e.stop() }
+                engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
+            } else if !(welcome_theme && welcome) && engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
+            if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
+            // 800 ms after the intro's cover lifted, still in the menu, signed out and the options closed: the sign-in panel (not offline)
+            // (a file dropped on the welcome sequence leaves the menu: the next screen takes input)
+            ctx.no_input.set(!m.handles_input(now) && !ctx.fading_out());
+            if m.take_login_due(now) && !osm_render::bancho::offline() && !ctx.opts.borrow().is_open() && !ctx.opts.borrow().has_login() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+            #[cfg(target_os = "wasi")]
+            if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {
+                let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+                ctx.notes.borrow_mut().show("osmium! seems to be running under WebGL. Consider switching to a WebGPU-compatible browser for the best experience.", [255, 165, 0], 10000.0, None, now, h);
+            }
+            if let Some(n) = next_track {
+                idx = n % maps.len().max(1);
+                if let Some(mut e) = engine.take() { e.stop() }
+                if let Some(e) = maps.get(idx) { loader.request(&e.path, false) }
+                (paused, user_stopped) = (false, false);
+            }
+            // an intro track picked in the options: played as a Jump To pick, from where the intro starts it
+            let intro_pick = ctx.intro_play.take();
+            match intro_pick {
+                Some((Some(song), at)) => {
+                    back.push(idx);
+                    idx = maps.iter().position(|e| e.path == song).unwrap_or(idx);
+                    if let Some(mut e) = engine.take() { e.stop() }
+                    loader.request(&song, false);
+                    loader.resume = Some((at.max(0.0), false));
+                    (paused, user_stopped) = (false, false);
+                }
+                // reset: the Triangles intro's own track from its start (it isn't in the library, so the current map stays)
+                Some((None, _)) => if let Some(t) = lazer_intro::triangles_track(ctx.inst) {
+                    if let Some(mut e) = engine.take() { e.stop() }
+                    engine = Some(osm_audio::Engine::start(Some(t.music.clone()), 0.0));
+                    m.now_playing(np(&t), now);
+                    (track, welcome, lazer_fade, paused, user_stopped) = (Some(t), false, None, false, false);
+                }
+                None => {}
+            }
+            // (not on the way to song select: a play's track loaded that fast is song select's to start, with its level drop / fade-in)
+            if let Some((t, at, _)) = if open_select { None } else { loader.poll() } {
+                if let Some(mut e) = engine.take() { e.stop() }
+                track = t;
+                welcome = false;
+                // (lazer's intro start: the preview point, or 40 % in without one, less 2600 ms)
+                let at = match (&track, lazer_fade) {
+                    (Some(t), Some(f)) if f.is_infinite() => {
+                        lazer_fade = Some(now);
+                        let len = t.music.len_ms();
+                        (if (0.0..=len).contains(&t.preview_ms) { t.preview_ms } else { 0.4 * len } - 2600.0).clamp(0.0, len)
+                    }
+                    _ => { lazer_fade = None; at }
+                };
+                engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
+                (paused, user_stopped) = (false, false);
+                if let Some(t) = &track { m.now_playing(np(t), now) }
+                if ctx.t0.elapsed().as_secs_f64() > 5.0 { next_bg(&mut m, now) }
+            }
+            // list in: shows the first seasonal background; a downloaded image fades in, an unusable one re-picks
+            let ev = ctx.seasonal.borrow_mut().poll();
+            match ev {
+                seasonal::Event::ListIn => { let (_, img) = ctx.seasonal.borrow_mut().show(&bg_dir, m.online_bg_pending(now)); if let Some(i) = img { m.set_bg(Arc::new(i), true, now) } }
+                seasonal::Event::Loaded(Some(i)) => m.set_bg(Arc::new(i), true, now),
+                seasonal::Event::Loaded(None) => next_bg(&mut m, now),
+                seasonal::Event::None => {}
+            }
+            banners.update(&mut m, now, &banner_dir, ctx.hires.get());
+            // the options dropdown re-picks
+            if seasonal_mode() != last_seasonal { last_seasonal = seasonal_mode(); next_bg(&mut m, now) }
+            // the beatmap dialog's "Go to map" (the dialog outlives osu!direct): song select with that map
+            if ctx.goto_set.get().is_some() && !ctx.fading_out() && !direct_next { ctx.fade_out(false) }
+            // a match joined from outside multiplayer (an invite, Discord): its setup
+            if ctx.multi_join.get() && !ctx.fading_out() && !multi_next {
                 multi_next = true;
                 ctx.multi_chat_open.set(ctx.chat.borrow().visible());
                 *ctx.multi_map.borrow_mut() = track.as_ref().map(|t| t.path.clone());
-                ctx.fade_out(false)
-            },
-            menu::Action::Exit => {}
-            menu::Action::NotImplemented => ctx.not_implemented(h as f32),
-            menu::Action::User => ctx.user_panel(true),
-            // stable opens the server's website
-            menu::Action::Banner => if !ctx.chat.borrow().visible() { if let Some(u) = m.banner_clicked(now) { open_url(&u) } },
-            menu::Action::Copyright => if !ctx.chat.borrow().visible() { open_url(&if osm_render::extras::enabled() { "https://github.com/nmac101/osmium".to_string() } else { format!("{}/", osm_render::bancho::web("osu")) }) },
-            // One prompt at a time; the text is hard-coded English in stable
-            menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
-            // the Options action only opens; the panel runs on the ctx clock, not the menu's
-            menu::Action::Options => ctx.opts.borrow_mut().open(ctx.t0.elapsed().as_secs_f64() * 1000.0),
-            // the music control handlers
-            menu::Action::Music(Music::Next) => {
-                notice(">> Next");
-                back.push(idx);
-                next_track = Some(fwd.pop().unwrap_or_else(|| random(idx)));
+                ctx.fade_out(false);
             }
-            menu::Action::Music(Music::Random) => { back.push(idx); next_track = Some(random(idx)) }
-            menu::Action::Music(Music::Prev) => {
-                notice("<< Prev");
-                next_track = Some(match back.pop() { Some(b) => { fwd.push(idx); b } None => idx });
-            }
-            // Play: unpause, else restart the track
-            menu::Action::Music(Music::Play) => {
-                notice("Play");
-                if let Some(mut e) = engine.take() { e.stop() }
-                let from = if paused && !user_stopped { resume_at } else { 0.0 };
-                engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), from));
-                (paused, user_stopped) = (false, false);
-            }
-            menu::Action::Music(Music::Pause) => {
-                notice(if paused { "Unpause" } else { "Pause" });
-                if let Some(mut e) = engine.take() { resume_at = song_ms; e.stop(); paused = true }
-                else if let Some(t) = &track { engine = Some(osm_audio::Engine::start(Some(t.music.clone()), resume_at)); paused = false }
-                user_stopped = paused;
-            }
-            menu::Action::Music(Music::Stop) => {
-                notice("Stop Playing");
-                if let Some(mut e) = engine.take() { e.stop() }
-                (resume_at, paused, user_stopped) = (0.0, true, true);
-            }
-            menu::Action::Music(Music::Seek(f)) => {
-                let to = f as f64 * len_ms;
-                if let Some(mut e) = engine.take() { e.stop(); engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), to)) } else { resume_at = to }
-            }
-            menu::Action::Music(Music::Info { permanent }) => {
-                notice(&format!("Song Info will be {}", if permanent { "permanently displayed." } else { "temporarily displayed." }));
-                ctx.opts.borrow_mut().cfg.set("PermanentSongInfo", if permanent { "1".into() } else { "0".into() });
-                if let Some(t) = &track { m.now_playing(np(t), now) }
-            }
-            menu::Action::Music(Music::Jump) => if jump.taking_input() { jump.close(now) } else if !maps.is_empty() {
-                play(&["click-short-confirm"]);
-                close_options(ctx);
-                let unicode = show_unicode(&ctx.opts.borrow().cfg);
-                let sets = ctx.sets.borrow();
-                let by_path: std::collections::HashMap<&Path, &osm_render::select::Diff> = sets.iter().flatten().map(|d| (d.path.as_path(), d)).collect();
-                let list = maps.iter().map(|e| {
-                    let d = by_path.get(e.path.as_path());
-                    let title = d.filter(|d| unicode && !d.artist_unicode.is_empty() && !d.title_unicode.is_empty()).map_or_else(|| e.sort_title.clone(), |d| format!("{} - {}", d.artist_unicode, d.title_unicode));
-                    osm_render::jump_to::Map { sort_title: e.sort_title.clone(), title, folder: e.path.parent().map(Path::to_path_buf).unwrap_or_default(),
-                        file: e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), md5: d.map_or(String::new(), |d| d.md5.clone()), last_played: d.map_or(0, |d| d.last_played) }
-                }).collect();
-                let collections = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok()).map(|c| c.1).unwrap_or_default();
-                jump.show(now, list, collections, Some(idx), w as f32 / (h as f32 / 480.0), ctx.opts.borrow().strings());
-            }
-            menu::Action::Music(Music::None) => {}
-            menu::Action::None => {}
-        }
-        // the track ended (not after a user stop): a random one
-        // (the Welcome intro's theme loops)
-        if welcome_theme && welcome && engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms >= len_ms {
-            if let Some(mut e) = engine.take() { e.stop() }
-            engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
-        } else if !(welcome_theme && welcome) && engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
-        if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
-        // 800 ms after the intro's cover lifted, still in the menu, signed out and the options closed: the sign-in panel (not offline)
-        // (a file dropped on the welcome sequence leaves the menu: the next screen takes input)
-        ctx.no_input.set(!m.handles_input(now) && !ctx.fading_out());
-        if m.take_login_due(now) && !osm_render::bancho::offline() && !ctx.opts.borrow().is_open() && !ctx.opts.borrow().has_login() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
-        #[cfg(target_os = "wasi")]
-        if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {
-            let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
-            ctx.notes.borrow_mut().show("osmium! seems to be running under WebGL. Consider switching to a WebGPU-compatible browser for the best experience.", [255, 165, 0], 10000.0, None, now, h);
-        }
-        if let Some(n) = next_track {
-            idx = n % maps.len().max(1);
-            if let Some(mut e) = engine.take() { e.stop() }
-            if let Some(e) = maps.get(idx) { loader.request(&e.path, false) }
-            (paused, user_stopped) = (false, false);
-        }
-        // an intro track picked in the options: played as a Jump To pick, from where the intro starts it
-        let intro_pick = ctx.intro_play.take();
-        match intro_pick {
-            Some((Some(song), at)) => {
-                back.push(idx);
-                idx = maps.iter().position(|e| e.path == song).unwrap_or(idx);
-                if let Some(mut e) = engine.take() { e.stop() }
-                loader.request(&song, false);
-                loader.resume = Some((at.max(0.0), false));
-                (paused, user_stopped) = (false, false);
-            }
-            // reset: the Triangles intro's own track from its start (it isn't in the library, so the current map stays)
-            Some((None, _)) => if let Some(t) = lazer_intro::triangles_track(ctx.inst) {
-                if let Some(mut e) = engine.take() { e.stop() }
-                engine = Some(osm_audio::Engine::start(Some(t.music.clone()), 0.0));
-                m.now_playing(np(&t), now);
-                (track, welcome, lazer_fade, paused, user_stopped) = (Some(t), false, None, false, false);
-            }
-            None => {}
-        }
-        // (not on the way to song select: a play's track loaded that fast is song select's to start, with its level drop / fade-in)
-        if let Some((t, at, _)) = if open_select { None } else { loader.poll() } {
-            if let Some(mut e) = engine.take() { e.stop() }
-            track = t;
-            welcome = false;
-            // (lazer's intro start: the preview point, or 40 % in without one, less 2600 ms)
-            let at = match (&track, lazer_fade) {
-                (Some(t), Some(f)) if f.is_infinite() => {
-                    lazer_fade = Some(now);
-                    let len = t.music.len_ms();
-                    (if (0.0..=len).contains(&t.preview_ms) { t.preview_ms } else { 0.4 * len } - 2600.0).clamp(0.0, len)
-                }
-                _ => { lazer_fade = None; at }
-            };
-            engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
-            (paused, user_stopped) = (false, false);
-            if let Some(t) = &track { m.now_playing(np(t), now) }
-            if ctx.t0.elapsed().as_secs_f64() > 5.0 { next_bg(&mut m, now) }
-        }
-        // list in: shows the first seasonal background; a downloaded image fades in, an unusable one re-picks
-        let ev = ctx.seasonal.borrow_mut().poll();
-        match ev {
-            seasonal::Event::ListIn => { let (_, img) = ctx.seasonal.borrow_mut().show(&bg_dir, m.online_bg_pending(now)); if let Some(i) = img { m.set_bg(Arc::new(i), true, now) } }
-            seasonal::Event::Loaded(Some(i)) => m.set_bg(Arc::new(i), true, now),
-            seasonal::Event::Loaded(None) => next_bg(&mut m, now),
-            seasonal::Event::None => {}
-        }
-        banners.update(&mut m, now, &banner_dir, ctx.hires.get());
-        // the options dropdown re-picks
-        if seasonal_mode() != last_seasonal { last_seasonal = seasonal_mode(); next_bg(&mut m, now) }
-        // the beatmap dialog's "Go to map" (the dialog outlives osu!direct): song select with that map
-        if ctx.goto_set.get().is_some() && !ctx.fading_out() && !direct_next { ctx.fade_out(false) }
-        // a match joined from outside multiplayer (an invite, Discord): its setup
-        if ctx.multi_join.get() && !ctx.fading_out() && !multi_next {
-            multi_next = true;
-            ctx.multi_chat_open.set(ctx.chat.borrow().visible());
-            *ctx.multi_map.borrow_mut() = track.as_ref().map(|t| t.path.clone());
-            ctx.fade_out(false);
         }
         let mut reenter = false;
         if ctx.faded() && std::mem::take(&mut wizard_next) {
@@ -598,7 +602,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if back_here {
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
-            if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(ctx.inst); n_maps.set(count_maps()); set_info(&mut m) }
+            if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = ctx.menu_maps(); n_maps.set(count_maps()); set_info(&mut m) }
             if menu_skin != skin_now() { menu_skin = skin_now(); if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
             let seamless = ctx.seamless.get();
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0, seamless);

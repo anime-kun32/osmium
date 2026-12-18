@@ -186,7 +186,7 @@ impl Ctx<'_> {
         if clicked.as_deref() == Some("options_input_keybindings") { kb.show(now) }
         if clicked.as_deref() == Some("beatmap:source") { self.beatmap_source_dialog(&o) }
         if clicked.as_deref() == Some("intro:song") {
-            let maps = menu::scan_maps(self.inst);
+            let maps = self.menu_maps();
             let list = maps.iter().map(|e| osm_render::jump_to::Map { sort_title: e.sort_title.clone(), title: e.sort_title.clone(), folder: e.path.parent().map(Path::to_path_buf).unwrap_or_default(),
                 file: e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), md5: String::new(), last_played: 0 }).collect();
             let mut ip = self.intro_pick.borrow_mut();

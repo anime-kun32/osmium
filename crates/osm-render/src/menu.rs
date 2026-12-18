@@ -78,6 +78,7 @@ impl Banner {
 pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub music: Arc<osm_audio::Music>, pub preview_ms: f64, pub offset: f64 }
 
 /// One difficulty of stable's beatmap list (`BeatmapManager.Beatmaps`), as the music player picks from it.
+#[derive(Clone)]
 pub struct SongEntry { pub path: PathBuf, pub sort_title: String, pub audio: bool }
 
 /// stable's `SortTitle`: "Artist - Title", else the title, else the .osu file name.

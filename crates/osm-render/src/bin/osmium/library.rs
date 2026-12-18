@@ -305,6 +305,14 @@ impl Ctx<'_> {
         }
     }
 
+    /// The music player's list as of the current library (read from osu!.db and Songs only after the library changed).
+    pub(crate) fn menu_maps(&self) -> Vec<osm_render::menu::SongEntry> {
+        let gen = self.library_gen.get();
+        let mut m = self.menu_maps.borrow_mut();
+        if m.as_ref().is_none_or(|m| m.0 != gen) { *m = Some((gen, osm_render::menu::scan_maps(self.inst))) }
+        m.as_ref().map(|m| m.1.clone()).unwrap_or_default()
+    }
+
     pub(crate) fn save_db(&self, sets: &[Vec<osm_render::select::Diff>]) {
         let mut deleted = self.db_deleted.borrow_mut();
         let player = self.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
