@@ -39,6 +39,13 @@ fn main() {
     }
     o.draw(&mut cv, t);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
-    for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
+    // OSM_GPU=1: drawn by the GL backend (needs `--features window` and a display) instead of the software rasteriser
+    #[cfg(feature = "window")]
+    let px = if std::env::var_os("OSM_GPU").is_some() {
+        osm_render::window::Window::new("options_shot", w, h, false, true, false, &b).expect("window").capture(&cv)
+    } else { cv.raster() };
+    #[cfg(not(feature = "window"))]
+    let px = cv.raster();
+    for px in px { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
     std::fs::write(&a[3], out).unwrap();
 }

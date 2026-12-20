@@ -1429,8 +1429,9 @@ impl Options {
         let mut goal = self.side;
         if self.side_t > 0.0 { if target != self.side && (target == 40.0 || now - self.last_move > 200.0) { self.side_t -= dt } } else { goal = target }
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
-        // (NXUX: settles exactly, so the sidebar's edge and the column's background meet on a whole pixel)
-        if crate::extras::nxux::on() && (self.side - goal).abs() < 0.05 { self.side = goal }
+        // (NXUX: lands on its target once within the 1 unit where stable stops easing it (stable then holds it there for 300 ms
+        // at a time and creeps on a frame per hold, so it rests a fraction off and the sidebar overlaps the column's background)
+        if crate::extras::nxux::on() && (self.side - target).abs() < 1.0 { self.side = target }
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
         // wheel: 100 per notch from where the scroll would come to rest; over the sidebar it's the sidebar's own scroll area's
         // (not while a press on something clickable is held, anywhere: stable's scroll areas ignore the wheel then)
