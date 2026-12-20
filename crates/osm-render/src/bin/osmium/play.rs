@@ -1651,7 +1651,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 ctx.present(win, cv);
             }
             let mut sl = slot.lock().unwrap();
-            gclock.step(t, now, mods);
+            gclock.step(t, now, osm_beatmap::score::rate(mods) * ff_rate.get());
             // Easy's refill stands still while paused (its running knob pulse plays out on the game clock)
             if let Some(r) = recovery.0.as_mut() { r.1 = now }
             { let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) }; sparkles.tick(now, sliding, spinning, replaying || generated) }
@@ -2069,7 +2069,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         layers_t = now;
         {
             let mut sl = slot.lock().unwrap();
-            if started { gclock.step(t, now, mods) }
+            if started { gclock.step(t, now, osm_beatmap::score::rate(mods) * ff_rate.get()) }
             if let Some((d, last, pulse)) = recovery.0 {
                 let d = (d as f64 + 0.08 * (now - last)).min(200.0) as f32;
                 // a new knob pulse once the last one has finished

@@ -865,7 +865,7 @@ pub fn run(a: &[String], inst: &Path) {
                 sparkles.update(&osm_render::sparkles::Frame { now, cursor: cursor.0, cursor_alpha: 1.0, ratio: r_px, can_burst: fail.is_none(), watching: true, relax,
                     kiai: osm_render::menu::kiai(&bm, t as f64), in_break: break_mode, buttons: (k & 1 != 0, k & 2 != 0), sliding, spinning, hits: &hits, my_pc_sucks: cfg.bool("MyPcSucks", false) });
             }
-            gclock.step(t, now, mods);
+            gclock.step(t, now, osm_beatmap::score::rate(mods));
             if let Some((d, last, pulse)) = recovery.0 {
                 let d = (d as f64 + 0.08 * (now - last)).min(200.0) as f32;
                 recovery.0 = Some((d, now, if now - pulse >= 150.0 { now } else { pulse }));

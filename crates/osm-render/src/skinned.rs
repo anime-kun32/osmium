@@ -2623,11 +2623,12 @@ impl GameClock {
     /// The song clock at the mod rate, game time 0 at song time 0 (offline renders).
     pub fn song_rate(mods: i32) -> Self { Self { segs: vec![(0, 0.0, osm_beatmap::score::to_rate(1.0, mods))], ..Self::default() } }
 
-    /// One play-loop frame at song `t`, wall `now`: a new segment when the frame is more than 2 ms off the current one (pause, resume, skip,
-    /// the fail slow-down), standing still when the song did not move since the previous frame.
-    pub fn step(&mut self, t: i32, now: f64, mods: i32) {
+    /// One play-loop frame at song `t`, wall `now`, the song playing at `rate` song ms per wall ms (the mods' rate times a replay's
+    /// playback speed): a new segment when the frame is more than 2 ms off the current one (pause, resume, skip, a speed change, the fail
+    /// slow-down), standing still when the song did not move since the previous frame.
+    pub fn step(&mut self, t: i32, now: f64, rate: f64) {
         if self.segs.last().is_none_or(|&(s0, g0, k)| (s0 as f64 + k * (now - g0) - t as f64).abs() > 2.0) {
-            self.segs.push((t, now, if !self.segs.is_empty() && t == self.prev { 0.0 } else { osm_beatmap::score::to_rate(1.0, mods) }));
+            self.segs.push((t, now, if !self.segs.is_empty() && t == self.prev { 0.0 } else { rate }));
         }
         self.prev = t;
     }
@@ -2865,13 +2866,18 @@ mod judgement_tests {
         use super::GameClock;
         let mut c = GameClock::default();
         // DT (1.5 song ms per wall ms) from song 0 at wall 100; paused at song 1500 (wall 1100) until wall 3100, then playing again
-        for g in (100..=1100).step_by(5) { c.step((g - 100) * 3 / 2, g as f64, 64) }
-        for g in (1105..3100).step_by(5) { c.step(1500, g as f64, 64) }
-        for g in (3100..4000).step_by(5) { c.step(1500 + (g - 3100) * 3 / 2, g as f64, 64) }
+        for g in (100..=1100).step_by(5) { c.step((g - 100) * 3 / 2, g as f64, 1.5) }
+        for g in (1105..3100).step_by(5) { c.step(1500, g as f64, 1.5) }
+        for g in (3100..4000).step_by(5) { c.step(1500 + (g - 3100) * 3 / 2, g as f64, 1.5) }
         // segments start where the drift passes 2 ms, so a few ms of slack after each change
         assert_eq!((c.song_at(600.0), c.song_at(2000.0)), (750, 1500));
         assert!((c.song_at(3600.0) - 2250).abs() <= 3);
         assert!((c.game_at(750) - 600.0).abs() < 1.0 && (c.game_at(2250) - 3600.0).abs() < 4.0, "{c:?}");
+        // a replay at 2x (song 3 ms per wall ms with DT): one segment, the song ms between frames on the right game ms
+        let mut c = GameClock::default();
+        for g in (0..=1000).step_by(16) { c.step(g * 3, g as f64, 3.0) }
+        assert_eq!(c.segs.len(), 1);
+        assert!((c.game_at(1500) - 500.0).abs() < 1e-9);
     }
 
     #[test]
