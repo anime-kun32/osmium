@@ -576,6 +576,8 @@ pub struct ModSelect {
 
 #[path = "extras/modselect.rs"]
 mod extras;
+#[path = "extras/nxux/modselect.rs"]
+mod nxux;
 use extras::speed_kind;
 pub(crate) use extras::addon_icon;
 /// the options panel's pink (stable's slider colour)
@@ -756,7 +758,9 @@ impl ModSelect {
         self.prev_buttons = i.buttons;
         if !self.active() { return sounds }
         let r = h as f32 / 480.0;
-        let m = (i.mouse.0 / r, i.mouse.1 / r);
+        // (NXUX: the contents sit in a panel sliding up from the bottom)
+        let dy = self.nxux_dy(now, (w, h), *mods).unwrap_or(0.0);
+        let m = (i.mouse.0 / r, i.mouse.1 / r - dy);
         let (_, y0) = self.rows((w, h));
         let opt_y = y0 + 180.0 + self.addon_shift();
         let at = self.open.unwrap();
@@ -874,7 +878,10 @@ impl ModSelect {
         let quad = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, tint: [f32; 3], alpha: f32| {
             if alpha > 0.0 { cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x.round() + img.w as f32 / 2.0, cy: y.round() + img.h as f32 / 2.0, w: img.w as f32, h: img.h as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false }) }
         };
-        cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false);
+        // (NXUX: a panel sliding up from the bottom instead of the screen darkened; the contents drawn into it, moved down below)
+        let dy = self.nxux_dy(now, (cv.w, cv.h), mods);
+        match dy { Some(top) => Self::nxux_panel(cv, top), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
+        let contents = cv.cmds.len();
         if let Some(t) = self.title_image((cv.w, cv.h)) { quad(cv, &t, 2.0 * r, 2.0 * r, [1.0; 3], base) }
         let (top, y0) = self.rows((cv.w, cv.h));
         let mult = format!("Score Multiplier: {:.2}x", self.mode_multiplier(mods));
@@ -947,6 +954,7 @@ impl ModSelect {
                 else if let Some(sp) = &s.sp { icon(cv, sp, cx, cy, s.scale.get(now) * ADDON_SCALE, s.rot.get(now), prog(now, at, 100.0) * k, [1.0; 3], false, r) }
             }
         }
+        if let Some(top) = dy { crate::draw::shift_from(cv, contents, (0.0, top * r)) }
         cv.cursor = Some(cv.cmds.len());
         cv.cmds.extend(cursor);
     }

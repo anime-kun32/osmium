@@ -1,5 +1,5 @@
 // dev aid: render the mod selection headless with some mods on (OSM_MODS-style bitmask, default HD|HR|DT), 1.5 s after it opened.
-// usage: modselect_shot <install> <w> <h> <out.ppm> [mods]
+// usage: modselect_shot <install> <w> <h> <out.ppm> [mods]  (OSM_NXUX=1: NXUX on, over stripes; OSM_AT=<ms>: the moment shown)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{draw::Canvas, modselect::*, options::Options};
 fn main() {
@@ -10,15 +10,19 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let o = Options::new(inst, &skin, &b);
+    let nxux = std::env::var_os("OSM_NXUX").is_some();
+    if nxux { osm_render::extras::nxux::set(true) }
+    let at: f64 = std::env::var("OSM_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(1500.0);
     let mut ms = ModSelect::new(&skin, &b);
     let mut mods = a.get(4).and_then(|m| m.parse().ok()).unwrap_or(HD | HR | DT);
     ms.show(0.0, &mut mods, 0, o.l("ModSelection_Title"));
     let mut t = 0.0;
-    while t <= 1500.0 {
+    while t <= at {
         ms.update(t, &In { mouse: (0.0, 0.0), buttons: 0, key: None, shift: false }, (w, h), &o.binds, &mut mods);
         t += 16.0;
     }
     let mut cv = Canvas::new(w, h, 0x406080);
+    if nxux { for x in (0..w).step_by(40) { cv.rect(x as f32, 0.0, x as f32 + 20.0, h as f32, [255.0, 200.0, 60.0], 1.0, false) } }
     ms.draw(&mut cv, t, o.strings(), mods);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
