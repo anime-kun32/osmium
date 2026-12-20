@@ -111,7 +111,8 @@ impl PlayBg {
         let spinner = spinner.filter(|_| !self.cinema);
         let covered = spinner == Some(1.0);
         let spin_dark = spinner.filter(|&a| a < 1.0 && w * 3.0 > h * 4.0).map(|a| (self.level + a * (100.0 - self.level)) / 100.0);
-        if let Some(s) = spin_dark { self.dark = self.dark.max(s) }
+        // only this frame's: stable raises the storyboard manager's blackness in the draw, and the next update resets it to the dim
+        let bg_dark = spin_dark.map_or(self.dark, |s| self.dark.max(s));
         // the title layer copies the storyboard manager's darkness (dim + spinner cover), not the background's: the video doesn't darken it
         let title_dark = spin_dark.map_or(sb_dark, |s| sb_dark.max(s));
         // the combo-burst layer comes out of the playfield's list to go between the storyboard layers
@@ -135,12 +136,12 @@ impl PlayBg {
         let hidden = self.armed && self.sb.as_ref().is_some_and(|b| b.enabled && b.sb.replaces_bg);
         let dt = (now - lnow).max(0.0) as f32;
         self.bg_alpha = if hidden { self.bg_alpha - dt / 250.0 } else { self.bg_alpha + dt / 50.0 }.clamp(0.0, 1.0);
-        if let Some(img) = self.img.clone().filter(|_| self.dark < 0.99 && self.bg_alpha > 0.0) {
+        if let Some(img) = self.img.clone().filter(|_| bg_dark < 0.99 && self.bg_alpha > 0.0) {
             let (sw, sh) = (w / img.w as f32, h / img.h as f32);
             let narrow = img.w as f32 / img.h as f32 <= 1.34;
             let fit = narrow && (self.scale_mode == 0 || self.scale_mode == 1 && shown && !self.sb.as_ref().is_some_and(|b| b.sb.widescreen));
             let s = if fit { sh } else { sw.max(sh) };
-            under.push(Cmd::Sprite { cx: w / 2.0 + self.offset.0 * h / 480.0, cy: h / 2.0 + self.offset.1 * h / 480.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: self.bg_alpha, additive: false });
+            under.push(Cmd::Sprite { cx: w / 2.0 + self.offset.0 * h / 480.0, cy: h / 2.0 + self.offset.1 * h / 480.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - bg_dark; 3], alpha: self.bg_alpha, additive: false });
         }
         let front = self.sb.as_ref().is_none_or(|b| b.sb.fire_in_front);
         if let Some(b) = self.sb.as_mut() {
@@ -179,8 +180,11 @@ mod tests {
         bg.draw(&mut cv, 3000, 0.0, &[], Some(1.0));
         assert!(cv.cmds.is_empty(), "covered: nothing under the playfield");
         // fading in on a widescreen window: the background darkens to dim + alpha·(100 − dim)
-        bg.draw(&mut Canvas::new(16, 9, 0), 2800, 0.0, &[], Some(0.5));
-        assert!((bg.dark - 0.6).abs() < 1e-6, "got {}", bg.dark);
+        let mut cv = Canvas::new(16, 9, 0);
+        bg.draw(&mut cv, 2800, 0.0, &[], Some(0.5));
+        assert!(matches!(&cv.cmds[0], Cmd::Sprite { tint, .. } if (tint[0] - 0.4).abs() < 1e-6), "drawn at 0.6 darkness");
+        // for that frame only: the background's own darkness isn't raised, so it doesn't ease back from black after the spinner
+        assert!(bg.dark < 0.6, "got {}", bg.dark);
         // 4:3: no darkening
         let mut bg = PlayBg::new(None, &Scene::new(&bm, 0), vec![], 20.0, false);
         bg.draw(&mut Canvas::new(4, 3, 0), 2800, 0.0, &[], Some(0.5));
