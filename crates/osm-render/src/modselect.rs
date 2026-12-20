@@ -558,7 +558,7 @@ pub struct ModSelect {
     hover_slot: Option<usize>, prev_buttons: i32,
     /// option under a press waiting for its release, and the press point (virtual)
     pressed: Option<(usize, (f32, f32))>,
-    regular: Option<fontdue::Font>, light: Option<fontdue::Font>,
+    regular: Option<fontdue::Font>, light: Option<fontdue::Font>, awesome: Option<fontdue::Font>,
     text: HashMap<(String, u32), Arc<Image>>,
     /// title text; (window size, its image) for the last size drawn
     title: String, title_img: Option<((usize, usize), Option<Arc<Image>>)>,
@@ -634,7 +634,7 @@ impl ModSelect {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let (icons, lighting, caps, nub) = Self::sprites(skin);
         let mut s = Self { open: None, closed: None, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
-            hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None,
+            hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"), text: HashMap::new(), title: String::new(), title_img: None,
             mode: -1, kind: 15, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub, addon: vec![], addon_toggles: vec![] };
         s.set_mode(0);
         s
@@ -769,9 +769,9 @@ impl ModSelect {
         let vw = w as f32 / r;
         let mut hit = None;
         for k in 0..2 {
-            let (x, y, bw) = self.nxux_option(k, vw, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, opt_y + 50.0 * k as f32, 460.0));
+            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, opt_y + 50.0 * k as f32, 460.0, 40.0));
             let x = x + dx(k, at, now);
-            let hov = m.0 >= x && m.0 < x + bw && m.1 >= y && m.1 < y + 40.0;
+            let hov = m.0 >= x && m.0 < x + bw && m.1 >= y && m.1 < y + bh;
             if hov != self.hover[k].0 { self.hover[k] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(k) }
         }
@@ -854,7 +854,7 @@ impl ModSelect {
         let pt = size * h as f32 / 768.0;
         let key = (s.to_string(), (pt * 16.0) as u32 | (button as u32) << 31);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
-        let f = if pt < 20.0 || button { &self.regular } else { &self.light };
+        let f = if s.chars().all(|c| ('\u{f000}'..='\u{f2ff}').contains(&c)) { &self.awesome } else if pt < 20.0 || button { &self.regular } else { &self.light };
         let i = Arc::new(shadowed(&wrapped_text(f.as_ref()?, s, pt * 4.0 / 3.0, max)?, pt));
         self.text.insert(key, i.clone());
         Some(i)
@@ -904,12 +904,13 @@ impl ModSelect {
         for (k, (key, colour)) in OPTS.iter().enumerate() {
             let a = ease_out(prog(now, at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
             if a <= 0.0 { continue }
-            // (NXUX: smaller, on the right)
-            let (x, y, bw) = self.nxux_option(k, vw, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, y0 + 180.0 + shift + 50.0 * k as f32, 460.0));
+            // (NXUX: small icon buttons on the score multiplier's line)
+            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, y0 + 180.0 + shift + 50.0 * k as f32, 460.0, 40.0));
             let x = x + dx(k, at, now);
-            if let Some(caps) = &self.caps { draw_button_sized(cv, caps, x, y, bw, 40.0, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
-            if let Some(t) = self.img_face(&format!("{}. {}", k + 1, l(key)), 14.0 * 40.0 / 18.0, cv.h, None, true) {
-                quad(cv, &t, (x + bw / 2.0) * r - t.w as f32 / 2.0, (y + 20.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
+            if let Some(caps) = &self.caps { draw_button_sized(cv, caps, x, y, bw, bh, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
+            let label = match dy { Some(_) => Self::NXUX_ICONS[k].to_string(), None => format!("{}. {}", k + 1, l(key)) };
+            if let Some(t) = self.img_face(&label, 14.0 * 40.0 / 18.0, cv.h, None, true) {
+                quad(cv, &t, (x + bw / 2.0) * r - t.w as f32 / 2.0, (y + bh / 2.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
             }
         }
         // the speed slider, as stable's options sliders: label, line pink up to the nub and pink at half alpha after it, the nub
@@ -1016,7 +1017,7 @@ mod tests {
         let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
         ModSelect { kind: 15, open: None, closed: None, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
-            hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None,
+            hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, awesome: None, text: HashMap::new(), title: String::new(), title_img: None,
             mode: 0, mania_map: None, icons: vec![], rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub: None, addon: vec![], addon_toggles: vec![] }
     }
 
