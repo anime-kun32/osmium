@@ -32,6 +32,16 @@ impl ModSelect {
     /// Reset All Mods and Close as FontAwesome icons (undo, times).
     pub(super) const NXUX_ICONS: [&str; 2] = ["\u{f0e2}", "\u{f00d}"];
 
+    /// The centre of an icon's bright pixels (its shadow and line spacing left out), in its image's pixels.
+    pub(super) fn nxux_ink_centre(t: &Image) -> (f32, f32) {
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for (i, p) in t.rgba.chunks_exact(4).enumerate() {
+            if p[0] > 128 && p[3] > 128 { let (x, y) = (i as u32 % t.w, i as u32 / t.w); x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y) }
+        }
+        if x0 > x1 { return (t.w as f32 / 2.0, t.h as f32 / 2.0) }
+        ((x0 + x1 + 1) as f32 / 2.0, (y0 + y1 + 1) as f32 / 2.0)
+    }
+
     /// Option `k`'s button (x, y, width, height), with NXUX: a 32-unit square at the left of the score multiplier's line, the
     /// first lined up with the mod icons' left edge.
     pub(super) fn nxux_option(&self, k: usize, y0: f32) -> Option<(f32, f32, f32, f32)> {

@@ -911,7 +911,9 @@ impl ModSelect {
             let label = match dy { Some(_) => Self::NXUX_ICONS[k].to_string(), None => format!("{}. {}", k + 1, l(key)) };
             let size = if dy.is_some() { 24.0 } else { 14.0 * 40.0 / 18.0 };
             if let Some(t) = self.img_face(&label, size, cv.h, None, true) {
-                quad(cv, &t, (x + bw / 2.0) * r - t.w as f32 / 2.0, (y + bh / 2.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
+                // (NXUX: the icon centred by its own ink, not the text line's box)
+                let (cx, cy) = if dy.is_some() { Self::nxux_ink_centre(&t) } else { (t.w as f32 / 2.0, t.h as f32 / 2.0) };
+                quad(cv, &t, (x + bw / 2.0) * r - cx, (y + bh / 2.0) * r - cy, [1.0; 3], a);
             }
         }
         // the speed slider, as stable's options sliders: label, line pink up to the nub and pink at half alpha after it, the nub
