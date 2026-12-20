@@ -1429,6 +1429,8 @@ impl Options {
         let mut goal = self.side;
         if self.side_t > 0.0 { if target != self.side && (target == 40.0 || now - self.last_move > 200.0) { self.side_t -= dt } } else { goal = target }
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
+        // (NXUX: settles exactly, so the sidebar's edge and the column's background meet on a whole pixel)
+        if crate::extras::nxux::on() && (self.side - goal).abs() < 0.05 { self.side = goal }
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
         // wheel: 100 per notch from where the scroll would come to rest; over the sidebar it's the sidebar's own scroll area's
         // (not while a press on something clickable is held, anywhere: stable's scroll areas ignore the wheel then)
@@ -1892,7 +1894,7 @@ impl Options {
         let side_from = cv.cmds.len();
         // login-only: the tabs' layer is at alpha 0, and their area (this background with it) isn't drawn at all
         // (NXUX: a 1 -> 0.75 gradient to the right instead, over what's behind blurred as it widens to show the names)
-        if !self.login_only && slide.is_some() { crate::extras::nxux::blur_behind(cv, [0.0, 0.0, self.side * r, h], a * ((self.side - 40.0) / 100.0).clamp(0.0, 1.0)) }
+        if !self.login_only && slide.is_some() && self.side > 40.0 { crate::extras::nxux::blur_behind(cv, [0.0, 0.0, self.side * r, h], a * ((self.side - 40.0) / 100.0).clamp(0.0, 1.0)) }
         if !self.login_only { if slide.is_some() { nxux_ramp2(cv, [0.0, 0.0, self.side * r, h], 1.0, 0.75, a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
