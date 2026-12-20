@@ -909,7 +909,8 @@ impl ModSelect {
             let x = x + dx(k, at, now);
             if let Some(caps) = &self.caps { draw_button_sized(cv, caps, x, y, bw, bh, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
             let label = match dy { Some(_) => Self::NXUX_ICONS[k].to_string(), None => format!("{}. {}", k + 1, l(key)) };
-            if let Some(t) = self.img_face(&label, 14.0 * 40.0 / 18.0, cv.h, None, true) {
+            let size = if dy.is_some() { 24.0 } else { 14.0 * 40.0 / 18.0 };
+            if let Some(t) = self.img_face(&label, size, cv.h, None, true) {
                 quad(cv, &t, (x + bw / 2.0) * r - t.w as f32 / 2.0, (y + bh / 2.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
             }
         }

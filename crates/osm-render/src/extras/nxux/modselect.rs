@@ -32,10 +32,11 @@ impl ModSelect {
     /// Reset All Mods and Close as FontAwesome icons (undo, times).
     pub(super) const NXUX_ICONS: [&str; 2] = ["\u{f0e2}", "\u{f00d}"];
 
-    /// Option `k`'s button (x, y, width, height), with NXUX: a 32-unit square at the left of the score multiplier's line.
+    /// Option `k`'s button (x, y, width, height), with NXUX: a 32-unit square at the left of the score multiplier's line, the
+    /// first lined up with the mod icons' left edge.
     pub(super) fn nxux_option(&self, k: usize, y0: f32) -> Option<(f32, f32, f32, f32)> {
         // the multiplier is centred at top − 20, top = y0 − 35
-        crate::extras::nxux::on().then(|| (10.0 + 40.0 * k as f32, y0 - 55.0 - 16.0, 32.0, 32.0))
+        crate::extras::nxux::on().then(|| (17.0 + 40.0 * k as f32, y0 - 55.0 - 16.0, 32.0, 32.0))
     }
 
     /// The panel's background, from `top` (virtual units) to the screen's bottom.
