@@ -32,7 +32,8 @@ impl ModSelect {
     pub(super) fn speed_bar(&mut self, y0: f32, vw: f32, h: usize, label: &str) -> (f32, f32, f32) {
         let lw = self.img(label, 12.0, h, None).map_or(0.0, |t| t.w as f32 / (h as f32 / 480.0));
         // (with add-on rows: kept on screen, still under the options)
-        let y = if self.addon.is_empty() { y0 + 305.0 } else { (y0 + 305.0 + self.addon_shift()).min(454.0).max(y0 + 284.0 + self.addon_shift()) };
+        // (NXUX: right under the icons, the options being beside them)
+        let y = if crate::extras::nxux::on() { self.nxux_icons_bottom(y0) + 20.0 } else if self.addon.is_empty() { y0 + 305.0 } else { (y0 + 305.0 + self.addon_shift()).min(454.0).max(y0 + 284.0 + self.addon_shift()) };
         (crate::half_width_scaled(vw) - (lw + 5.0 + SPEED_W) / 2.0 + lw + 5.0, y, SPEED_W)
     }
 

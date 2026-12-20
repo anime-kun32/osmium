@@ -12,8 +12,8 @@ impl ModSelect {
         if !crate::extras::nxux::on() { return None }
         let at = self.open?;
         let (_, y0) = self.rows(size);
-        // as tall as what's in it: the options, or the speed slider and its warning under them
-        let mut bottom = y0 + 180.0 + self.addon_shift() + 90.0;
+        // as tall as what's in it: the icons, or the speed slider and its warning under them
+        let mut bottom = self.nxux_icons_bottom(y0);
         if let (Some(_), Some(_)) = (extras::speed_kind(mods), self.rates) {
             let vw = size.0 as f32 / (size.1 as f32 / 480.0);
             bottom = bottom.max(self.speed_bar(y0, vw, size.1, &Self::speed_label(mods, 1.0)).1 + 30.0)
@@ -22,6 +22,16 @@ impl ModSelect {
         let q = crate::extras::nxux::out_quint;
         let shown = match self.closed { Some((t, _)) => 1.0 - q((now - t) / SLIDE_MS), None => q((now - at) / SLIDE_MS) };
         Some(480.0 - height * shown)
+    }
+
+    /// The bottom of the icon rows (virtual units): the Special row's, or the last add-on row's.
+    pub(super) fn nxux_icons_bottom(&self, y0: f32) -> f32 {
+        match self.addon.len().div_ceil(ADDON_COLS) { 0 => y0 + 150.0, n => y0 + ADDON_Y + ADDON_ROW * (n - 1) as f32 + 20.0 }
+    }
+
+    /// Option `k`'s button (x, y, width), with NXUX: 200 wide at the panel's right, beside the first two rows.
+    pub(super) fn nxux_option(&self, k: usize, vw: f32, y0: f32) -> Option<(f32, f32, f32)> {
+        crate::extras::nxux::on().then(|| (crate::width_scaled(vw) - 20.0 - 200.0, y0 - 20.0 + 50.0 * k as f32, 200.0))
     }
 
     /// The panel's background, from `top` (virtual units) to the screen's bottom.

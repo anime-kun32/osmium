@@ -21,7 +21,7 @@
 //! osmium's own (with `extras`): the add-ons' mods (`crate::extras::addons`) get a compact "Add-ons" row under Special (icons at ¾ size, eight a
 //! row, so the options and the speed slider still fit on screen; they move down 25 units, 42 more per further row); an icon toggles its mod (the same switch as in Options > Add-ons), Reset All Mods turns them off too.
 //! Their icon is the add-on's own image, else a badge with the mod's acronym, made the size of the skin's mod icons (`addon_icon`).
-use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button, out_bounce, prog, shadowed},
+use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button_sized, out_bounce, prog, shadowed},
     draw::{Canvas, Cmd}, select::wrapped_text, skinned::{ease_out, Sp}};
 use osm_assets::{Image, Resources, SkinLookup};
 use std::{collections::HashMap, sync::Arc};
@@ -225,7 +225,7 @@ impl Slot {
             else { let k = ms.iter().position(|&m| m == self.state).unwrap() as isize + if back { -1 } else { 1 }; ms[k as usize] };
         self.set(now, to)
     }
-    fn centre(&self, y0: f32) -> (f32, f32) { (240.0 + 66.0 * self.col as f32, y0 + 60.0 * self.row as f32) }
+    fn centre(&self, y0: f32) -> (f32, f32) { (icons_x() + 66.0 * self.col as f32, y0 + 60.0 * self.row as f32) }
     /// the icon on show (the selected one, else the first)
     fn shown(&self) -> &Icon { self.icons.iter().find(|i| i.m == self.state).unwrap_or(&self.icons[0]) }
 }
@@ -244,6 +244,8 @@ impl AddonSlot {
 }
 
 /// Add-on mod icons a row, their size against the slots' icons, the first row's offset under row 0 and the row spacing (units).
+/// The first column's centre x (NXUX: further left, with no row labels).
+fn icons_x() -> f32 { if crate::extras::nxux::on() { 40.0 } else { 240.0 } }
 const ADDON_COLS: usize = 8;
 const ADDON_SCALE: f32 = 0.75;
 const ADDON_Y: f32 = 165.0;
@@ -618,7 +620,7 @@ impl ModSelect {
     /// How far the add-on rows move the options and the slider down (units).
     fn addon_shift(&self) -> f32 { match self.addon.len().div_ceil(ADDON_COLS) { 0 => 0.0, n => 25.0 + ADDON_ROW * (n - 1) as f32 } }
 
-    fn addon_centre(i: usize, y0: f32) -> (f32, f32) { (240.0 + 66.0 * ADDON_SCALE * (i % ADDON_COLS) as f32, y0 + ADDON_Y + ADDON_ROW * (i / ADDON_COLS) as f32) }
+    fn addon_centre(i: usize, y0: f32) -> (f32, f32) { (icons_x() + 66.0 * ADDON_SCALE * (i % ADDON_COLS) as f32, y0 + ADDON_Y + ADDON_ROW * (i / ADDON_COLS) as f32) }
 
     /// Switch add-on mod `i` (`on`), with the slot's sound.
     fn toggle_addon(&mut self, now: f64, i: usize, on: bool, sounds: &mut Vec<&'static str>) {
@@ -767,8 +769,9 @@ impl ModSelect {
         let vw = w as f32 / r;
         let mut hit = None;
         for k in 0..2 {
-            let (x, y) = (crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), opt_y + 50.0 * k as f32);
-            let hov = m.0 >= x && m.0 < x + 460.0 && m.1 >= y && m.1 < y + 40.0;
+            let (x, y, bw) = self.nxux_option(k, vw, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, opt_y + 50.0 * k as f32, 460.0));
+            let x = x + dx(k, at, now);
+            let hov = m.0 >= x && m.0 < x + bw && m.1 >= y && m.1 < y + 40.0;
             if hov != self.hover[k].0 { self.hover[k] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(k) }
         }
@@ -890,19 +893,23 @@ impl ModSelect {
             quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (top - 20.0) * r - t.h as f32 / 2.0, c, base);
         }
         for (row, (k, c)) in [("ModSelection_Reduction", [50.0, 205.0, 50.0]), ("ModSelection_Increase", [255.0, 69.0, 0.0]), ("ModSelection_Special", [255.0; 3])].into_iter().enumerate() {
+            // (NXUX: no row labels)
+            if dy.is_some() { break }
             if let Some(t) = self.img(&l(k), 24.0, cv.h, None) { quad(cv, &t, 20.0 * r, (y0 + 60.0 * row as f32 - 13.0) * r, c.map(|v| v / 255.0), base) }
         }
-        if !self.addon.is_empty() {
+        if !self.addon.is_empty() && dy.is_none() {
             if let Some(t) = self.img("Add-ons", 20.0, cv.h, None) { quad(cv, &t, 20.0 * r, (y0 + ADDON_Y - 11.0) * r, [1.0, 102.0 / 255.0, 170.0 / 255.0], base) }
         }
         let shift = self.addon_shift();
         for (k, (key, colour)) in OPTS.iter().enumerate() {
             let a = ease_out(prog(now, at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
             if a <= 0.0 { continue }
-            let (x, y) = (crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + shift + 50.0 * k as f32);
-            if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
+            // (NXUX: smaller, on the right)
+            let (x, y, bw) = self.nxux_option(k, vw, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, y0 + 180.0 + shift + 50.0 * k as f32, 460.0));
+            let x = x + dx(k, at, now);
+            if let Some(caps) = &self.caps { draw_button_sized(cv, caps, x, y, bw, 40.0, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
             if let Some(t) = self.img_face(&format!("{}. {}", k + 1, l(key)), 14.0 * 40.0 / 18.0, cv.h, None, true) {
-                quad(cv, &t, (x + 230.0) * r - t.w as f32 / 2.0, (y + 20.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
+                quad(cv, &t, (x + bw / 2.0) * r - t.w as f32 / 2.0, (y + 20.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
             }
         }
         // the speed slider, as stable's options sliders: label, line pink up to the nub and pink at half alpha after it, the nub
