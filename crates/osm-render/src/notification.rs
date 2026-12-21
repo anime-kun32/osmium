@@ -42,7 +42,10 @@ pub const DARK_RED: [u8; 3] = [139, 0, 0];
 pub const BEIGE: [u8; 3] = [245, 245, 220];
 
 struct Box_ {
-    id: usize, text: String, img: Arc<Image>, colour: [u8; 3], dur: f64, action: Option<String>,
+    id: usize, text: String, img: Arc<Image>,
+    /// stable's text size (fixed when shown) and the window height `img` was rendered at: re-rendered when it changes, as pText does
+    size: f32, img_h: f32,
+    colour: [u8; 3], dur: f64, action: Option<String>,
     /// virtual heights: whole box, stretched middle slice
     h: f32, mid: f32, start: f64,
     /// fade-out reference (creation, reset on hover changes)
@@ -106,12 +109,10 @@ impl Notifications {
             if l.text == text && l.base + l.dur > now { return }
         }
         if self.blocked { self.queue.push_back((text.into(), colour, ms, action)); return }
-        let (Some(font), Some(tex)) = (&self.font, &self.tex) else { return };
+        let size = (9.0 - (h - 1024.0) / 256.0).max(7.0);
+        let Some(img) = self.text(text, size, h) else { return };
         let r = h / 480.0;
-        let w = tex.img.w as f32 / tex.scale as f32 * 0.625;
-        let (inner, margin) = (w * 0.9, w * 0.05);
-        let px = (9.0 - (h - 1024.0) / 256.0).max(7.0) * h / 768.0 * 4.0 / 3.0;
-        let Some(img) = wrapped_text(font, text, px, Some(inner * r)) else { return };
+        let margin = self.tex.as_ref().map_or(0.0, |t| t.img.w as f32 / t.scale as f32 * 0.625 * 0.05);
         // stable's measured height: the text bitmap's
         let th = img.h as f32 / r;
         let mid = (th - (26.875 - margin * 2.0)).max(0.0);
@@ -120,9 +121,16 @@ impl Notifications {
         for b in &mut self.boxes { let to = b.mv.1; b.mv = (to, [to[0], to[1] - bh], now, 27) }
         let id = self.next_id;
         self.next_id += 1;
-        self.boxes.push(Box_ { id, text: text.into(), img: Arc::new(img), colour, dur: ms, action, h: bh, mid, start: now, base: now, hovered: false,
+        self.boxes.push(Box_ { id, text: text.into(), img: Arc::new(img), size, img_h: h, colour, dur: ms, action, h: bh, mid, start: now, base: now, hovered: false,
             col: (colour, colour, f64::MIN), mv: ([-100.0, 0.0], [0.0, 0.0], now, 26), gone: None });
         self.last = Some(id);
+    }
+
+    /// The text bitmap at window height `h`: bold, white, wrapped to 0.9 of the texture width.
+    fn text(&self, text: &str, size: f32, h: f32) -> Option<Image> {
+        let (font, tex) = (self.font.as_ref()?, self.tex.as_ref()?);
+        let inner = tex.img.w as f32 / tex.scale as f32 * 0.625 * 0.9;
+        wrapped_text(font, text, size * h / 768.0 * 4.0 / 3.0, Some(inner * h / 480.0))
     }
 
     /// Box rectangles in pixels: (x0, y0, x1, y1) of the background.
@@ -187,6 +195,10 @@ impl Notifications {
         let Some(tex) = self.tex.clone() else { return };
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
+        for i in 0..self.boxes.len() {
+            let b = &self.boxes[i];
+            if b.img_h != h { if let Some(img) = self.text(&b.text, b.size, h) { self.boxes[i].img = Arc::new(img) } self.boxes[i].img_h = h }
+        }
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
         let th = tex.img.h as f32 / tex.scale as f32;
         let tw = tex.img.w as f32 / tex.scale as f32 * 0.625;
@@ -218,7 +230,7 @@ mod tests {
 
     fn boxed(n: &mut Notifications, id: usize, h: f32, now: f64) {
         for b in &mut n.boxes { let to = b.mv.1; b.mv = (to, [to[0], to[1] - h], now, 27) }
-        n.boxes.push(Box_ { id, text: format!("{id}"), img: Arc::new(Image { w: 1, h: 1, rgba: vec![0; 4] }), colour: RED, dur: 1000.0, action: Some("a".into()), h, mid: 0.0,
+        n.boxes.push(Box_ { id, text: format!("{id}"), img: Arc::new(Image { w: 1, h: 1, rgba: vec![0; 4] }), size: 9.0, img_h: 480.0, colour: RED, dur: 1000.0, action: Some("a".into()), h, mid: 0.0,
             start: now, base: now, hovered: false, col: (RED, RED, f64::MIN), mv: ([-100.0, 0.0], [0.0, 0.0], now, 26), gone: None });
     }
 
@@ -299,5 +311,20 @@ mod long_words {
         let t = n.tex.as_ref().unwrap();
         let inner = t.img.w as f32 / t.scale as f32 * 0.625 * 0.9 * 1080.0 / 480.0;
         assert!(n.boxes[0].img.w as f32 <= inner + 1.0, "{} > {inner}", n.boxes[0].img.w);
+    }
+
+    #[test]
+    fn resizing_the_window_re_renders_the_text() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut n = super::Notifications::new(&skin, &b);
+        n.show("Saved screenshot", super::RED, 5000.0, None, 0.0, 1080.0);
+        let big = n.boxes[0].img.h;
+        let mut cv = crate::draw::Canvas::new(960, 540, 0);
+        n.draw(&mut cv, 100.0);
+        let small = n.boxes[0].img.h;
+        assert!((small as f32 - big as f32 / 2.0).abs() <= 2.0, "{big} -> {small}");
     }
 }
