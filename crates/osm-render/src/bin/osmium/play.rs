@@ -671,7 +671,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let watched_osr = ctx.watch_osr.borrow_mut().take().filter(|_| replay.is_some());
     // the watched score as saved: stable's ranking after a replay shows it, not the playback's result
     let watched = watched_osr.as_deref().and_then(|b| osm_db::parse_osr(b).ok()).map(|r| r.score);
-    let export_osr = watched_osr.filter(|_| osm_render::extras::enabled());
+    let export_osr = watched_osr.clone().filter(|_| osm_render::extras::enabled());
     // Auto renders too: its .osr (made on demand) carries no frames, the exporter plays Auto again
     let auto_render = generated && osm_render::extras::enabled();
     let mut replay_overlay = {
@@ -2258,7 +2258,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if tag_results { if let Some(o) = scores.get_mut(&versus_me) { o.1 = true } }
             osm_render::ranking::VsResults { board: b, scores, match_mods: mm.0, played_at: date, team_mode: mm.1, tag_team: mm.2, tag: tag_results }
         });
-        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), auto.as_deref(), &engine, &rec, skip_boundary, vs) {
+        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), auto.as_deref().or(watched_osr.as_deref()), &engine, &rec, skip_boundary, vs) {
             Action::Retry => return true,
             // (the play's own replay keeps the play's speeds)
             Action::Replay => { *ctx.watch_osr.borrow_mut() = own_osr; let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }

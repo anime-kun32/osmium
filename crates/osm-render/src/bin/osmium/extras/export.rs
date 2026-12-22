@@ -1407,12 +1407,13 @@ impl Ctx<'_> {
         }
     }
 
-    /// A saved score's export (its replay file), like `export_replay`.
-    pub(crate) fn export_saved(&self, osr: &Path, sc: &osm_db::Score, title: &str, h: f32) {
+    /// A replay file's export (a saved score's, a watched replay's), like `export_replay`.
+    pub(crate) fn export_osr(&self, osr: std::io::Result<Vec<u8>>, title: &str, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         let o = self.opts.borrow();
         let mut n = self.notes.borrow_mut();
-        match std::fs::read(osr).map_err(|_| ()).and_then(|b| scores::export_bytes(self.inst, &b, &sc.player, title, sc.timestamp_ticks, sc.mode).map_err(|_| ())) {
+        // (the file is named after the replay's own player, date and mode)
+        match osr.ok().and_then(|b| osm_db::parse_osr(&b).ok().map(|r| (b, r.score))).ok_or(()).and_then(|(b, sc)| scores::export_bytes(self.inst, &b, &sc.player, title, sc.timestamp_ticks, sc.mode).map_err(|_| ())) {
             Ok(path) => n.show(&o.l("ScoreManager_SavedReplayToFile").replace("{0}", &path.to_string_lossy()), [138, 43, 226], 6000.0, Some(format!("file:{}", path.display())), now, h),
             Err(_) => n.show_default(&o.l("ScoreManager_ReplayFailed"), now, h),
         }

@@ -3,7 +3,7 @@ use super::*;
 /// The ranking screen after a completed play (`replaying`: of a watched replay; `auto`: an Auto play). Returns how it was left.
 /// `rec`: the play's recorder, `skip_boundary` its skip point (the saved replay).
 #[allow(clippy::too_many_arguments)]
-/// `player`: who played a watched replay (Auto: "osu!"). `watched`: the watched score as saved, which stable's ranking shows (with the
+/// `player`: who played a watched replay (Auto: "osu!"). `auto_osr`: the watched replay's .osr (Auto's when rendered), for F2 / F3. `watched`: the watched score as saved, which stable's ranking shows (with the
 /// playback's own result only for what the score doesn't keep).
 pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, watched: Option<&osm_db::Score>, auto_osr: Option<&[u8]>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32, vs: Option<osm_render::ranking::VsResults>) -> osm_render::ranking::Action {
     // a match's results (stable's `RankingVs`): built as a watched score's (no Retry, Replay or ranking dialog), then turned into them
@@ -100,8 +100,9 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
         let mut o = ctx.opts.borrow_mut();
         ctx.chat.borrow_mut().user_log(&t, &mut o.cfg, now);
     }
-    let export = |h: f32| match &play { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
-    // (osmium's F3: the play rendered to a video, Auto's too; a watched replay has its overlay's Export button instead)
+    // (a watched replay's or Auto's F2: its .osr, as stable's ranking exports the shown score's replay)
+    let export = |h: f32| match (&play, auto_osr) { (Some(p), _) => ctx.export_replay(p, &s_title, h), (None, Some(b)) => ctx.export_osr(Ok(b.to_vec()), &s_title, h), _ => ctx.not_implemented(h) };
+    // (osmium's F3: the play rendered to a video, a watched replay's and Auto's too)
     let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, false, h) } else if let Some(b) = auto_osr { ctx.start_render(b, &s_title, "osu!", false, h) };
     let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, &render, false, None, net.filter(|_| !vs_on));
     // a match's own score is kept at once (`loadLocalUserScore` without the dialog), unless the bar ever emptied
@@ -171,7 +172,7 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, true, has_replay, bg, dark, ranking::DialogText { local_rank: -1, name: "", loc: &loc, online: None });
     rk.shared_dark = true;
     rk.online_replay = online.is_some();
-    let export = |h: f32| ctx.export_saved(&rp, sc, &title, h);
+    let export = |h: f32| ctx.export_osr(std::fs::read(&rp), &title, h);
     // (an online score's replay isn't kept locally; a saved one's player is looked up on osu.ppy.sh first)
     let render = |h: f32| if let (None, Ok(b)) = (online, std::fs::read(&rp)) { ctx.start_render(&b, &title, &sc.player, true, h) };
     let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, &render, true, online.map(|o| (o.0, sc.mode)), None);

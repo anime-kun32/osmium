@@ -317,7 +317,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
             },
             Some("score-export") => if let Some(sc) = score_menu.take() {
                 let title = sel.selected().map(|d| osm_render::replay_overlay::display_title(&d.artist, &d.title, &d.version, &d.path.file_name().unwrap_or_default().to_string_lossy())).unwrap_or_default();
-                ctx.export_saved(&scores::replay_path(ctx.inst, &sc.beatmap_md5, sc.timestamp_ticks), &sc, &title, h as f32);
+                ctx.export_osr(std::fs::read(scores::replay_path(ctx.inst, &sc.beatmap_md5, sc.timestamp_ticks)), &title, h as f32);
             },
             Some("delete-collection") => if let Some(name) = menu_collection.take() {
                 sel.delete_collection(now, &name);
