@@ -26,12 +26,15 @@ impl Texts {
     pub(crate) fn img(&mut self, s: &str, size: f32, style: u8, shadow: bool, h: f32) -> Option<Arc<Image>> { self.img_wrapped(s, size, style, shadow, h, None) }
 
     /// `img` wrapped to `max` virtual units.
-    pub(crate) fn img_wrapped(&mut self, s: &str, size: f32, style: u8, shadow: bool, h: f32, max: Option<f32>) -> Option<Arc<Image>> {
+    pub(crate) fn img_wrapped(&mut self, s: &str, size: f32, style: u8, shadow: bool, h: f32, max: Option<f32>) -> Option<Arc<Image>> { self.img_aligned(s, size, style, shadow, h, max, false) }
+
+    /// `img_wrapped`, its lines centred (`centre`).
+    pub(crate) fn img_aligned(&mut self, s: &str, size: f32, style: u8, shadow: bool, h: f32, max: Option<f32>, centre: bool) -> Option<Arc<Image>> {
         let pt = size * h / 768.0;
-        let key = (format!("{s}\u{0}{}", max.unwrap_or(0.0)), (pt * 16.0) as u32, style | (shadow as u8) << 4);
+        let key = (format!("{s}\u{0}{}", max.unwrap_or(0.0)), (pt * 16.0) as u32, style | (shadow as u8) << 4 | (centre as u8) << 5);
         if let Some(i) = self.cache.get(&key) { return i.clone() }
         let f = self.font(style, pt);
-        let img = f.and_then(|f| crate::select::wrapped_text(f, s, pt * 4.0 / 3.0, max.map(|m| m * h / 480.0))).map(|i| Arc::new(if shadow { crate::dialog::shadowed(&i, pt) } else { i }));
+        let img = f.and_then(|f| crate::select::wrapped_text_aligned(f, s, pt * 4.0 / 3.0, max.map(|m| m * h / 480.0), centre)).map(|i| Arc::new(if shadow { crate::dialog::shadowed(&i, pt) } else { i }));
         self.cache.insert(key, img.clone());
         img
     }

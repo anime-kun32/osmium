@@ -7,6 +7,11 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Break { pub start: i32, pub end: i32, pub custom_start: bool, pub custom_end: bool }
 
+/// A break's end (`end`; else its start) being dragged on the timeline: which break, and how far into it the end can go (it may be at
+/// most 5 s from its object).
+#[derive(Clone, Copy)]
+pub(super) struct Drag { n: usize, end: bool, limit: i32 }
+
 /// The shortest break, the lead after the object before it, and the longest an end may sit from its object.
 const MIN_LENGTH: i32 = 650;
 const LEAD: i32 = 200;
@@ -164,6 +169,52 @@ impl Editor {
         self.sync_breaks();
     }
 
+    /// The break that covers `t`.
+    pub(super) fn break_at(&self, t: i32) -> Option<usize> { self.breaks.iter().position(|b| t > b.start && t < b.end) }
+
+    /// The break end to drag from: the mouse (window px `x`) inside the break covering `t`, within 8 px of its start or end.
+    pub(super) fn break_end_at(&self, t: i32, x: f32, w: usize, h: usize) -> Option<Drag> {
+        let n = self.break_at(t)?;
+        let b = self.breaks[n];
+        let end = if self.x_to_time(x - 8.0, w, h) <= b.start { false } else if self.x_to_time(x + 8.0, w, h) >= b.end { true } else { return None };
+        let after = self.objs.partition_point(|o| o.h.time < b.len() / 2 + b.start);
+        let limit = if end { b.end - (MAX_END_LENGTH - (self.objs.get(after)?.h.time - b.end)) } else { b.start + (MAX_END_LENGTH - (b.start - self.end_time(after.checked_sub(1)?))) };
+        Some(Drag { n, end, limit })
+    }
+
+    /// The dragged break end to `t`: into the break down to 50 ms of it, back out only when it was moved in before. True: it changed
+    /// (or the break is gone, its gap too small).
+    pub(super) fn drag_break_to(&mut self, t: i32) -> bool {
+        let Some(Drag { n, end, limit }) = self.drag_break else { return false };
+        let Some(mut b) = self.breaks.get(n).copied() else { return false };
+        let (cur, custom) = if end { (b.end, b.custom_end) } else { (b.start, b.custom_start) };
+        let out = (t > cur) == end;
+        if t == cur || out && !custom { return false }
+        let gap = self.gap_of(&b);
+        let mut keep = gap.0 >= 0 && gap.1 >= 0;
+        if keep {
+            let (first, last) = (gap.0 + LEAD, gap.1 - self.preempt());
+            let t = match (end, out) { (true, false) => t.max(first + 50), (true, true) => t.min(last), (false, true) => t.max(first), (false, false) => t.min(last - 50) };
+            if !out && if end { t < limit } else { t > limit } { return false }
+            if end { b.end = t } else { b.start = t }
+            keep = self.update_break(&mut b, true, 50, end);
+        }
+        if keep { self.breaks[n] = b } else { self.breaks.remove(n); self.drag_break = Some(Drag { n: usize::MAX, end, limit }) }
+        self.sync_breaks();
+        true
+    }
+
+    /// After a break end was dragged: breaks that are no longer valid go.
+    pub(super) fn drop_invalid_breaks(&mut self) { self.remove_invalid_breaks(); self.sync_breaks() }
+
+    /// A right click on a break: it goes, unless it is 5 s or longer.
+    pub(super) fn delete_break(&mut self, n: usize) {
+        if self.breaks[n].len() >= 5000 { return }
+        self.checkpoint();
+        self.breaks.remove(n);
+        self.sync_breaks();
+    }
+
     /// Sorted, and as the map has them.
     fn sync_breaks(&mut self) {
         self.breaks.sort_by_key(|b| b.start);
@@ -209,7 +260,7 @@ impl Editor {
             let after = self.objs.partition_point(|o| o.h.time < b.len() / 2 + b.start);
             if labels {
                 if b.start >= left && b.start <= right {
-                    if let Some(img) = self.texts.img("Break", 16.0, 0, false, h as f32) { put(cv, &img, (self.time_to_x(b.start as f64, w, h) / r + 5.0, 35.0), (0.0, 0.0), [255; 3], 1.0) }
+                    if let Some(img) = self.texts.img("Break", 16.0, 0, true, h as f32) { put(cv, &img, (self.time_to_x(b.start as f64, w, h) / r + 5.0, 35.0), (0.0, 0.0), [255; 3], 1.0) }
                 }
                 continue;
             }

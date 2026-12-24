@@ -395,11 +395,11 @@ impl Editor {
             if let Some(s) = &self.timing.left { centre(cv, s, 270.0, y + 10.0, r, 1.0, [255; 3], 1.0, false) }
             if let Some(s) = &self.timing.right { centre(cv, s, 382.0, y + 10.0, r, 1.0, [255; 3], 1.0, false) }
             // labels right-aligned in a 100-wide box from x 155
-            if let Some(img) = self.texts.img(&labels[k], 14.0, 0, false, h as f32) { put(cv, &img, (255.0, y + 3.0), (1.0, 0.0), [255; 3], 1.0) }
-            if let Some(img) = self.texts.img(&values[k], 14.0, 0, false, h as f32) { put(cv, &img, (324.0, y + 10.0), (0.5, 0.5), [255; 3], 1.0) }
+            if let Some(img) = self.texts.img(&labels[k], 14.0, 0, true, h as f32) { put(cv, &img, (255.0, y + 3.0), (1.0, 0.0), [255; 3], 1.0) }
+            if let Some(img) = self.texts.img(&values[k], 14.0, 0, true, h as f32) { put(cv, &img, (324.0, y + 10.0), (0.5, 0.5), [255; 3], 1.0) }
         }
         let note = self.l("EditorModeTiming_TimingMenuNote");
-        if let Some(img) = self.texts.img(&note, 14.0, 0, false, h as f32) { put(cv, &img, (145.0, 150.0), (0.0, 0.0), [255; 3], 1.0) }
+        if let Some(img) = self.texts.img(&note, 14.0, 0, true, h as f32) { put(cv, &img, (145.0, 150.0), (0.0, 0.0), [255; 3], 1.0) }
         if let Some(s) = &self.timing.manual { centre(cv, s, 455.0, 146.0, r, 1.0, [255; 3], 1.0, false) }
         let mut texts = std::mem::replace(&mut self.texts, Texts::empty());
         self.timing.move_notes.draw(cv, now, (&self.timing.boxes.0, &self.timing.boxes.1), &mut texts, 1.0);
@@ -409,7 +409,7 @@ impl Editor {
             Some(p) => { let b = (self.time as i32 as f64 - p.time) / p.beat_length; let sig = p.meter.max(1) as i64; let (mut beat, mut st) = ((b as i64) % sig, b.floor() as i64 / sig); if self.time < p.time { beat += 3; st -= 1 } format!("{st}:{beat}") }
             None => self.l("EditorModeTiming_TimingSectionNotTimed"),
         };
-        if let Some(img) = self.texts.img(&beat_text, 13.0, 0, false, h as f32) { put(cv, &img, (vw - 200.0, 20.0), (1.0, 0.0), [255; 3], 1.0) }
+        if let Some(img) = self.texts.img(&beat_text, 13.0, 0, true, h as f32) { put(cv, &img, (vw - 200.0, 20.0), (1.0, 0.0), [255; 3], 1.0) }
         // the tap window: its background, four beat lights (the measure's first beat green, the others white in turn), Tap and Reset
         if let Some(s) = &self.timing.metro_bg { tl(cv, s, vw - 200.0, 0.0, r, 1.0, [255; 3], 1.0, false) }
         let mut lights = [[0u8; 3]; 4];

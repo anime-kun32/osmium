@@ -132,6 +132,7 @@ impl Editor {
     /// A frame's input for the windows: whether they took the mouse and the keyboard.
     pub fn update_forms(&mut self, i: &form::In, out: &mut Out) -> (bool, bool) {
         self.form_mouse = i.mouse;
+        self.dpi = i.scale as f32;
         if self.forms.is_empty() { self.form_down = i.down; return (false, false) }
         let press = i.down && !std::mem::replace(&mut self.form_down, i.down);
         let modal = self.forms.iter().rposition(Open::modal);

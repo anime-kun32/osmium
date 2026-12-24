@@ -110,6 +110,8 @@ pub struct Beatmap {
     pub load_error: Option<String>,
     /// Target Practice's circles (`target::generate`) replaced the objects; None for a normal map.
     pub target: Option<std::sync::Arc<target::Target>>,
+    /// The editor's View > Stacking is off: nothing is stacked.
+    pub stacking_off: bool,
 }
 
 /// A `Background` / `Video` event line.

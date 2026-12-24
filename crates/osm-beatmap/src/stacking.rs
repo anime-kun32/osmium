@@ -99,7 +99,7 @@ fn run(o: &[O], threshold: f32, version: i32, lazer: bool) -> Vec<i32> {
 pub fn stack_heights(bm: &Beatmap, mods: i32) -> Vec<i32> {
     if mods & crate::score::Mods::LAZER != 0 { return lazer_stack_heights(bm, mods) }
     // stable returns early unless PlayModes.Osu
-    if bm.general.get("Mode").is_some_and(|m| m.trim() != "0") { return vec![0; bm.hit_objects.len()]; }
+    if bm.stacking_off || bm.general.get("Mode").is_some_and(|m| m.trim() != "0") { return vec![0; bm.hit_objects.len()]; }
     let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
     let ar = bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0));
     let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), ar, d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);

@@ -705,6 +705,19 @@ impl Scene {
         out
     }
 
+    /// The follow points at `t` (`at`: field to window px).
+    pub(crate) fn draw_follow_points(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: &dyn Fn(f32, f32) -> (f32, f32)) {
+        if sp.followpoint.is_empty() { return }
+        // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)
+        let n = sp.followpoint.len();
+        let delay = anim_delay(sp, n);
+        for (x, y, ang, a, sc, t0) in self.follow_points(t, sp.default_skin) {
+            let fp = &sp.followpoint[(((t - t0).max(0) as f64 / delay) as usize) % n];
+            let (px, py) = at(x, y);
+            sprite(cv, fp, px, py, ratio, 0.625 * sc, ang, (255, 255, 255), a, false)
+        }
+    }
+
     /// Spinners (new-style art): all sprites sit at the screen centre x, y = 248 (virtual; `29 + 219`, std play), 0.625 sprite scale.
     /// The drawn part of a slider's path at `t`: snaking grows it over [start - preempt, start - preempt*2/3];
     /// snaking out (osmium's) shrinks it from the side the ball left over the last pass
@@ -1137,16 +1150,7 @@ impl Scene {
         let fade_from = cv.cmds.len();
         if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, sp.lighting.as_ref(), t, ratio, &at, &mut fall, fail) } else if let Some(ts) = &self.taiko { self.draw_taiko(&mut cv, ts, sp, t, w, h, &mut fall) } else {
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
-        if !sp.followpoint.is_empty() {
-            // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)
-            let n = sp.followpoint.len();
-            let delay = anim_delay(sp, n);
-            for (x, y, ang, a, sc, t0) in self.follow_points(t, sp.default_skin) {
-                let fp = &sp.followpoint[(((t - t0).max(0) as f64 / delay) as usize) % n];
-                let (px, py) = at(x, y);
-                sprite(&mut cv, fp, px, py, ratio, 0.625 * sc, ang, (255, 255, 255), a, false)
-            }
-        }
+        self.draw_follow_points(&mut cv, sp, t, ratio, &at);
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
         // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
         if let Some(l) = sp.lighting.as_ref().filter(|_| self.hit_lighting) {

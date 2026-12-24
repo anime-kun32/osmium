@@ -127,6 +127,11 @@ pub struct Editor {
     drag: DragKind, drag_from: (f32, f32), drag_to: (f32, f32), drag_moved: bool, drag_offset: (f32, f32), drag_time: i32, timeline_drag: (i32, i32),
     drag_snapshot: Option<Snapshot>, drag_select: bool, drag_point: Option<(u64, usize)>, resize: Option<u64>,
     hovered: Option<u64>, hover_point: Option<usize>, ignore_drag: bool,
+    /// the break end being dragged on the timeline
+    drag_break: Option<breaks::Drag>,
+    /// the unrounded spot the mouse snaps to; where the mouse was when a drag snapped onto the object before (it holds within 8 px);
+    /// the 45-degree guide line (field px); the distance snap button is red (the snapped spot is outside the field), since (game ms)
+    snapped: (f32, f32), stack_snap: Option<(f32, f32)>, snap_line: Option<((f32, f32), (f32, f32))>, dist_red: (bool, f64),
     copied: Vec<Obj>,
     /// effect times (game ms): tool / toggle button fades, rate arrow move, kiai alert, tip text
     /// button fades (from, to, game ms): the four tools and the seven toggles
@@ -134,7 +139,9 @@ pub struct Editor {
     /// the bookmark buttons over the seek bar: shown, since (game ms)
     bm_menu: (bool, f64),
     drawn_at: f64, rate_from: (f64, f64, f64), kiai_on: (bool, f64), opened: f64,
-    tex: Tex, select_sp: Option<Sp>, texts: Texts, tip: String, coord_text: String,
+    tex: Tex, select_sp: Option<Sp>, texts: Texts, tip: String, coord_text: String, coord_tint: [u8; 3],
+    /// the display's scale (the tip text's size goes by it, not by the window's height)
+    dpi: f32,
     bg: Option<Arc<osm_assets::Image>>,
     pub snaking: bool, pub hit_animations: bool, pub follow_points: bool,
     /// the game time of the frame being handled (for effects started deep in the handlers)
@@ -148,7 +155,7 @@ pub struct Editor {
     mouse_held: bool,
     /// the "Sampleset" / "Additions" drop-downs (left): what the selection has, and what new objects get
     dd_set: Dropdown, dd_add: Dropdown,
-    /// the View menu's switches the port only keeps (cfg EditorVideo, EditorDim, the sample names, EditorStacking)
+    /// the View menu's switches (cfg EditorVideo and EditorDim, which only the test play uses, the sample names (only kept), EditorStacking)
     pub view: ViewOpts,
     /// the open windows (the last one on top), whether they have the keyboard, the mouse button as they last saw it
     forms: Vec<Open>, form_focus: bool, form_down: bool, form_mouse: (f32, f32),
@@ -218,6 +225,7 @@ impl Editor {
             placing: None, spinner_placing: None, preview: None,
             drag: DragKind::None, drag_from: (0.0, 0.0), drag_to: (0.0, 0.0), drag_moved: false, drag_offset: (0.0, 0.0), drag_time: 0, timeline_drag: (0, 0), drag_snapshot: None, drag_select: false, drag_point: None, resize: None,
             hovered: None, hover_point: None, ignore_drag: false, copied: vec![],
+            drag_break: None, snapped: (0.0, 0.0), stack_snap: None, snap_line: None, dist_red: (false, f64::MIN), dpi: 1.0, coord_tint: [255; 3],
             bm_menu: (false, f64::MIN), drawn_at: 0.0, tool_fade: [(0.0, 0.4, now); 4], toggle_fade: [(0.0, 0.4, now); 7], rate_from: (100.0, 100.0, f64::MIN), kiai_on: (false, f64::MIN), opened: now,
             tex, select_sp: sp(skin, "hitcircleselect", false), texts: Texts::new(res), tip, coord_text: String::new(), bg,
             snaking: cfg.bool("SnakingSliders", true) && cfg.bool("EditorSnakingSliders", true), hit_animations: cfg.bool("EditorHitAnimations", false), follow_points: cfg.bool("EditorFollowPoints", true), settings, clock: now,
@@ -265,6 +273,7 @@ impl Editor {
         // a slider with no point after its head yet (just placed) has no curve: it shows as its head circle
         let mut shown = self.bm.clone();
         for h in &mut shown.hit_objects { if matches!(&h.kind, Kind::Slider { points, .. } if points.iter().all(|&p| p == (h.x, h.y))) { h.kind = Kind::Circle } }
+        if !self.view.stacking { shown.stacking_off = true }
         self.scene = Scene::with_inputs(&shown, 0, &[]);
         self.scene.snaking = self.snaking;
         self.version += 1;
@@ -576,11 +585,97 @@ impl Editor {
             let d2 = |q: (f32, f32)| (q.0 - p.0).powi(2) + (q.1 - p.1).powi(2);
             let hit = if matches!(self.objs[i].h.kind, Kind::Spinner { .. }) { false } else if d2((o.x, o.y)) < radius * radius { true } else if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0;
-                sl.path.iter().any(|q| d2((q.0 + off, q.1 + off)) < radius * radius)
+                Self::near_path(&sl.path, (p.0 - off, p.1 - off), radius)
             } else { false };
             if hit { best = Some((i, dt)) }
         }
         best.map(|b| b.0)
+    }
+
+    /// Whether `p` is within `radius` of a slider's path.
+    fn near_path(path: &[(f32, f32)], p: (f32, f32), radius: f32) -> bool {
+        path.windows(2).any(|s| {
+            let ((ax, ay), (dx, dy)) = (s[0], (s[1].0 - s[0].0, s[1].1 - s[0].1));
+            let l2 = dx * dx + dy * dy;
+            let k = if l2 > 0.0 { (((p.0 - ax) * dx + (p.1 - ay) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            (ax + k * dx - p.0).hypot(ay + k * dy - p.1) < radius
+        })
+    }
+
+    /// Dragging the selection with its first object (`first`) going to `p`: where that one goes for a selected object whose head or
+    /// curve end is near another object's head or end to sit right on it. `skip`: not that object.
+    fn meet_neighbour(&self, p: (f32, f32), first: usize, skip: Option<usize>) -> Option<(f32, f32)> {
+        let near = self.radius() * 0.15;
+        let head = |k: usize| (self.objs[k].h.x as f32, self.objs[k].h.y as f32);
+        let dist = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+        let (t, preempt) = (self.time as i32, self.scene.preempt);
+        let (lo, hi) = self.shown_range();
+        for k in self.selected() {
+            let (from, to) = (self.objs[k].h.time - preempt, self.end_time(k) + preempt);
+            // of the objects around `q`, the one nearest in time to now
+            let find = |q: (f32, f32)| (0..self.objs.len()).filter(|&j| {
+                let (s, e) = (self.objs[j].h.time, self.end_time(j));
+                !self.objs[j].sel && Some(j) != skip && e >= lo && s <= hi && (self.visible(j) || e > from && s < to)
+                    && (dist(q, head(j)) < near || dist(q, self.curve_end(j)) < near || self.scene.objs[j].slider.as_ref().is_some_and(|s| Self::near_path(&s.path, q, near)))
+            }).min_by_key(|&j| ((self.objs[j].h.time - t).abs().min((self.end_time(j) - t).abs()), std::cmp::Reverse(j)));
+            let (a, b, f) = (head(k), self.curve_end(k), head(first));
+            let rel = (a.0 - f.0, a.1 - f.1);
+            let q = ((p.0 + rel.0).trunc(), (p.1 + rel.1).trunc());
+            // (the end only counts when nothing is at the head)
+            let (own, j) = match find(q) {
+                Some(j) => (a, j),
+                None if self.drag_point.is_some() || a == b => continue,
+                None => match find((q.0 + (b.0 - a.0).trunc(), q.1 + (b.1 - a.1).trunc())) { Some(j) => (b, j), None => continue },
+            };
+            if let Some(o) = [head(j), self.curve_end(j)].into_iter().find(|&o| dist(own, o) < near) { return Some((o.0 - (own.0 - f.0), o.1 - (own.1 - f.1))) }
+        }
+        None
+    }
+
+    /// The times objects are loaded for: from the shown ones' or the timeline's start to its end.
+    fn shown_range(&self) -> (i32, i32) {
+        let t = self.time as i32;
+        ((t - if self.hit_animations { self.scene.preempt } else { 800 }).min(self.timeline_left()), (t + self.scene.preempt).max(self.timeline_left() + self.timeline_range()))
+    }
+
+    /// The spacing from the object before (`previous`) or to the one after, as a line of the coordinates: the distance over the slider
+    /// travel in the time between them. Nothing next to a spinner or over 3 s away.
+    fn spacing_line(&self, t: i32, pos: (f32, f32), previous: bool) -> String {
+        let n = self.objs.len();
+        let k = if previous { (0..n).rev().find(|&k| self.end_time(k) < t - 1) } else { (0..n).find(|&k| self.objs[k].h.time > t + 1) };
+        let Some(k) = k.filter(|&k| !matches!(self.objs[k].h.kind, Kind::Spinner { .. })) else { return String::new() };
+        let (from, to, other) = if previous { (self.end_time(k), t, self.stacked_end(k)) } else { (t, self.objs[k].h.time, (self.scene.objs[k].x, self.scene.objs[k].y)) };
+        if to - from > 3000 { return String::new() }
+        let spacing = (pos.0 - other.0).hypot(pos.1 - other.1) as f64 / (self.velocity(to as f64) * (to - from) as f64);
+        format!("\n{}: {spacing:.2}x", if previous { "Prev" } else { "Next" })
+    }
+
+    /// Where the ball stops / the object is, as drawn.
+    fn stacked_end(&self, k: usize) -> (f32, f32) {
+        let (e, o, h) = (self.end_position(k), &self.scene.objs[k], &self.objs[k].h);
+        (e.0 + o.x - h.x as f32, e.1 + o.y - h.y as f32)
+    }
+
+    /// The coordinates (top right) and the spacings to the objects around: of the control point under the mouse (salmon), the selection
+    /// (yellow), or the spot the mouse snaps to.
+    fn update_coordinates(&mut self) {
+        let xy = |p: (f32, f32)| format!("x:{:.0} y:{:.0}", p.0.round(), p.1.round());
+        let pos = |k: usize| (self.scene.objs[k].x, self.scene.objs[k].y);
+        let point = self.hover_point.and_then(|n| { let k = self.hover_slider()?; Some((k, *self.control_points(k).get(n)?)) });
+        let sel = self.selected();
+        if let Some((k, p)) = point {
+            self.coord_text = xy((p.0 as f32, p.1 as f32)) + &self.spacing_line(self.objs[k].h.time, pos(k), true) + &self.spacing_line(self.end_time(k), self.stacked_end(k), false);
+            self.coord_tint = [255, 160, 122];
+        } else if let (Some(&a), Some(&b)) = (sel.first(), sel.last()) {
+            let mut s = xy(pos(a));
+            if !matches!(self.objs[a].h.kind, Kind::Spinner { .. }) { s += &(self.spacing_line(self.objs[a].h.time, pos(a), true) + &self.spacing_line(self.end_time(b), self.stacked_end(b), false)) }
+            (self.coord_text, self.coord_tint) = (s, [255, 255, 0]);
+        } else if self.placing.is_some() {
+            // (left as it is while a slider is placed)
+        } else if matches!(self.tool, Tool::Circle | Tool::Slider) {
+            let t = self.time as i32;
+            self.coord_text = xy(self.snapped) + &self.spacing_line(t, self.snapped, true) + &self.spacing_line(t, self.snapped, false);
+        } else { (self.coord_text, self.coord_tint) = (xy(self.snapped), [255; 3]) }
     }
 
     fn radius(&self) -> f32 { self.scene.radius }
@@ -628,13 +723,7 @@ impl Editor {
             }
             self.hovered = if in_tl { self.timeline_object_at(m, w, h) } else { self.selected().into_iter().find(|&k| (self.scene.objs[k].x - field.0).hypot(self.scene.objs[k].y - field.1) < self.radius()).or_else(|| self.object_at(field, self.radius() * 0.8)) }.map(|k| self.objs[k].id);
         }
-        // the snapped position: for placement the mouse, for a drag of the selection the mouse less where it grabbed the first object
-        // (distance snap then measures from the object before that one)
-        let dragging_sel = self.drag == DragKind::Field && !self.drag_select && self.drag_point.is_none();
-        let snapped = match self.selected().first().filter(|_| dragging_sel) {
-            Some(&k) => self.snapped_position((field.0.trunc() - self.drag_offset.0, field.1.trunc() - self.drag_offset.1), self.objs[k].h.time, i),
-            None => self.snapped_position(field, self.time as i32, i),
-        };
+        let snapped = self.snapped_position(field, in_tl, i);
         self.preview = None;
         if self.drag == DragKind::None && !in_tl && Self::in_field(field) {
             match self.tool {
@@ -684,7 +773,7 @@ impl Editor {
             else if self.bm_menu.0 && in_seek2 { }
             else { self.left_click(field, snapped, in_tl, m, i, w, h) }
         }
-        if i.right { self.right_click(field, in_tl, i) }
+        if i.right { self.right_click(in_tl.then(|| self.x_to_time(m.0, w, h))) }
         if i.double && self.selected().first().is_some() && (in_tl || self.tool == Tool::Select) { out.seek = Some(self.objs[self.selected()[0]].h.time as f64) }
         // drags
         if i.left_down && !i.left && self.drag == DragKind::None && !self.ignore_drag && (m.0 - self.drag_from.0).hypot(m.1 - self.drag_from.1) > 0.0 && self.drag_from != (0.0, 0.0) {
@@ -696,32 +785,83 @@ impl Editor {
         for k in 0..7 { if self.toggles[k] != shown[k] { self.fade_toggle(k, now) } }
         if self.mode == Mode::Timing { self.timing_update(i, &mut out) }
         // the coordinate readout (top right)
-        self.coord_text = match self.selected().first() { Some(&k) => format!("x:{} y:{}", self.objs[k].h.x, self.objs[k].h.y), None => format!("x:{} y:{}", snapped.0, snapped.1) };
+        self.update_coordinates();
         out
     }
 
-    /// Where a click would place an object: the mouse in the field, on the grid (Shift flips grid snap), or at the distance-spaced
-    /// spot from the previous object (a time's worth of slider travel times the spacing), snapping to that object when close.
-    fn snapped_position(&self, field: (f32, f32), t: i32, i: &In) -> (i32, i32) {
-        let mut p = (field.0.trunc(), field.1.trunc());
+    /// Where slider `k`'s ball stops / any other object is, without its stack offset.
+    fn end_position(&self, k: usize) -> (f32, f32) {
+        self.scene.objs[k].slider.as_ref().map_or((self.objs[k].h.x as f32, self.objs[k].h.y as f32), |s| if s.slides % 2 == 1 { *s.path.last().unwrap() } else { s.path[0] })
+    }
+
+    /// Where the curve of slider `k` ends / any other object is, without its stack offset.
+    fn curve_end(&self, k: usize) -> (f32, f32) { self.scene.objs[k].slider.as_ref().map_or((self.objs[k].h.x as f32, self.objs[k].h.y as f32), |s| *s.path.last().unwrap()) }
+
+    /// Where a click would place an object, or a drag takes the first selected one (the mouse less where it was grabbed): on the grid
+    /// (Shift flips grid snap), at the distance-spaced spot from the object before (a time's worth of slider travel times the spacing),
+    /// onto that object when close, or (dragging) where a selected object meets the head or end of another one.
+    fn snapped_position(&mut self, field: (f32, f32), in_tl: bool, i: &In) -> (i32, i32) {
+        let mouse = (field.0.trunc(), field.1.trunc());
+        let dist = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+        let first = self.selected().first().copied();
+        let mut p = if first.is_some() { (mouse.0 - self.drag_offset.0, mouse.1 - self.drag_offset.1) } else { mouse };
         let grid_snap = self.toggles[GRID_SNAP] != i.shift;
         let dist_snap = self.toggles[DIST_SNAP] != i.alt;
         let mut apply_grid = grid_snap;
-        if let Some(k) = (0..self.objs.len()).rev().find(|&k| self.objs[k].h.time < t && !self.objs[k].sel).filter(|&k| !matches!(self.objs[k].h.kind, Kind::Spinner { .. })) {
-            let o = &self.scene.objs[k];
-            let end = o.slider.as_ref().map_or((self.objs[k].h.x as f32, self.objs[k].h.y as f32), |s| *s.path.last().unwrap());
-            if dist_snap {
-                let d = (p.0 - end.0, p.1 - end.1);
-                let len = d.0.hypot(d.1);
-                if len > 0.0 {
-                    let dist = (self.velocity(t as f64) * 1000.0 * self.distance_spacing * (t - self.end_time(k)) as f64 / 1000.0) as f32;
-                    let q = (end.0 + d.0 / len * dist, end.1 + d.1 / len * dist);
-                    if Self::in_field(q) { p = q }
+        let mut red = self.dist_red.0;
+        self.snap_line = None;
+        // (a slider's points after the first only snap to the grid, placed or dragged)
+        let dragging = self.drag != DragKind::None;
+        if (dragging || self.tool != Tool::Select && Self::in_field(field)) && self.placing.is_none() && self.drag_point.is_none_or(|d| d.1 == 0) && !in_tl {
+            let t = first.map_or(self.time as i32, |k| self.objs[k].h.time);
+            let last = self.objs[..self.objs.partition_point(|o| o.h.time < t)].len().checked_sub(1).filter(|&k| !matches!(self.objs[k].h.kind, Kind::Spinner { .. }));
+            match last {
+                Some(k) if dist_snap => {
+                    let end = self.end_position(k);
+                    let len = dist(p, end);
+                    let travel = (self.velocity(t as f64) * self.distance_spacing * (t - self.end_time(k)) as f64) as f32;
+                    let q = (end.0 + (p.0 - end.0) / len * travel, end.1 + (p.1 - end.1) / len * travel);
+                    if Self::in_field(q) {
+                        p = q;
+                        // (the first selected object's stack offset taken out)
+                        if let Some(f) = first { p.0 -= self.scene.objs[f].x - self.objs[f].h.x as f32; p.1 -= self.scene.objs[f].y - self.objs[f].h.y as f32 }
+                        red = false;
+                    } else if self.drag == DragKind::Field && !self.drag_select { red = true }
+                    // Shift or Ctrl without grid snap: within 10 degrees of a multiple of 45, onto that angle
+                    if !grid_snap && i.shift != i.ctrl && Self::in_field(field) {
+                        let deg = ((q.0 - end.0) as f64).atan2((q.1 - end.1) as f64).to_degrees();
+                        let near = (deg / 45.0).round_ties_even() * 45.0;
+                        if (deg - near).abs() < 10.0 {
+                            let (a, d) = ((90.0 - near).to_radians(), dist(p, end));
+                            let v = (a.cos() as f32, a.sin() as f32);
+                            p = (end.0 + v.0 * d, end.1 + v.1 * d);
+                            self.snap_line = Some((end, (end.0 + v.0 * d * 2.0, end.1 + v.1 * d * 2.0)));
+                            apply_grid = false;
+                        }
+                    }
+                    if dist(field, end) < self.radius() * 0.6 { p = end; apply_grid = false }
                 }
-                if (field.0 - end.0).hypot(field.1 - end.1) < self.radius() * 0.6 { p = end; apply_grid = false }
+                Some(k) => {
+                    let end = self.end_position(k);
+                    match (first, self.stack_snap) {
+                        (None, _) => self.stack_snap = None,
+                        (Some(f), None) => if dist((self.objs[f].h.x as f32, self.objs[f].h.y as f32), end) < self.radius() * 0.15 {
+                            self.stack_snap = Some(mouse);
+                            (p, apply_grid) = (end, false);
+                        },
+                        // held until the mouse gets 8 px away
+                        (Some(_), Some(from)) => if dist(field, from) > 8.0 { self.stack_snap = None } else { (p, apply_grid) = (end, false) },
+                    }
+                }
+                None => self.stack_snap = None,
             }
-        }
-        if apply_grid { p = ((p.0 / self.grid as f32).round() * self.grid as f32, (p.1 / self.grid as f32).round() * self.grid as f32) }
+            if let Some(f) = first.filter(|_| dragging && !self.drag_select && self.stack_snap.is_none()) {
+                if let Some(q) = self.meet_neighbour(p, f, last.filter(|_| dist_snap)) { (p, apply_grid) = (q, false) }
+            }
+        } else { red = false }
+        if red != self.dist_red.0 { self.dist_red = (red, self.clock) }
+        if apply_grid { let g = self.grid as f32; p = ((p.0 / g).round_ties_even() * g, (p.1 / g).round_ties_even() * g) }
+        self.snapped = p;
         let mut p = (p.0 as i32, p.1 as i32);
         // placing over an object: onto its head (or end) when close
         if matches!(self.tool, Tool::Circle | Tool::Slider) && self.placing.is_none() && self.drag == DragKind::None {
@@ -729,8 +869,10 @@ impl Editor {
             if let Some(k) = self.hovered.and_then(|id| self.idx(id)) {
                 let o = &self.objs[k].h;
                 let end = self.scene.objs[k].slider.as_ref().map(|s| *s.path.last().unwrap());
+                let from = p;
                 if (field.0 - o.x as f32).hypot(field.1 - o.y as f32) < near { p = (o.x, o.y) }
                 else if let Some(e) = end.filter(|e| (field.0 - e.0).hypot(field.1 - e.1) < near) { p = (e.0 as i32, e.1 as i32) }
+                if p != from { self.snapped = (p.0 as f32, p.1 as f32) }
             }
         }
         p
@@ -964,8 +1106,10 @@ impl Editor {
         id
     }
 
-    fn right_click(&mut self, _field: (f32, f32), _in_tl: bool, _i: &In) {
+    /// `tl`: the time under the mouse on the timeline.
+    fn right_click(&mut self, tl: Option<i32>) {
         if self.mode != Mode::Compose { return }
+        if let Some(n) = tl.and_then(|t| self.break_at(t)) { return self.delete_break(n) }
         if let Some(p) = self.placing.as_ref() {
             let k = self.idx(p.id);
             let place_last = p.valid || k.is_none_or(|k| self.control_points(k).len() <= 1);
@@ -1006,6 +1150,7 @@ impl Editor {
         let hov = self.hovered.and_then(|id| self.idx(id));
         self.drag_moved = false;
         self.drag_snapshot = Some(self.snapshot());
+        self.drag_break = None;
         if in_tl && self.drag_point.is_none() {
             self.drag = DragKind::Timeline;
             let t = self.x_to_time(self.drag_from.0, w, h);
@@ -1014,7 +1159,8 @@ impl Editor {
                 self.resize = resize.then_some(self.objs[k].id);
                 self.drag_time = t - self.objs[k].h.time;
                 self.drag_select = false;
-            } else { self.timeline_drag = (t, t); self.drag_select = true; self.select_none() }
+            } else if let Some(d) = self.break_end_at(t, m.0, w, h).filter(|_| self.mode == Mode::Compose) { self.drag_break = Some(d) }
+            else { self.timeline_drag = (t, t); self.drag_select = true; self.select_none() }
             return;
         }
         if self.mode != Mode::Compose { return }
@@ -1025,7 +1171,7 @@ impl Editor {
         if self.toggles[NOTE_LOCK] { return }
         if let Some(k) = hov.filter(|&k| self.objs[k].sel) {
             let first = self.selected()[0];
-            self.drag_offset = (field.0.trunc() - self.objs[first].h.x as f32, field.1.trunc() - self.objs[first].h.y as f32);
+            self.drag_offset = ((field.0 - self.scene.objs[first].x).trunc(), (field.1 - self.scene.objs[first].y).trunc());
             let _ = k;
         }
     }
@@ -1094,7 +1240,11 @@ impl Editor {
                     let d = if t > rr { (t - rr) / 2 } else if t < l { (t - l) / 2 } else { 0 };
                     if d != 0 { out.seek = Some(self.time + d as f64) }
                 }
-                if let Some(id) = self.resize {
+                if self.drag_break.is_some() {
+                    self.select_none();
+                    let t = self.snap(t as f64);
+                    self.drag_moved |= self.drag_break_to(t);
+                } else if let Some(id) = self.resize {
                     let Some(k) = self.idx(id) else { return };
                     let start = self.objs[k].h.time;
                     match &self.objs[k].h.kind {
@@ -1156,7 +1306,9 @@ impl Editor {
         let moved = self.drag_moved;
         self.drag = DragKind::None;
         (self.drag_point, self.resize, self.drag_select, self.drag_moved, self.drag_offset) = (None, None, false, false, (0.0, 0.0));
-        if moved { self.update_breaks(false, false, true) }
+        // (a dragged break only goes when it ended up invalid; no other one is made for its gap)
+        if self.drag_break.take().is_some() { if moved { self.drop_invalid_breaks() } }
+        else if moved { self.update_breaks(false, false, true) }
     }
 
     fn seek_left(&mut self, rate: i32, out: &mut Out) { self.seek_by(-1, rate, out) }
@@ -1532,8 +1684,8 @@ impl Editor {
         // the bottom bar: time, percentage, rate, buttons, kiai alert
         let time_text = forms::form_time(t);
         let pct = if t < 0 { "intro".to_string() } else if t as f64 > self.audio_len { "outro".into() } else { format!("{:.1}%", t as f64 / self.audio_len * 100.0) };
-        if let Some(img) = self.texts.img(&time_text, 14.0, 0, false, h as f32) { put(&mut cv, &img, (10.0, 463.0), (0.0, 0.0), [255; 3], 1.0) }
-        if let Some(img) = self.texts.img(&pct, 12.0, 0, false, h as f32) { put(&mut cv, &img, (70.0, 465.0), (0.0, 0.0), [255; 3], 1.0) }
+        if let Some(img) = self.texts.img(&time_text, 14.0, 0, true, h as f32) { put(&mut cv, &img, (10.0, 463.0), (0.0, 0.0), [255; 3], 1.0) }
+        if let Some(img) = self.texts.img(&pct, 12.0, 0, true, h as f32) { put(&mut cv, &img, (70.0, 465.0), (0.0, 0.0), [255; 3], 1.0) }
         if let Some(s) = &self.tex.rate_bg { centre(&mut cv, s, vw - 77.0, 470.0, r, 1.0, [255; 3], 1.0, false) }
         for (k, x) in [85.0, 62.0, 41.0, 18.0].into_iter().enumerate() {
             let rate = 25.0 * (k + 1) as f64;
@@ -1558,7 +1710,7 @@ impl Editor {
         // the tip line (10 s, then fades over 500 ms)
         let ta = 1.0 - ((now - self.opened - 10000.0) / 500.0).clamp(0.0, 1.0) as f32;
         if ta > 0.0 && !self.tip.is_empty() {
-            if let Some(img) = self.texts.img_wrapped(&self.tip, 10.0, 0, false, h as f32, Some(vw - 140.0)) { put(&mut cv, &img, (70.0, 70.0), (0.0, 0.0), [255; 3], ta) }
+            if let Some(img) = self.texts.img_aligned(&self.tip, 10.0 * self.dpi * 768.0 / h as f32, 0, true, h as f32, Some(vw - 140.0), true) { put(&mut cv, &img, (vw / 2.0, 70.0), (0.5, 0.0), [255; 3], ta) }
         }
         cv
     }
@@ -1717,23 +1869,32 @@ impl Editor {
         }
         // tools (left) and toggles (right): the active ones bright
         for k in 0..4 { if let Some(s) = &self.tex.tools[k] { tl(cv, s, 0.0, 140.0 + 60.0 * k as f32, r, 1.0, [255; 3], Self::fade_alpha(self.tool_fade[k], now), false) } }
+        // (the distance snap button turns red over 100 ms while the snapped spot is outside the field)
+        let red = ((now - self.dist_red.1) / 100.0).clamp(0.0, 1.0);
+        let gb = (255.0 * if self.dist_red.0 { 1.0 - red } else { red }) as u8;
         let ty = [80.0, 140.0, 180.0, 220.0, 260.0, 320.0, 380.0];
-        for k in 0..7 { if let Some(s) = &self.tex.toggles[k] { tl(cv, s, vw - 50.0, ty[k], r, 1.0, [255; 3], Self::fade_alpha(self.toggle_fade[k], now), false) } }
+        for k in 0..7 { if let Some(s) = &self.tex.toggles[k] { tl(cv, s, vw - 50.0, ty[k], r, 1.0, if k == DIST_SNAP { [255, gb, gb] } else { [255; 3] }, Self::fade_alpha(self.toggle_fade[k], now), false) } }
         // beat snap divisor
         let title = format!("{}:", self.l("EditorModeCompose_BeatSnapDivisor"));
-        if let Some(img) = self.texts.img(&title, 14.0, 0, false, h as f32) { put(cv, &img, (vw.ceil() - 200.0, 0.0), (0.0, 0.0), [255; 3], 1.0) }
+        if let Some(img) = self.texts.img(&title, 14.0, 0, true, h as f32) { put(cv, &img, (vw.ceil() - 200.0, 0.0), (0.0, 0.0), [255; 3], 1.0) }
         let d = format!("1/{}", self.divisor);
-        if let Some(img) = self.texts.img(&d, 14.0, 0, false, h as f32) { put(cv, &img, (vw.ceil() - 40.0, 15.0), (0.0, 0.0), [255; 3], 1.0) }
+        if let Some(img) = self.texts.img(&d, 14.0, 0, true, h as f32) { put(cv, &img, (vw.ceil() - 40.0, 15.0), (0.0, 0.0), [255; 3], 1.0) }
         let (bx, by, bw) = (vw.ceil() - 190.0, 25.0, 140.0);
         Self::quad(cv, (bx * r, (by + 4.0) * r), ((bx + bw) * r, (by + 6.0) * r), [255, 255, 255, 120]);
         let kx = bx + bw * (self.divisor - 1) as f32 / 15.0;
         Self::quad(cv, ((kx - 2.0) * r, by * r), ((kx + 2.0) * r, (by + 10.0) * r), [255, 255, 255, 255]);
-        if let Some(img) = self.texts.img(&self.coord_text.clone(), 10.0, 0, true, h as f32) { put(cv, &img, (vw.ceil() - 50.0, 36.0), (0.0, 0.0), [255; 3], 1.0) }
+        if let Some(img) = self.texts.img(&self.coord_text.clone(), 10.0, 0, true, h as f32) { put(cv, &img, (vw.ceil() - 50.0, 36.0), (0.0, 0.0), self.coord_tint, 1.0) }
         // the drag box in the field
         if self.drag == DragKind::Field && self.drag_select && self.drag_from != self.drag_to {
             let (a, b) = (self.drag_from, self.drag_to);
             for (p, q) in [(a, (b.0, a.1)), ((b.0, a.1), b), (b, (a.0, b.1)), ((a.0, b.1), a)] { Self::line(cv, p, q, [255, 255, 255, 180]) }
             Self::quad(cv, a, b, [255, 255, 255, 20]);
+        }
+        // the 45-degree guide: blinking (600 ms), fading out along the line
+        if let Some((a, b)) = self.snap_line {
+            let blink = (now as i64 % 600 - 300).abs() as f32 / 300.0;
+            let at = |k: f32| (ox + (a.0 + (b.0 - a.0) * k) * r, oy + (a.1 + (b.1 - a.1) * k) * r);
+            for k in 0..32 { Self::line(cv, at(k as f32 / 32.0), at((k + 1) as f32 / 32.0), [255, 255, 255, (255.0 * blink * (1.0 - (k as f32 + 0.5) / 32.0)) as u8]) }
         }
         // the hovered / selected slider's control points (white; red where two meet; the hovered one bright)
         if let Some(si) = self.hover_slider().filter(|_| self.tool == Tool::Select || self.placing.is_some()) {
@@ -1777,6 +1938,7 @@ impl Editor {
         let at = |x: f32, y: f32| (ox + x * r, oy + y * r);
         let lerp = |a: f32, b: f32, t0: i32, t1: i32| if t <= t0 { a } else if t >= t1 || t1 == t0 { b } else { a + (b - a) * (t - t0) as f32 / (t1 - t0) as f32 };
         let force = if self.hit_animations { 0 } else { 800 };
+        if self.follow_points { sc.draw_follow_points(cv, sp, t, r, &at) }
         // spinners (under everything): the gameplay spinner, still
         sc.draw_spinners(cv, sp, t, r);
         let mut approaches = vec![];
@@ -1791,7 +1953,7 @@ impl Editor {
         }
         // selection rings: drawn whenever the object is in the manager's range (the sprite has no fade of its own), so also for selected
         // objects not shown yet / any more (those first, under the shown ones)
-        let (lo, hi) = ((t - if self.hit_animations { sc.preempt } else { 800 }).min(self.timeline_left()), (t + sc.preempt).max(self.timeline_left() + self.timeline_range()));
+        let (lo, hi) = self.shown_range();
         if let Some(s) = &self.select_sp {
             for (_, o) in sc.objs.iter().enumerate().filter(|(k, o)| self.objs[*k].sel && !o.spinner && o.end >= lo && o.start <= hi && !items.iter().any(|it| it.0 == *k)) {
                 let (cx, cy) = at(o.x, o.y);
@@ -2034,6 +2196,88 @@ pub(super) mod tests {
         e.select_none();
         e.key_sample_set(2, false);
         assert_eq!(e.sample().normal_set, 2);
+    }
+
+    fn held(e: &mut Editor, m: (f32, f32)) -> Out { e.update(0.0, &In { mouse: m, left_down: true, ..Default::default() }, (1280, 720)) }
+
+    #[test]
+    fn drags_a_breaks_end_on_the_timeline() {
+        let mut e = editor(&format!("{MAP}100,100,1000,1,0\n100,100,10000,1,0\n"));
+        assert_eq!(e.bm.breaks, vec![(1200, 8800)]);
+        e.set_time(8000.0);
+        let y = 60.0;
+        let x = |e: &Editor, t: f64| e.time_to_x(t, 1280, 720);
+        // press just inside its end, and drag it in: onto the beat
+        let from = x(&e, 8800.0) - 4.0;
+        e.update(0.0, &In { mouse: (from, y), left_up: true, ..Default::default() }, (1280, 720));
+        e.update(0.0, &In { mouse: (from, y), left: true, left_down: true, ..Default::default() }, (1280, 720));
+        held(&mut e, (from - 1.0, y));
+        assert!(e.drag_break.is_some());
+        let to = x(&e, 7010.0);
+        held(&mut e, (to, y));
+        e.update(0.0, &In { mouse: (to, y), left_up: true, ..Default::default() }, (1280, 720));
+        assert_eq!(e.bm.breaks, vec![(1200, 7000)]);
+        assert!(e.breaks[0].custom_end && !e.breaks[0].custom_start);
+        // the custom end stays when objects change, and undo brings the old one back
+        e.rebuild();
+        assert_eq!(e.bm.breaks, vec![(1200, 7000)]);
+        e.undo();
+        assert_eq!(e.bm.breaks, vec![(1200, 8800)]);
+        // 5 s or longer: a right click leaves it; a shorter one goes
+        e.right_click(Some(5000));
+        assert_eq!(e.bm.breaks.len(), 1);
+        e.breaks[0].end = 5000;
+        e.right_click(Some(4000));
+        assert!(e.bm.breaks.is_empty());
+    }
+
+    #[test]
+    fn dragged_objects_snap_onto_others() {
+        let mut e = editor(&format!("{MAP}300,300,500,1,0\n100,100,1000,1,0\n200,100,1500,1,0\n"));
+        e.toggles[DIST_SNAP] = false;
+        e.set_time(1000.0);
+        frame(&mut e, (100.0, 100.0), false, false);
+        frame(&mut e, (100.0, 100.0), true, false);
+        held(&mut e, at((101.0, 100.0)));
+        // within 0.15 of a radius of the next object it sits right on it, once it is there itself
+        held(&mut e, at((199.0, 102.0)));
+        held(&mut e, at((199.0, 102.0)));
+        assert_eq!((e.bm.hit_objects[1].x, e.bm.hit_objects[1].y), (200, 100));
+        held(&mut e, at((230.0, 120.0)));
+        assert_eq!((e.bm.hit_objects[1].x, e.bm.hit_objects[1].y), (229, 120));
+    }
+
+    #[test]
+    fn a_sliders_later_points_ignore_distance_snap() {
+        let mut e = editor(&format!("{MAP}256,192,1000,1,0\n"));
+        assert!(e.toggles[DIST_SNAP]);
+        e.change_tool(Tool::Slider);
+        e.set_time(1500.0);
+        frame(&mut e, (100.0, 192.0), false, false);
+        frame(&mut e, (100.0, 192.0), true, false);
+        // its head at the spaced spot (a beat's 140 px of travel at 0.8x)
+        assert_eq!((e.objs[1].h.x, e.objs[1].h.y), (144, 192));
+        frame(&mut e, (300.0, 300.0), false, false);
+        assert_eq!(e.snapped, (300.0, 300.0));
+    }
+
+    #[test]
+    fn coordinates_show_the_spacing() {
+        // 70 px in a beat (140 px of travel)
+        let mut e = editor(&format!("{MAP}100,100,1000,1,0\n170,100,1500,1,0\n170,240,2000,1,0\n"));
+        e.objs[1].sel = true;
+        e.update_coordinates();
+        assert_eq!(e.coord_text, "x:170 y:100\nPrev: 0.50x\nNext: 1.00x");
+        assert_eq!(e.coord_tint, [255, 255, 0]);
+    }
+
+    #[test]
+    fn stacking_can_be_switched_off() {
+        let mut e = editor(&format!("{MAP}100,100,1000,1,0\n100,100,1200,1,0\n"));
+        assert!(e.scene.objs[0].x < 100.0);
+        e.view.stacking = false;
+        e.rebuild();
+        assert_eq!(e.scene.objs[0].x, 100.0);
     }
 
     #[test]

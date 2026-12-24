@@ -344,6 +344,14 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         Some([s, k, b, v, true]) => osm_render::visual::Settings::from_map(&ctx.opts.borrow().cfg, [s, k, b, v], ctx.dim_level.borrow().get(&folder).copied()),
         _ => osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg),
     };
+    // the editor's test play has no visual settings of its own: the editor's 30 % dim (the map's with "Dim Background" on), storyboard and
+    // video as the editor's View menu has them, the map's skin and hitsounds
+    let vs = if test.is_some() {
+        let o = ctx.opts.borrow();
+        let own = ctx.dim_level.borrow().get(&folder).map_or(o.cfg.num("DimLevel", 80.0), |&d| d as f64).clamp(0.0, 100.0);
+        let hide = !o.cfg.bool("EditorVideo", true);
+        osm_render::visual::Settings { dim: if o.cfg.bool("EditorDim", false) { own } else { 30.0 }, storyboard_off: hide, video_off: hide, skin_off: false, hitsounds_off: false }
+    } else { vs };
     // Cinema: dim 0, storyboard + video on, beatmap skin and hitsounds not ignored, for this play only
     let vs = if cinema { osm_render::visual::Settings { dim: 0.0, storyboard_off: false, video_off: false, skin_off: false, hitsounds_off: false } } else { vs };
     // stable's Player leaves at once ("can't load beatmap") when the loader threw, when a colour it reads (beatmap skin on) is

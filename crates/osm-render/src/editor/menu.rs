@@ -164,7 +164,7 @@ impl Editor {
             SNAKING => { self.view.snaking = !self.view.snaking; self.snaking = self.view.snaking && self.view.snaking_option; self.rebuild() }
             HIT_ANIMS => self.hit_animations = !self.hit_animations,
             FOLLOW => self.follow_points = !self.follow_points,
-            STACKING => self.view.stacking = !self.view.stacking,
+            STACKING => { self.view.stacking = !self.view.stacking; self.rebuild() }
             d if (DIVISOR + 1..=DIVISOR + 16).contains(&d) => self.set_divisor((d - DIVISOR) as i32),
             r if (RATE..RATE + 4).contains(&r) => { let v = 25.0 * (r - RATE + 1) as f64; self.set_rate(v, now); out.rate = Some(v) }
             GRID_SNAPPING => { let i = In::default(); self.toggle(GRID_SNAP, now, &i) }
