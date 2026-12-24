@@ -4,6 +4,8 @@
 /tools/*
 # the English-table helper osmium runs at runtime (loc.rs); its build output stays ignored
 !/tools/locdump/
+# headless test compositor, cut off from the desktop
+!/tools/nested.sh
 /tools/locdump/bin/
 /tools/locdump/obj/
 /osu-screenshots/
