@@ -74,8 +74,12 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     // not going on to song select: its part isn't kept (the skin can change before it opens)
     if back_to.is_none() { ctx.preload.take(); }
     // the skin the menu's sprites are from (another screen opened from here can change it)
-    let skin_now = || (ctx.skin_dir.borrow().clone(), ctx.hires_applied.get());
-    let mut menu_skin = skin_now();
+    let mut menu_skin = ctx.skin_key();
+    // the skin changed while another screen was up
+    let reskin_stale = |m: &mut menu::Menu, had: &mut SkinKey| {
+        let key = ctx.skin_key();
+        if *had != key { *had = key; if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
+    };
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
@@ -579,6 +583,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                 let mut back_started = false;
                 let mut live = |now: f64, size: (usize, usize), mouse: (f32, f32), audio: &menu::Audio| {
                     if !std::mem::replace(&mut back_started, true) {
+                        reskin_stale(&mut m, &mut menu_skin);
                         m.reenter(now, true);
                         // (its "Now Playing" as the switch starts, not once it's over)
                         if let Some(t) = audio.track { m.now_playing(np(t), now) }
@@ -603,7 +608,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = ctx.menu_maps(); n_maps.set(count_maps()); set_info(&mut m) }
-            if menu_skin != skin_now() { menu_skin = skin_now(); if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
+            reskin_stale(&mut m, &mut menu_skin);
             let seamless = ctx.seamless.get();
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0, seamless);
             banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
@@ -640,7 +645,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             win.set_opacity((3.0 - 3.0 * p as f64).min(1.0));
             if p >= 1.0 { return None }
         }
-        { let (b, bg) = (ctx.builtin, ctx.menu_bg.get()); if let Some(Some(sp)) = ctx.reskin_bg(move |s| menu::MenuSprites::load(s, b, bg)) { m.reskin(sp); menu_skin = skin_now() } }
+        { let (b, bg) = (ctx.builtin, ctx.menu_bg.get()); if let Some(Some(sp)) = ctx.reskin_bg(move |s| menu::MenuSprites::load(s, b, bg)) { m.reskin(sp); menu_skin = ctx.skin_key() } }
         if let Some(t) = m.reveal_since(now) { super::lazer_intro::set_flash(ctx.t0.elapsed().as_secs_f64() * 1000.0 - t) }
         let mut cv = m.draw(now, (w, h), &ctx.sprites());
         // the Jump To window draws the music controls again over itself

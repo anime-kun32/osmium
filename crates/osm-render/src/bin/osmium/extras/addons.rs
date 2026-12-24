@@ -40,7 +40,7 @@ impl Ctx<'_> {
                 Out::Sample(s, vol) => self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol, pan: 0.0 }]),
                 Out::Config(k, v) => self.opts.borrow_mut().cfg.set(&k, v),
                 // their strings and controls in the options, their replaced images and sounds in the skin
-                Out::Reloaded => { self.opts.borrow_mut().rebuild(); self.force_reskin.set(true) }
+                Out::Reloaded => { self.opts.borrow_mut().rebuild(); self.skin_edited() }
                 Out::OpenFolder(p) => open_folder(&p),
             }
         }

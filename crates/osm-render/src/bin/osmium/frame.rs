@@ -136,7 +136,7 @@ impl Ctx<'_> {
         if ml_open {
             let mi = osm_render::mania_layout::In { mouse, left: buttons & 3 != 0, key: win.first_xna_pressed() };
             for n in ml.update(now, &mi, win.get_size(), &mut o) { pitched(n, 1.0) }
-            if std::mem::take(&mut ml.skin_saved) { osm_assets::forget_listings(); self.force_reskin.set(true) }
+            if std::mem::take(&mut ml.skin_saved) { osm_assets::forget_listings(); self.skin_edited() }
         }
         drop(ml);
         // the collections dialog: mouse and keyboard while it's open, typing into its focused box
@@ -224,7 +224,7 @@ impl Ctx<'_> {
         let hdr = hdr_output(&o.cfg);
         if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) | (hdr != self.hdr.replace(hdr)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
         // "Use lazer skin layouts" changed: the skin reloads with or without its layout
-        if osm_render::extras::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
+        if osm_render::extras::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.skin_edited() }
         // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): below 100 % the objects dimmed; past it, as far as gameplay
         // has the screen raised by now (`game`, eased by `brightness`), the frame drawn at 1/that of the light and the objects at full
         // osmium's instafade (off with LEGACY=1)

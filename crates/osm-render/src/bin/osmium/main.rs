@@ -109,6 +109,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     account_replies: (mpsc::Sender<AccountReply>, mpsc::Receiver<AccountReply>), last_username: String,
     /// the skin's files changed on disk (skin.ini saved): reload it at the next `reskin`
     force_reskin: std::cell::Cell<bool>,
+    /// counts those changes (`skin_edited`): sprites loaded before one are out of date though the skin's folder is the same
+    skin_gen: std::cell::Cell<u32>,
     /// cfg `Skin` as of the last `chosen_skin`
     skin_name: RefCell<String>,
     /// a skin being loaded by `reskin_bg`: its folder, the resolution it is loaded for, where the result arrives
@@ -433,10 +435,16 @@ impl Loader {
     }
 }
 
-/// What `Ctx::preload_select` is loading, and the skin and resolution it is for.
-struct Preload { skin: (Option<PathBuf>, bool), menu: Option<std::thread::JoinHandle<Option<menu::MenuSprites>>>, select: Option<std::thread::JoinHandle<Option<osm_render::select::Loaded>>> }
+/// What a screen's sprites were loaded for: the skin's folder, the resolution and `Ctx::skin_gen`.
+type SkinKey = (Option<PathBuf>, bool, u32);
+
+/// What `Ctx::preload_select` is loading, and the skin it is for.
+struct Preload { skin: SkinKey, menu: Option<std::thread::JoinHandle<Option<menu::MenuSprites>>>, select: Option<std::thread::JoinHandle<Option<osm_render::select::Loaded>>> }
 
 impl Ctx<'_> {
+    fn skin_key(&self) -> SkinKey { (self.skin_dir.borrow().clone(), self.hires_applied.get(), self.skin_gen.get()) }
+    /// The skin's files or the images replacing the built-in ones changed under the same skin: everything loaded from them reloads.
+    fn skin_edited(&self) { self.force_reskin.set(true); self.skin_gen.set(self.skin_gen.get().wrapping_add(1)) }
     /// Fading out to song select: what it and the menu under it load starts now, on other threads, instead of once the screen is black.
     /// Called every frame of the fade, only the first one starts it. Not when leaving for the menu or a skin preview (the skin is about to
     /// change), nor on the Wii U, where the play's sprites and these may not fit in memory together.
@@ -446,12 +454,12 @@ impl Ctx<'_> {
         let skin = || SkinLookup { beatmap_dir: None, skin_dir: dir.clone(), builtin: b, hires };
         let (s1, s2) = (skin(), skin());
         *self.preload.borrow_mut() = Some(Preload { menu: Some(std::thread::spawn(move || menu::MenuSprites::load(&s1, b, bg))),
-            select: Some(std::thread::spawn(move || osm_render::select::SongSelect::load(&s2, b))), skin: (dir, hires) });
+            select: Some(std::thread::spawn(move || osm_render::select::SongSelect::load(&s2, b))), skin: self.skin_key() });
     }
     /// NXUX: song select opens at once from the title screen (no black fade to load it under), so what it loads is loaded on another
     /// thread while the title screen is up. Called every frame there; starts it again after a skin change.
     fn preload_select_now(&self) {
-        let skin = (self.skin_dir.borrow().clone(), self.hires_applied.get());
+        let skin = self.skin_key();
         if self.preload.borrow().as_ref().is_some_and(|p| p.select.is_some() && p.skin == skin) || cfg!(target_os = "cafe") { return }
         let (b, s) = (self.builtin, SkinLookup { beatmap_dir: None, skin_dir: skin.0.clone(), builtin: self.builtin, hires: skin.1 });
         *self.preload.borrow_mut() = Some(Preload { menu: None, select: Some(std::thread::spawn(move || osm_render::select::SongSelect::preload(&s, b))), skin });
@@ -459,7 +467,7 @@ impl Ctx<'_> {
     /// A part of the preload (waits for it to finish); None without one, or when the skin has changed since.
     fn preloaded<T>(&self, part: impl FnOnce(&mut Preload) -> Option<std::thread::JoinHandle<Option<T>>>) -> Option<T> {
         let mut p = self.preload.borrow_mut();
-        let p = p.as_mut().filter(|p| p.skin.0 == *self.skin_dir.borrow() && p.skin.1 == self.hires_applied.get())?;
+        let p = p.as_mut().filter(|p| p.skin == self.skin_key())?;
         part(p)?.join().ok()?
     }
 
@@ -860,7 +868,7 @@ fn game_main() {
     load_volumes(&opts.cfg);
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin, skin_name: RefCell::new(opts.cfg.str("Skin").unwrap_or_default().to_owned()), sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(builtin)), notes: RefCell::new(Notifications::new(&skin, builtin)), soft_errors: Default::default(), warned_mouse: Default::default(), warned_interface: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), intro_pick: RefCell::new(({ let mut j = osm_render::jump_to::JumpTo::new(builtin); j.picker = true; j.reset_label = "Reset".into(); j.reskin(&skin); j }, vec![], None)), intro_track: Default::default(), intro_play: Default::default(), source_pick: Default::default(), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), preload: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), intro_pick: RefCell::new(({ let mut j = osm_render::jump_to::JumpTo::new(builtin); j.picker = true; j.reset_label = "Reset".into(); j.reskin(&skin); j }, vec![], None)), intro_track: Default::default(), intro_play: Default::default(), source_pick: Default::default(), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_gen: Default::default(), skin_load: Default::default(), preload: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), keep_rates: Default::default(), object_k: std::cell::Cell::new(1.0), restart: Default::default(), offset_wizard: Default::default(),
