@@ -367,14 +367,17 @@ impl Editor {
         let r = Self::ratio(h);
         let (left, right) = (self.timeline_left(), self.timeline_left() + self.timeline_range());
         let tw = (w as f32 / r).ceil() - 220.0;
-        for p in self.tps().to_vec() {
+        // (a black border only takes while its width rounds to 1 px, else it is the grey one)
+        let border = if (h as f32 / 768.0).round() == 1.0 { (0, 0, 0, 255) } else { (20, 20, 20, 160) };
+        // (the earlier ones on top)
+        for p in self.tps().iter().rev().cloned().collect::<Vec<_>>() {
             if p.time < left as f64 || p.time > right as f64 { continue }
             let x = self.time_to_x(p.time, w, h) / r - 4.0;
             let a = ((x - 20.0).min(tw - (x - 20.0)).max(0.0) / 40.0).min(1.0);
             let text = if p.uninherited { if p.beat_length != 0.0 { format!("{:.0}bpm", 1000.0 / p.beat_length * 60.0) } else { "-".into() } } else { format!("{}x", if p.beat_length < 0.0 { (-100.0 / p.beat_length * 10.0).round() / 10.0 } else { 1.0 }) };
             let tint = if p.uninherited { [255, 255, 255] } else { [180, 210, 254] };
             if let Some(s) = &self.timing.timing_info { tl(cv, s, x, 25.0 + 35.0 - 37.0, r, 1.0, tint, a, false) }
-            if let Some(img) = self.texts.img(&text, 14.0, 0, true, h as f32) { put(cv, &img, (x + 6.0, 25.0 + 35.0 - 27.0), (0.0, 0.0), [255; 3], 1.0) }
+            if let Some(img) = self.texts.img(&text, 14.0, 0, false, h as f32) { let img = Arc::new(crate::notice::bordered_with(&img, border, 14.0 * h as f32 / 768.0)); put(cv, &img, (x + 6.0 - 1.0 / r, 25.0 + 35.0 - 27.0 - 1.0 / r), (0.0, 0.0), [255; 3], 1.0) }
         }
     }
 

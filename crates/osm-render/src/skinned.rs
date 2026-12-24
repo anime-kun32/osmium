@@ -26,7 +26,7 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     followpoint: Vec<Sp>, tick: Sp, /// `sliderscorepoint` is the built-in one (drawn additive)
     tick_builtin: bool, /// the built-in `flashlightv2` overlay (Flashlight mod)
     flashlight: Option<Sp>, pub(crate) arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
-    pub(crate) arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
+    pub(crate) arrow_builtin: bool, pub(crate) circle_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, /// the `scoreentry` font (digits, comma, dot, percent, x)
     pub(crate) entry: Vec<(char, Sp)>, /// stable's default faces: Aller, Aller Light, Aller Bold (key-overlay labels, lazer layout texts)
     pub(crate) label_font: [Option<fontdue::Font>; 3], /// rendered key-overlay labels by (key, px bits)
@@ -116,6 +116,7 @@ impl Sprites {
             ball: { let v = frames("sliderb", false); if v.is_empty() { return None } v }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: frames("followpoint", true), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
             flashlight: skin.builtin.iter().find_map(|r| r.image("flashlightv2")).map(|i| Sp { img: Arc::new(i), scale: 1 }),
             tick_builtin: skin.find("sliderscorepoint").is_some_and(|f| f.source == osm_assets::Source::Builtin),
+            circle_builtin: skin.find("hitcircle").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             arrow_builtin: skin.find("reversearrow").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
             entry: ('0'..='9').map(|c| (c, c.to_string())).chain([(',', "comma".into()), ('.', "dot".into()), ('%', "percent".into()), ('x', "x".into())])

@@ -1729,6 +1729,9 @@ impl Editor {
 
     fn quad(cv: &mut Canvas, a: (f32, f32), b: (f32, f32), c: [u8; 4]) { cv.rect(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1), [c[0] as f32, c[1] as f32, c[2] as f32], c[3] as f32 / 255.0, false) }
 
+    /// An object's colour on the timeline: its combo colour, a spinner's grey.
+    fn timeline_colour(&self, k: usize, sp: &Sprites) -> (u8, u8, u8) { let o = &self.scene.objs[k]; if o.spinner { (128, 128, 128) } else { self.scene.col(o, sp) } }
+
     fn draw_timeline(&mut self, cv: &mut Canvas, sp: &Sprites, w: usize, h: usize) {
         let r = Self::ratio(h);
         let (x0, y0, tw, th) = self.timeline_rect(w, h);
@@ -1742,9 +1745,9 @@ impl Editor {
             if e == s || !(s >= left && s <= right || e >= left && e <= right || s < left && e > right) { continue }
             let (a, b) = (self.time_to_x(s as f64, w, h).max(x0 + rad), self.time_to_x(e as f64, w, h).min(x0 + tw - rad));
             if a > b { continue }
-            let c = self.scene.col(&self.scene.objs[k], sp);
+            let c = self.timeline_colour(k, sp);
             // (fading within 40 units of the timeline's ends, from the side the object is on)
-            let (va, vb) = (a / r - 20.0, b / r - 20.0);
+            let (va, vb) = ((self.time_to_x(s as f64, w, h) - x0) / r, (self.time_to_x(e as f64, w, h) - x0) / r);
             let edge = |v: f32| 170.0 * (v.min(tw / r - v) / 40.0).clamp(0.0, 1.0);
             let alpha = if self.objs[k].sel { 255.0 } else if va > tw / r / 2.0 { edge(va) } else if vb < tw / r / 2.0 { edge(vb) } else { 170.0 };
             round_line(cv, (a, cy), (b, cy), rad, [c.0, c.1, c.2, alpha as u8]);
@@ -1753,6 +1756,7 @@ impl Editor {
         // the mode's timeline sprites (compose: the objects; timing: BPM / SV markers), under the lines
         // objects: hit circles at 0.4 scale on the timeline, faded towards its ends; ends and repeats of sliders; selection rings
         let (mut last_t, mut stack) = (-60000, 0);
+        let mut layers: Vec<(i32, Vec<Cmd>)> = vec![];
         let shown = if self.mode == Mode::Compose { self.objs.len() } else { 0 };
         let unit = 0.4 * 128.0 * 0.625 / 128.0;
         for k in 0..shown {
@@ -1760,24 +1764,32 @@ impl Editor {
             stack = if s == last_t { stack + 1 } else { 0 };
             last_t = s;
             let y = (45 - 2 * stack) as f32;
-            let c = self.scene.col(&self.scene.objs[k], sp);
+            let c = self.timeline_colour(k, sp);
             let fade = |x: f32| ((x / r - 20.0).min(tw / r - (x / r - 20.0)) / 40.0).clamp(0.0, 1.0);
-            let draw_at = |cv: &mut Canvas, tt: i32, number: bool, arrow: bool, sel_red: bool| {
-                let x = self.time_to_x(tt as f64, w, h);
-                let a = fade(x);
-                if self.objs[k].sel { if let Some(sl) = &self.select_sp { blit(cv, sl, x, y * r, unit * 128.0 * r / 128.0, 1.0, if sel_red { (255, 0, 0) } else { (255, 255, 255) }, a) } }
-                blit(cv, &sp.circle, x, y * r, 128.0 * unit * r / 128.0 * 1.0, 1.0, c, a);
-                blit(cv, &sp.overlay, x, y * r, 128.0 * unit * r / 128.0, 1.0, (255, 255, 255), a);
-                if arrow { let bright = c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 && sp.arrow_builtin; blit(cv, &sp.arrow, x, y * r, 128.0 * unit * r / 128.0, 1.0, if bright { (0, 0, 0) } else { (255, 255, 255) }, a) }
-                if number { crate::skinned::number(cv, sp, x, (45 - 3 * stack) as f32 * r, 128.0 * unit * r / 128.0, self.scene.objs[k].combo_no, a, 0.8) }
+            // each sprite's place in the order: by its own time, the earlier on top; the ring over the number / arrow, over the overlay, over the circle
+            let mut draw_at = |cv: &mut Canvas, tt: i32, number: bool, arrow: bool| {
+                let (x, y, u) = (self.time_to_x(tt as f64, w, h), y * r, 128.0 * unit * r / 128.0);
+                let (a, from, z) = (fade(x), cv.cmds.len(), tt + 3 * stack);
+                let mut put = |cv: &mut Canvas, z: i32| layers.push((z, cv.cmds.split_off(from)));
+                blit(cv, &sp.circle, x, y, u, 1.0, c, a);
+                put(cv, z);
+                blit(cv, &sp.overlay, x, y, u, 1.0, (255, 255, 255), a);
+                put(cv, z - 1);
+                if arrow { let bright = c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 && sp.circle_builtin; blit(cv, &sp.arrow, x, y, u, 1.0, if bright { (0, 0, 0) } else { (255, 255, 255) }, a) }
+                if number { crate::skinned::number(cv, sp, x, (45 - 3 * stack) as f32 * r, u, if self.scene.objs[k].spinner { 1 } else { self.scene.objs[k].combo_no }, a, 0.8) }
+                put(cv, z - 2);
+                // (a repeat only gets a ring when it is selected itself, which the port can't do yet)
+                if let Some(s) = self.select_sp.as_ref().filter(|_| self.objs[k].sel && !arrow) { blit(cv, s, x, y, u, 1.0, (255, 255, 255), a); put(cv, z - 3) }
             };
-            if s >= left && s <= right { draw_at(cv, s, true, false, false) }
-            if e != s && e >= left && e <= right { draw_at(cv, e, false, false, false) }
-            if let Some(sl) = self.scene.objs[k].slider.clone() {
+            if s >= left && s <= right { draw_at(cv, s, true, false) }
+            if e != s && e >= left && e <= right { draw_at(cv, e, false, false) }
+            if let Some(sl) = &self.scene.objs[k].slider {
                 let span = (e - s) as f64 / sl.slides as f64;
-                for rp in 1..sl.slides { let rt = s + (span * rp as f64) as i32; if rt >= left && rt <= right { draw_at(cv, rt, false, true, false) } }
+                for rp in 1..sl.slides { let rt = s + (span * rp as f64) as i32; if rt >= left && rt <= right { draw_at(cv, rt, false, true) } }
             }
         }
+        layers.sort_by_key(|l| std::cmp::Reverse(l.0));
+        cv.cmds.extend(layers.into_iter().flat_map(|l| l.1));
         if self.mode == Mode::Compose { self.draw_breaks(cv, w, h, true) }
         if self.mode == Mode::Timing { self.draw_timing_markers(cv, w, h) }
         // timing lines and the preview point (not in timing), the centre line, beat ticks, bookmarks
@@ -1798,7 +1810,8 @@ impl Editor {
         let spacing = if syncing { ap.as_ref().unwrap().beat_length / self.divisor as f64 } else { 250.0 };
         let (mut beat, mut t) = if let Some(p) = ap.as_ref().filter(|_| syncing) { let n = ((left as f64 - p.time) / p.beat_length).floor() as i32; (n, n as f64 * p.beat_length + p.time) } else { (0, left as f64 / spacing) };
         let sig = ap.as_ref().map_or(4, |p| p.meter.max(1));
-        let tick_h = if self.mode == Mode::Timing { 6.0f32 } else { 12.0 };
+        // (window px whatever its height; between the beats h / 8 * 7 in whole numbers: 7, and none in the timing mode)
+        let (tick_h, sub_h) = if self.mode == Mode::Timing { (6.0f32, 0.0) } else { (12.0, 7.0) };
         let d = self.divisor;
         let mut n = 0;
         if spacing > 1e-5 {
@@ -1808,7 +1821,7 @@ impl Editor {
                     else if j * 5 % d == 0 { [255, 255, 0, 225] } else if j * 6 % d == 0 { [144, 64, 144, 225] } else if j * 7 % d == 0 || j * 8 % d == 0 || j * 9 % d == 0 { [255, 255, 0, 225] } else { [160, 160, 160, 225] };
                 if t >= left as f64 {
                     let x = self.time_to_x(t, w, h);
-                    let top = if j == 0 { bottom - tick_h * r.trunc().max(1.0) * if beat % sig != 0 { 1.0 } else { 2.0 } / r.trunc().max(1.0) * r } else { bottom - (tick_h / 8.0 * 7.0).trunc() * r };
+                    let top = bottom - if j != 0 { sub_h } else if beat % sig != 0 { tick_h } else { tick_h * 2.0 };
                     Self::line(cv, (x, top), (x, bottom), c);
                 }
                 if j == 0 { beat += 1 }
@@ -2269,6 +2282,19 @@ pub(super) mod tests {
         e.update_coordinates();
         assert_eq!(e.coord_text, "x:170 y:100\nPrev: 0.50x\nNext: 1.00x");
         assert_eq!(e.coord_tint, [255, 255, 0]);
+    }
+
+    #[test]
+    fn earlier_objects_are_on_top_on_the_timeline() {
+        let mut e = editor(&format!("{MAP}100,100,1000,1,0\n100,100,2000,2,0,L|380:100,2,280\n200,100,2500,1,0\n"));
+        e.set_time(2500.0);
+        let res = osm_assets::builtin();
+        let sp = Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &res.iter().collect::<Vec<_>>(), hires: false }).unwrap();
+        let mut cv = Canvas::new(1280, 720, 0);
+        e.draw_timeline(&mut cv, &sp, 1280, 720);
+        // the circles from the bottom up: the slider's end, its repeat, the last circle, the slider's head, the first circle
+        let xs: Vec<f32> = cv.cmds.iter().filter_map(|c| match c { Cmd::Sprite { img, cx, .. } if Arc::ptr_eq(img, &sp.circle.img) => Some(*cx), _ => None }).collect();
+        assert_eq!(xs, [4000.0, 3000.0, 2500.0, 2000.0, 1000.0].map(|t| e.time_to_x(t, 1280, 720)));
     }
 
     #[test]
