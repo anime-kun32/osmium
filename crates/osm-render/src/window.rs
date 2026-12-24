@@ -117,6 +117,9 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     hdr_possible: bool,
     /// Tablet: a pen / touch is down; a contact began since the last update (it counts as held for that update even if already lifted)
     pen: bool, pen_pending: bool,
+    /// Wayland: where the pen over the window is (window px) and its last step
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pen_at: Option<((f32, f32), (f32, f32))>,
     #[cfg(target_os = "linux")]
     x11: Option<X11>,
     /// the last focus-out was only an X11 keyboard grab (until the next real key event): the focus-in's synthetic presses are skipped
@@ -493,14 +496,30 @@ impl State {
     fn pen_event(&mut self, e: crate::wayland::Pen) {
         match e {
             crate::wayland::Pen::Move(x, y) => {
-                (self.inside, self.rel_seen) = (true, false);
+                let p = (x as f32, y as f32);
+                if rawlog() { eprintln!("rawlog: pen {p:?} game {:?} raw {} focused {}", self.mouse, self.input.raw, self.focused) }
+                self.pen_at = Some((p, self.pen_at.map_or((0.0, 0.0), |(o, _)| (p.0 - o.0, p.1 - o.1))));
+                // a pen's position is never a stale pointer one: no warp to wait for, nothing to resync
+                (self.inside, self.rel_seen, self.warp, self.resync, self.os) = (true, false, None, false, p);
                 if self.input.raw { (self.abs, self.abs_raw) = (true, false) }
-                self.cursor_moved((x as f32, y as f32))
+                self.mouse = if self.input.raw { self.scaled(p) } else { p };
+                // (the compositor confines only the mouse pointer: a pen can go past the edge, the game cursor stops there)
+                self.clamp()
             }
+            // Out of range, the cursor stays where it was, still in the window (as on Windows); moved off the window, it is outside.
+            // shortcut: the protocol doesn't tell which, so a pen whose next step would have crossed the edge has left; a pen stopping
+            // just short of the edge before leaving still counts as inside
+            crate::wayland::Pen::Leave => if let Some((p, d)) = self.pen_at.take() {
+                let next = (p.0 + d.0, p.1 + d.1);
+                let out = !Area { at: (0.0, 0.0), size: self.size() }.contains(next);
+                self.inside = !out || self.confined() || self.wl.as_ref().is_some_and(|w| w.pointer_inside())
+            },
             crate::wayland::Pen::Button(b, true) => { self.buttons.insert(b); self.clicked.push(b) }
             crate::wayland::Pen::Button(b, false) => { self.buttons.remove(&b); }
         }
     }
+    /// An absolute device's screen-mapped position scaled by the sensitivity about the game area's centre.
+    fn scaled(&self, p: (f32, f32)) -> (f32, f32) { let a = self.area(); a.from_local(abs_screen(a.to_local(p), self.input.sens, a.size)) }
     fn cursor_moved(&mut self, p: (f32, f32)) {
         if rawlog() { eprintln!("rawlog: CursorMoved {p:?} game {:?} raw {} abs {} focused {} inside {}", self.mouse, self.input.raw, self.abs, self.focused, self.inside) }
         // a soft clip: the pointer left the letterboxed area, put it back on its edge
@@ -522,7 +541,7 @@ impl State {
         if warped || self.awaiting_handoff() { return }
         // shortcut: without the X11 source device, a move with no raw delta before it is taken as an absolute device (winit reports only relative motion)
         if !self.x11_raw() && !rel { (self.abs, self.abs_raw) = (true, false) }
-        if self.abs { if !self.abs_raw { let a = self.area(); self.mouse = a.from_local(abs_screen(a.to_local(p), self.input.sens, a.size)); self.clamp() } }
+        if self.abs { if !self.abs_raw { self.mouse = self.scaled(p); self.clamp() } }
         else if !self.raw_drives() { self.mouse = p }
     }
 }
@@ -1444,6 +1463,37 @@ fn raw_cursor_clamps_to_letterboxed_area() {
     st.rel((50.0, 0.0));
     assert_eq!(st.mouse, (699.0, 300.0)); // the area's last pixel, not the window's
     assert!(st.confined() && st.area() == area);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wayland_pens() {
+    use crate::wayland::Pen::*;
+    let st = |raw, sens, confine| State { test_size: (800.0, 600.0), focused: true, input: Input { raw, sens, confine, ..Input::default() }, ..State::default() };
+    // confined: the cursor stops at the edge; not confined: it follows the pen
+    let mut s = st(false, 1.0, true);
+    s.pen_event(Move(900.0, 100.0));
+    assert_eq!(s.mouse, (799.0, 100.0));
+    s.input.confine = false;
+    s.pen_event(Move(900.0, 100.0));
+    assert_eq!(s.mouse, (900.0, 100.0));
+    // the sensitivity holds right after the focus came back, and a pending pointer warp doesn't freeze the pen
+    let mut s = st(true, 0.5, false);
+    s.resync = true;
+    s.pen_event(Move(100.0, 100.0));
+    assert_eq!(s.mouse, (250.0, 200.0));
+    let mut s = st(false, 1.0, false);
+    s.warp = Some(((400.0, 360.0), Instant::now()));
+    s.pen_event(Move(100.0, 100.0));
+    assert_eq!(s.mouse, (100.0, 100.0));
+    // lifted in the middle: the cursor stays in the window; moved off the edge: it is outside
+    s.pen_event(Move(110.0, 100.0));
+    s.pen_event(Leave);
+    assert!(s.inside);
+    s.pen_event(Move(30.0, 100.0));
+    s.pen_event(Move(10.0, 100.0));
+    s.pen_event(Leave);
+    assert!(!s.inside);
 }
 
 #[test]

@@ -17,22 +17,30 @@ use wayland_protocols::wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1
         zwp_tablet_tool_v2::{self, ButtonState, ZwpTabletToolV2}, zwp_tablet_v2::ZwpTabletV2}};
 use winit::{event::MouseButton, raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle}};
 
-/// A pen event: position on the window (surface units), or a button (the tip is the left one).
+/// A pen event: position on the window (surface units), a button (the tip is the left one), or the pen is no longer over the window
+/// (moved off it or lifted out of range; what it held is released first).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Pen { Move(f64, f64), Button(MouseButton, bool) }
+pub enum Pen { Move(f64, f64), Button(MouseButton, bool), Leave }
 
-/// Linux input codes of the pen's side buttons, mapped like GTK does (first = right click).
+/// Linux input codes of the pen's side buttons, mapped like GTK does (first = right click), and of a tablet mouse's buttons.
 fn pen_button(code: u32) -> Option<MouseButton> {
-    match code { 0x14b => Some(MouseButton::Right), 0x14c => Some(MouseButton::Middle), _ => None }
+    match code {
+        0x110 => Some(MouseButton::Left),
+        0x111 | 0x14b => Some(MouseButton::Right),
+        0x112 | 0x14c => Some(MouseButton::Middle),
+        0x113 | 0x116 | 0x149 => Some(MouseButton::Back),
+        0x114 | 0x115 => Some(MouseButton::Forward),
+        _ => None,
+    }
 }
 
 struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option<WlPointer>,
-    /// a pointer object of our own is wanted (pointer warps or confinement)
-    want_pointer: bool,
     /// serial of the pointer's last enter on our surface (a warp needs it)
     enter: Option<u32>,
     /// the pen over our surface with its entry serial; its cursor is hidden (else the arrow); events since the last `poll`
     shapes: Option<WpCursorShapeManagerV1>, pen: Option<(ZwpTabletToolV2, u32)>, hide: bool, out: Vec<Pen>,
+    /// the buttons that pen holds down
+    held: Vec<MouseButton>,
     /// the compositor's presentation clock is the monotonic one (what `mono_ns` reads), and the frames shown since `Wl::presented`
     mono: bool, shown: Shown,
     /// the drag over our surface (an offer with a file list), the clipboard's offer (replaced as it changes), files dropped since `drops`
@@ -78,7 +86,7 @@ impl Wl {
         let qh = queue.handle();
         let warp: Option<WpPointerWarpV1> = globals.bind(&qh, 1..=1, ()).ok();
         let constraints: Option<ZwpPointerConstraintsV1> = globals.bind(&qh, 1..=1, ()).ok();
-        let mut data = Data { surface, want_pointer: warp.is_some() || constraints.is_some(), warp, pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None, pref_dirty: false, pref_lum: (0, 0) };
+        let mut data = Data { surface, warp, pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), held: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None, pref_dirty: false, pref_lum: (0, 0) };
         let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
         // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
@@ -126,10 +134,15 @@ impl Wl {
         let _ = self.conn.backend().dispatch_inner_queue();
         let _ = self.queue.dispatch_pending(&mut self.data);
         if std::mem::take(&mut self.data.pref_dirty) { if let Some(f) = &self.feedback { f.get_preferred(&self.queue.handle(), 1u8); } }
+        // the confinement held a pointer that is gone; the next one's enter asks for it again
+        if self.data.pointer.is_none() { if let Some(p) = self.confined.take() { p.destroy() } }
         if std::mem::replace(&mut self.data.hide, hide) != hide { self.data.pen_cursor(&self.queue.handle()) }
         let _ = self.conn.flush();
         std::mem::take(&mut self.data.out)
     }
+
+    /// The mouse pointer (not a pen) is over the window.
+    pub fn pointer_inside(&self) -> bool { self.data.enter.is_some() }
 
     /// Files dropped on the window since the last call (read by `poll`).
     pub fn drops(&mut self) -> Vec<std::path::PathBuf> { std::mem::take(&mut self.data.drops) }
@@ -208,19 +221,34 @@ impl Data {
         // shortcut: without the compositor's cursor-shape the pen keeps whatever cursor it had; upgrade with a themed cursor surface
         else if let Some(m) = &self.shapes { let d = m.get_tablet_tool_v2(tool, qh, ()); d.set_shape(*serial, Shape::Default); d.destroy() }
     }
+    /// The pen left the window: a release may never come (the protocol allows that), so nothing stays held.
+    fn pen_leaves(&mut self) {
+        if self.pen.take().is_none() { return }
+        self.out.extend(self.held.drain(..).map(|b| Pen::Button(b, false)));
+        self.out.push(Pen::Leave);
+    }
+    fn button(&mut self, b: MouseButton, down: bool) {
+        self.held.retain(|h| *h != b);
+        if down { self.held.push(b) }
+        self.out.push(Pen::Button(b, down));
+    }
     fn tool(&mut self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event, qh: &QueueHandle<Self>) {
         use zwp_tablet_tool_v2::Event as E;
+        let current = self.pen.as_ref().is_some_and(|p| p.0 == *tool);
         match ev {
-            E::ProximityIn { serial, surface, .. } => {
-                self.pen = (surface == self.surface).then(|| (tool.clone(), serial));
+            E::ProximityIn { serial, surface, .. } if surface == self.surface => {
+                if !current { self.pen_leaves() }
+                self.pen = Some((tool.clone(), serial));
                 self.pen_cursor(qh)
             }
-            E::ProximityOut => self.pen = None,
-            _ if self.pen.is_none() => {}
+            E::Removed => { if current { self.pen_leaves() } tool.destroy() }
+            // (another pen's, or this one's over a window decoration)
+            _ if !current => {}
+            E::ProximityIn { .. } | E::ProximityOut => self.pen_leaves(),
             E::Motion { x, y } => self.out.push(Pen::Move(x, y)),
-            E::Down { .. } => self.out.push(Pen::Button(MouseButton::Left, true)),
-            E::Up => self.out.push(Pen::Button(MouseButton::Left, false)),
-            E::Button { button, state, .. } => if let Some(b) = pen_button(button) { self.out.push(Pen::Button(b, state == WEnum::Value(ButtonState::Pressed))) },
+            E::Down { .. } => self.button(MouseButton::Left, true),
+            E::Up => self.button(MouseButton::Left, false),
+            E::Button { button, state, .. } => if let Some(b) = pen_button(button) { self.button(b, state == WEnum::Value(ButtonState::Pressed)) },
             _ => {}
         }
     }
@@ -274,12 +302,15 @@ impl Dispatch<WlSeat, ()> for Data {
     fn event(d: &mut Self, seat: &WlSeat, ev: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         // our own pointer object: the enter serial a warp must quote, and what a confinement holds
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = ev {
-            if c.contains(wl_seat::Capability::Pointer) && d.pointer.is_none() && d.want_pointer { d.pointer = Some(seat.get_pointer(qh, ())) }
+            // (a pointer object is dead once the seat has lost its last mouse, whatever is plugged in later)
+            if !c.contains(wl_seat::Capability::Pointer) { (d.pointer, d.enter) = (None, None) }
+            else if d.pointer.is_none() { d.pointer = Some(seat.get_pointer(qh, ())) }
         }
     }
 }
 impl Dispatch<WlPointer, ()> for Data {
-    fn event(d: &mut Self, _: &WlPointer, ev: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(d: &mut Self, p: &WlPointer, ev: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if d.pointer.as_ref() != Some(p) { return }
         match ev {
             wl_pointer::Event::Enter { serial, surface, .. } => d.enter = (surface == d.surface).then_some(serial),
             wl_pointer::Event::Leave { .. } => d.enter = None,
@@ -420,5 +451,7 @@ fn uri_lists() {
 fn pen_side_buttons() {
     assert_eq!(pen_button(0x14b), Some(MouseButton::Right));
     assert_eq!(pen_button(0x14c), Some(MouseButton::Middle));
-    assert_eq!(pen_button(0x110), None);
+    assert_eq!(pen_button(0x149), Some(MouseButton::Back));
+    assert_eq!(pen_button(0x110), Some(MouseButton::Left));
+    assert_eq!(pen_button(0x140), None);
 }
