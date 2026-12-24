@@ -29,8 +29,10 @@ size=1280x720
 case ${1-} in --bare) size=bare; shift ;; [0-9]*x[0-9]*) size=$1; shift ;; esac
 [ $# -gt 0 ] || { echo "usage: tools/nested.sh [WxH | --bare] command [args...]" >&2; exit 2; }
 tmp=$(mktemp -d)
+# everything started below holds this lock until it ends: the folder goes only when nothing writes to it any more
 # (one file system: never through something a service mounted in there)
-trap 'rm -rf --one-file-system "$tmp"' EXIT
+exec 9>"$tmp/lock"; flock 9
+trap 'exec 9>&-; flock -w 10 "$tmp/lock" true || true; rm -rf --one-file-system "$tmp"' EXIT
 mkdir -m 700 "$tmp"/{config,cache,data,state,run}
 export XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache XDG_DATA_HOME=$tmp/data XDG_STATE_HOME=$tmp/state XDG_RUNTIME_DIR=$tmp/run
 export KWIN_LOG=${KWIN_LOG:-$tmp/kwin.log}
