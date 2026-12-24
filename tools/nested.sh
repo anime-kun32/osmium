@@ -9,6 +9,8 @@
 # Limit the time with `timeout 30 tools/nested.sh ...`. KWIN_LOG=<file> keeps KWin's log. The program has no sound (the audio sockets are
 # in the real runtime folder) and doesn't see the user's own osmium; give the game a scratch OSMIUM_DATA to test with existing data.
 set -euo pipefail
+# (stopped by `timeout` or Ctrl+C: still clean up)
+trap 'exit 143' TERM INT HUP
 
 if [ "${1-}" = --inside ]; then
     size=$2; shift 2
