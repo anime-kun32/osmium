@@ -237,6 +237,8 @@ pub fn run(a: &[String], inst: &Path) {
     let mut ppy_first = false;
     // draw on the CPU even with a GPU
     let mut cpu = false;
+    // the replay is a temporary file of the game's, deleted once read (the game may be closed before the export ends)
+    let mut temp_replay = false;
     let mut i = 2;
     while i < a.len() {
         let (flag, v) = (a[i].as_str(), a.get(i + 1).map(String::as_str));
@@ -246,6 +248,7 @@ pub fn run(a: &[String], inst: &Path) {
         match flag {
             "--skip" => { skip_intro = true; i += 1; continue }
             "--cpu" => { cpu = true; i += 1; continue }
+            "--temp-replay" => { temp_replay = true; i += 1; continue }
             "--ppy-first" => { ppy_first = true; i += 1; continue }
             "--map" => map = Some(PathBuf::from(val())),
             "--size" => size = Some(parse_size(val()).unwrap_or_else(|| arg_err("--size: <w>x<h>, both even"))),
@@ -282,6 +285,7 @@ pub fn run(a: &[String], inst: &Path) {
     osm_audio::VOLUME[osm_audio::MASTER].store(master, Relaxed);
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
+    if temp_replay { let _ = std::fs::remove_file(osr); }
     // an Auto play's .osr from the game has no frames: Auto plays it again, as the game's Player does
     let auto = r.frames.is_empty() && r.score.mods & modselect::AUTO != 0;
     if r.frames.is_empty() && !auto { fatal("the replay has no frames") }
@@ -1174,7 +1178,8 @@ fn report(stage: Stage, frac: f64, shown: &mut Option<(Stage, u32)>) {
     let now = (stage, (frac.clamp(0.0, 1.0) * 100.0) as u32);
     if *shown == Some(now) { return }
     *shown = Some(now);
-    println!("{PROGRESS} {} {}", if stage == Stage::Render { "render" } else { "compress" }, now.1);
+    // (the game may have been closed since: nobody reads it then, and the export goes on to the end)
+    let _ = writeln!(std::io::stdout(), "{PROGRESS} {} {}", if stage == Stage::Render { "render" } else { "compress" }, now.1);
 }
 
 /// A progress line's stage and percent.
@@ -1354,7 +1359,7 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(if ppy_first { None } else { self.known_player(player).map(|k| k.0) }, ppy_first)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).arg("--temp-replay").args(render_args(if ppy_first { None } else { self.known_player(player).map(|k| k.0) }, ppy_first)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
         match child {
             Ok(mut c) => {
