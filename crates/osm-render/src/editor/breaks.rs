@@ -260,7 +260,7 @@ impl Editor {
             let after = self.objs.partition_point(|o| o.h.time < b.len() / 2 + b.start);
             if labels {
                 if b.start >= left && b.start <= right {
-                    if let Some(img) = self.texts.img("Break", 16.0, 0, true, h as f32) { put(cv, &img, (self.time_to_x(b.start as f64, w, h) / r + 5.0, 35.0), (0.0, 0.0), [255; 3], 1.0) }
+                    if let Some(img) = self.texts.img("Break", 16.0, 0, true, h as f32) { put(cv, &img, (self.timeline_x(b.start as f64, w, h) + 5.0, 35.0), (0.0, 0.0), [255; 3], 1.0) }
                 }
                 continue;
             }

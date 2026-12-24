@@ -564,7 +564,7 @@ impl Editor {
         // (the new combo toggle and the sounds as they were when the window opened)
         let toggles = self.toggles;
         self.restore(o.snap.clone().unwrap());
-        for x in &mut self.objs { x.sel = false }
+        for x in &mut self.objs { x.set_sel(false) }
         let (mut t, step, unit) = self.snap_step();
         let radius = radius_of(ds * unit, n);
         let (nc, sound, spinner) = (toggles[NEW_COMBO], self.sound(), self.last_was_spinner());
@@ -653,7 +653,7 @@ impl Editor {
         self.restore(snap.clone());
         let path = self.scene.objs.get(k).and_then(|s| s.slider.as_ref()).map_or(vec![(h.x as f32, h.y as f32)], |s| s.path.clone());
         self.objs.remove(k);
-        for x in &mut self.objs { x.sel = false }
+        for x in &mut self.objs { x.set_sel(false) }
         for i in 0..n { self.put_circle(along(&path, (gap * i as f64) as f32), (h.time as f64 + step * i as f64) as i32, i == 0 && h.new_combo, 0) }
         self.rebuild();
         self.sync_toggles();

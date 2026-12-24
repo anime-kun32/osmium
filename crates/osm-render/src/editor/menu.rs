@@ -136,7 +136,7 @@ impl Editor {
             COPY => self.copy(out),
             PASTE => self.paste(),
             DELETE => self.delete_selection(),
-            SELECT_ALL => if self.mode == Mode::Compose { self.change_tool(Tool::Select); for o in &mut self.objs { o.sel = true } self.sync_toggles() },
+            SELECT_ALL => if self.mode == Mode::Compose { self.change_tool(Tool::Select); self.select_none(); for o in &mut self.objs { o.sel = true } self.sync_toggles() },
             CLONE => self.clone_selection(),
             REVERSE => self.reverse_selection(),
             FLIP_H => self.flip(true),

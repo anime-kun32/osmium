@@ -372,7 +372,7 @@ impl Editor {
         // (the earlier ones on top)
         for p in self.tps().iter().rev().cloned().collect::<Vec<_>>() {
             if p.time < left as f64 || p.time > right as f64 { continue }
-            let x = self.time_to_x(p.time, w, h) / r - 4.0;
+            let x = self.timeline_x(p.time, w, h) - 4.0;
             let a = ((x - 20.0).min(tw - (x - 20.0)).max(0.0) / 40.0).min(1.0);
             let text = if p.uninherited { if p.beat_length != 0.0 { format!("{:.0}bpm", 1000.0 / p.beat_length * 60.0) } else { "-".into() } } else { format!("{}x", if p.beat_length < 0.0 { (-100.0 / p.beat_length * 10.0).round() / 10.0 } else { 1.0 }) };
             let tint = if p.uninherited { [255, 255, 255] } else { [180, 210, 254] };

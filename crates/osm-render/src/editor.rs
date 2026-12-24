@@ -88,8 +88,45 @@ pub struct Out {
 
 #[derive(Clone)]
 struct Obj { h: HitObject, id: u64, sel: bool,
+    /// of a selected slider: which of its circles are selected themselves (0 the head, then its ends in time order), and its body alone
+    nodes: Vec<usize>, body: bool,
     /// a slider's curve type in memory (the file's letter; a save writes the type the curve really is, `h`'s)
     ct: char }
+
+impl Obj {
+    fn new(h: HitObject, id: u64) -> Self {
+        let ct = match &h.kind { Kind::Slider { curve_type, .. } => *curve_type, _ => 'P' };
+        Obj { h, id, sel: false, nodes: vec![], body: false, ct }
+    }
+
+    fn set_sel(&mut self, v: bool) { self.sel = v; if !v { self.nodes.clear(); self.body = false } }
+
+    /// Its selection ring's colour at node `n`: red when that node is selected.
+    fn ring(&self, n: usize) -> (u8, u8, u8) { if self.nodes.contains(&n) { (255, 0, 0) } else { (255, 255, 255) } }
+}
+
+/// Samples of its own for every node of a slider: the missing ones are the slider's.
+fn node_samples(h: &mut HitObject) {
+    let own = (h.sample.normal_set, h.sample.addition_set);
+    if let Kind::Slider { slides, edge_hitsounds, edge_sets, .. } = &mut h.kind {
+        let n = *slides as usize + 1;
+        edge_hitsounds.resize(n, h.hitsound);
+        edge_sets.resize(n, own);
+    }
+}
+
+/// Per-node samples follow the slider's node count, and go when every node sounds as the slider does without a set of its own.
+/// True: they went.
+fn update_node_samples(h: &mut HitObject) -> bool {
+    if !matches!(&h.kind, Kind::Slider { edge_hitsounds, .. } if !edge_hitsounds.is_empty()) { return false }
+    node_samples(h);
+    if (h.sample.normal_set, h.sample.addition_set) != (0, 0) { return false }
+    let Kind::Slider { edge_hitsounds, edge_sets, .. } = &mut h.kind else { return false };
+    if edge_hitsounds.iter().any(|&s| s != h.hitsound) || edge_sets.iter().any(|&s| s != (0, 0)) { return false }
+    edge_hitsounds.clear();
+    edge_sets.clear();
+    true
+}
 
 /// A slider being placed (stable keeps this state on the slider): the point under the mouse not placed yet and whether it lengthens
 /// the slider, and the length (in snap steps) at the last placed point.
@@ -139,7 +176,7 @@ pub struct Editor {
     /// the bookmark buttons over the seek bar: shown, since (game ms)
     bm_menu: (bool, f64),
     drawn_at: f64, rate_from: (f64, f64, f64), kiai_on: (bool, f64), opened: f64,
-    tex: Tex, select_sp: Option<Sp>, texts: Texts, tip: String, coord_text: String, coord_tint: [u8; 3],
+    tex: Tex, select_sp: Option<Sp>, circle_w: f32, texts: Texts, tip: String, coord_text: String, coord_tint: [u8; 3],
     /// the display's scale (the tip text's size goes by it, not by the window's height)
     dpi: f32,
     bg: Option<Arc<osm_assets::Image>>,
@@ -202,7 +239,7 @@ impl Editor {
     pub fn new(path: std::path::PathBuf, src: String, audio_len: f64, skin: &SkinLookup, res: &[&Resources], cfg: &crate::options::Cfg, bg: Option<Arc<osm_assets::Image>>, tip: String, now: f64, loc: std::collections::HashMap<String, String>) -> Self {
         let mut bm = osm_beatmap::parse(&src);
         let settings = edit::read_editor_settings(&src);
-        let objs: Vec<Obj> = bm.hit_objects.drain(..).enumerate().map(|(i, h)| { let ct = match &h.kind { Kind::Slider { curve_type, .. } => *curve_type, _ => 'P' }; Obj { h, id: i as u64, sel: false, ct } }).collect();
+        let objs: Vec<Obj> = bm.hit_objects.drain(..).enumerate().map(|(i, h)| Obj::new(h, i as u64)).collect();
         let next_id = objs.len() as u64;
         let b = |n: &str| sp(skin, n, true);
         let tex = Tex { menu_top: b("editor-menu-bg-top"), menu_bottom: b("editor-menu-bg-bottom"), topmenu: b("topmenu-bg"), topmenu_sel: b("topmenu-selection"),
@@ -227,7 +264,7 @@ impl Editor {
             hovered: None, hover_point: None, ignore_drag: false, copied: vec![],
             drag_break: None, snapped: (0.0, 0.0), stack_snap: None, snap_line: None, dist_red: (false, f64::MIN), dpi: 1.0, coord_tint: [255; 3],
             bm_menu: (false, f64::MIN), drawn_at: 0.0, tool_fade: [(0.0, 0.4, now); 4], toggle_fade: [(0.0, 0.4, now); 7], rate_from: (100.0, 100.0, f64::MIN), kiai_on: (false, f64::MIN), opened: now,
-            tex, select_sp: sp(skin, "hitcircleselect", false), texts: Texts::new(res), tip, coord_text: String::new(), bg,
+            tex, select_sp: sp(skin, "hitcircleselect", false), circle_w: sp(skin, "hitcircle", false).map_or(128.0, |s| s.img.w as f32 / s.scale as f32), texts: Texts::new(res), tip, coord_text: String::new(), bg,
             snaking: cfg.bool("SnakingSliders", true) && cfg.bool("EditorSnakingSliders", true), hit_animations: cfg.bool("EditorHitAnimations", false), follow_points: cfg.bool("EditorFollowPoints", true), settings, clock: now,
             timing: timing::TimingPanel::new(skin, &|k| loc.get(k).cloned().unwrap_or_else(|| k.to_string())), loc, mode_changed: f64::MIN, tab_from: 0.0, mouse_held: false,
             view: ViewOpts { video: cfg.bool("EditorVideo", true), dim: cfg.bool("EditorDim", false), sample_names: true, stacking: cfg.bool("EditorStacking", true), snaking: cfg.bool("EditorSnakingSliders", true), snaking_option: cfg.bool("SnakingSliders", true) },
@@ -314,6 +351,7 @@ impl Editor {
         self.bm.general.insert("PreviewTime".into(), s.preview.to_string());
         (self.placing, self.spinner_placing, self.hovered, self.drag_point) = (None, None, None, None);
         self.rebuild();
+        self.sync_toggles();
     }
 
     pub fn undo(&mut self) {
@@ -377,6 +415,8 @@ impl Editor {
     /// the length snapped to whole beat-snap steps of slider travel. `placing`: the placement state of a slider being placed.
     fn update_slider(&mut self, i: usize, mut placing: Option<&mut Placing>) {
         if !matches!(self.objs[i].h.kind, Kind::Slider { .. }) { return }
+        // (its ends are new circles then, none of them selected)
+        self.objs[i].nodes.retain(|&n| n == 0);
         let mut cp = self.control_points(i);
         let pending = placing.as_ref().and_then(|p| p.point).filter(|p| !cp.contains(p));
         if let Some(p) = pending { cp.push(p) }
@@ -408,28 +448,30 @@ impl Editor {
     fn new_obj(&mut self, h: HitObject) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let ct = 'P';
-        self.objs.push(Obj { h, id, sel: false, ct });
+        self.objs.push(Obj { ct: 'P', ..Obj::new(h, id) });
         id
     }
 
     /// A new object's sample sets: the drop-downs'.
     fn sample(&self) -> Sample { Sample { normal_set: self.dd_set.selected.unwrap_or(0), addition_set: self.dd_add.selected.unwrap_or(0), ..Default::default() } }
 
-    /// A sample set picked in a drop-down (or by its key): the selection takes it, sliders on every node.
+    /// A sample set picked in a drop-down (or by its key): the selection takes it, sliders on every node. A slider selected alone takes
+    /// it only on its selected nodes, or (its body selected) only for itself.
     fn set_sample_set(&mut self, v: i32, addition: bool) {
         let sel = self.selected();
         if sel.is_empty() { return }
         self.checkpoint();
-        for k in sel {
-            let h = &mut self.objs[k].h;
-            if let Kind::Slider { slides, edge_hitsounds, edge_sets, .. } = &mut h.kind {
-                // a slider without per-node samples gets them first: its own on every node
-                let n = *slides as usize + 1;
-                if edge_hitsounds.is_empty() { *edge_hitsounds = vec![h.hitsound; n] }
-                if edge_sets.len() < n { edge_sets.resize(n, (h.sample.normal_set, h.sample.addition_set)) }
-                for e in edge_sets.iter_mut() { if addition { e.1 = v } else { e.0 = v } }
+        for &k in &sel {
+            let Obj { h, nodes, body, .. } = &mut self.objs[k];
+            let (nodes, body): (&[usize], bool) = if sel.len() == 1 { (nodes, *body) } else { (&[], false) };
+            node_samples(h);
+            if let Kind::Slider { edge_sets, .. } = &mut h.kind {
+                for (n, e) in edge_sets.iter_mut().enumerate() {
+                    if if nodes.is_empty() { body } else { !nodes.contains(&n) } { continue }
+                    if addition { e.1 = v } else { e.0 = v }
+                }
             }
+            if !nodes.is_empty() { continue }
             if addition { h.sample.addition_set = v } else { h.sample.normal_set = v }
         }
         self.rebuild();
@@ -452,8 +494,10 @@ impl Editor {
 
     pub fn select_none(&mut self) {
         if self.objs.iter().any(|o| o.sel) { self.dd_set.select(0); self.dd_add.select(0) }
-        for o in &mut self.objs { o.sel = false }
+        let unified = if let [k] = self.selected()[..] { update_node_samples(&mut self.objs[k].h) } else { false };
+        for o in &mut self.objs { o.set_sel(false) }
         for t in [WHISTLE, FINISH, CLAP, NEW_COMBO] { self.toggles[t] = false }
+        if unified { self.rebuild() }
     }
 
     fn select(&mut self, i: usize) {
@@ -462,13 +506,23 @@ impl Editor {
         self.sync_toggles();
     }
 
-    /// The hit sound / new combo buttons show what every selected object has; the sample set drop-downs the set they all share (else Auto).
+    /// The hit sound / new combo buttons show what every selected object has; the sample set drop-downs the set they all share (else
+    /// Auto). With nodes of a slider selected, both show those nodes'.
     fn sync_toggles(&mut self) {
-        let sel: Vec<&HitObject> = self.objs.iter().filter(|o| o.sel).map(|o| &o.h).collect();
-        let Some(first) = sel.first() else { return };
-        let on = [sel.iter().all(|h| h.new_combo), sel.iter().all(|h| h.hitsound & 2 != 0), sel.iter().all(|h| h.hitsound & 4 != 0), sel.iter().all(|h| h.hitsound & 8 != 0)];
-        let set = if sel.iter().all(|h| h.sample.normal_set == first.sample.normal_set) { first.sample.normal_set } else { 0 };
-        let add = if sel.iter().all(|h| h.sample.addition_set == first.sample.addition_set) { first.sample.addition_set } else { 0 };
+        let sel: Vec<&Obj> = self.objs.iter().filter(|o| o.sel).collect();
+        let mut has: Vec<(i32, i32, i32)> = sel.iter().map(|o| (o.h.hitsound, o.h.sample.normal_set, o.h.sample.addition_set)).collect();
+        if let [o] = sel[..] {
+            if let Kind::Slider { edge_hitsounds, edge_sets, .. } = &o.h.kind {
+                if !edge_hitsounds.is_empty() && !o.nodes.is_empty() {
+                    let own = has[0];
+                    has = o.nodes.iter().map(|&n| { let set = edge_sets.get(n).copied().unwrap_or((own.1, own.2)); (edge_hitsounds.get(n).copied().unwrap_or(own.0), set.0, set.1) }).collect();
+                }
+            }
+        }
+        let Some(&first) = has.first() else { return };
+        let on = [sel.iter().all(|o| o.h.new_combo), has.iter().all(|h| h.0 & 2 != 0), has.iter().all(|h| h.0 & 4 != 0), has.iter().all(|h| h.0 & 8 != 0)];
+        let set = if has.iter().all(|h| h.1 == first.1) { first.1 } else { 0 };
+        let add = if has.iter().all(|h| h.2 == first.2) { first.2 } else { 0 };
         for (k, v) in [NEW_COMBO, WHISTLE, FINISH, CLAP].into_iter().zip(on) { self.toggles[k] = v }
         self.dd_set.select(set);
         self.dd_add.select(add);
@@ -559,6 +613,11 @@ impl Editor {
     fn time_to_x(&self, t: f64, w: usize, h: usize) -> f32 {
         let (x, _, tw, _) = self.timeline_rect(w, h);
         ((x as f64 + (t - self.timeline_left() as f64) / self.timeline_range() as f64 * tw as f64).clamp(x as f64, (x + tw) as f64)) as f32
+    }
+    /// Where the timeline's sprites sit at `t`: in 480ths of the window height, not on the whole pixels its lines are laid out on.
+    fn timeline_x(&self, t: f64, w: usize, h: usize) -> f32 {
+        let tw = (w as f32 / Self::ratio(h)).ceil() as f64 - 220.0;
+        (20.0 + (t - self.timeline_left() as f64) / self.timeline_range() as f64 * tw).clamp(20.0, 20.0 + tw) as f32
     }
     fn x_to_time(&self, x: f32, w: usize, h: usize) -> i32 { let (x0, _, tw, _) = self.timeline_rect(w, h); (self.timeline_left() as f64 + (x - x0) as f64 / tw as f64 * self.timeline_range() as f64) as i32 }
     fn in_timeline(&self, m: (f32, f32), w: usize, h: usize) -> bool { let (x, y, tw, th) = self.timeline_rect(w, h); m.0 >= x && m.0 < x + tw && m.1 >= y && m.1 < y + th }
@@ -900,13 +959,18 @@ impl Editor {
     fn timeline_object_at(&self, m: (f32, f32), w: usize, h: usize) -> Option<usize> {
         let t = self.x_to_time(m.0, w, h);
         let r = Self::ratio(h);
+        let (left, right) = (self.timeline_left(), self.timeline_left() + self.timeline_range());
+        let (mut last_t, mut stack) = (-60000, 0);
         let mut best: Option<(usize, f32)> = None;
         for k in 0..self.objs.len() {
             let (s, e) = (self.objs[k].h.time, self.end_time(k));
+            stack = if s == last_t { stack + 1 } else { 0 };
+            last_t = s;
             let inside = t > s && t < e;
-            for x in [s, e] {
-                let d = (self.time_to_x(x as f64, w, h) - m.0).hypot((45.0 * r) - m.1);
-                if inside || d < 128.0 * 0.625 * 0.4 * r / 5.0 * 5.0 && best.is_none_or(|b| d < b.1 || self.objs[k].sel) {
+            let passes = self.scene.objs[k].slider.as_ref().map_or(1, |s| s.slides as i32);
+            for x in (0..=passes).map(|n| s + ((e - s) as f64 / passes as f64 * n as f64) as i32).filter(|x| (left..=right).contains(x)) {
+                let d = (self.timeline_x(x as f64, w, h) * r - m.0).hypot((45 - 2 * stack) as f32 * r - m.1);
+                if inside || d < self.circle_w * 0.4 * r / 5.0 && best.is_none_or(|b| d < b.1 || self.objs[k].sel) {
                     best = Some((k, d));
                     if self.objs[k].sel { return Some(k) }
                 }
@@ -1002,17 +1066,48 @@ impl Editor {
         if k > CLAP || self.selected().is_empty() { return }
         self.checkpoint();
         let v = self.toggles[k];
+        let alone = self.selected().len() == 1;
         for o in self.objs.iter_mut().filter(|o| o.sel) {
-            match k {
-                NEW_COMBO => { o.h.new_combo = v; if !v { o.h.combo_skip = 0 } }
-                _ => { let bit = 1 << k; o.h.hitsound = if v { o.h.hitsound | bit } else { o.h.hitsound & !bit }; if let Kind::Slider { edge_hitsounds, .. } = &mut o.h.kind { for e in edge_hitsounds { *e = if v { *e | bit } else { *e & !bit } } } }
+            if k == NEW_COMBO { o.h.new_combo = v; if !v { o.h.combo_skip = 0 } continue }
+            let bit = 1 << k;
+            // (switching a sound off flips it, as in stable: a node that doesn't have the slider's sound gets it)
+            let set = |s: &mut i32| if v { *s |= bit } else { *s ^= bit };
+            let nodes = alone && !o.nodes.is_empty();
+            if nodes || o.body { node_samples(&mut o.h) }
+            if let Kind::Slider { edge_hitsounds, .. } = &mut o.h.kind {
+                if nodes { for &n in &o.nodes { if let Some(e) = edge_hitsounds.get_mut(n) { set(e) } } continue }
+                if !o.body { edge_hitsounds.iter_mut().for_each(set) }
             }
+            o.h.hitsound = if v { o.h.hitsound | bit } else { o.h.hitsound & !bit };
         }
         self.rebuild();
     }
 
+    /// The mouse at window x `x` on the timeline is on the end of slider / spinner `k`, which drags its repeats / length.
+    fn on_resize_end(&self, k: usize, x: f32, w: usize, h: usize) -> bool {
+        self.selected().len() <= 1 && matches!(self.objs[k].h.kind, Kind::Slider { .. } | Kind::Spinner { .. }) && (x - self.time_to_x(self.end_time(k) as f64, w, h)).abs() < 6.0
+    }
+
+    /// A click on the slider that is already selected selects the circles of it under the mouse, else its body alone. `tl_x`: the mouse
+    /// on the timeline, where the first circle near it counts (those after it are tested in the field all the same, as in stable).
+    fn click_nodes(&mut self, k: usize, field: (f32, f32), tl_x: Option<f32>, w: usize, h: usize) {
+        let Some(sl) = &self.scene.objs[k].slider else { return };
+        let (o, start, span, radius) = (&self.scene.objs[k], self.objs[k].h.time, (self.end_time(k) - self.objs[k].h.time) as f64 / sl.slides as f64, self.radius());
+        let end = *sl.path.last().unwrap();
+        let end = (end.0 + o.x - sl.path[0].0, end.1 + o.y - sl.path[0].1);
+        let mut nodes = vec![];
+        for n in 0..=sl.slides as usize {
+            let at = if n % 2 == 0 { (o.x, o.y) } else { end };
+            let hit = match tl_x.filter(|_| nodes.is_empty()) {
+                Some(x) => (self.time_to_x((start + (span * n as f64) as i32) as f64, w, h) - x).abs() < radius * 0.5,
+                None => (field.0 - at.0).powi(2) + (field.1 - at.1).powi(2) < radius * radius,
+            };
+            if hit { nodes.push(n) }
+        }
+        (self.objs[k].body, self.objs[k].nodes) = (nodes.is_empty(), nodes);
+    }
+
     fn left_click(&mut self, field: (f32, f32), snapped: (i32, i32), in_tl: bool, m: (f32, f32), i: &In, w: usize, h: usize) {
-        let _ = (m, w, h);
         if in_tl && self.placing.is_none() && self.tool != Tool::Select { self.change_tool(Tool::Select) }
         if self.mode != Mode::Compose { return }
         let now_t = self.snapped_now();
@@ -1077,7 +1172,7 @@ impl Editor {
                         }
                     }
                     if let Some(k) = hov {
-                        if self.objs[k].sel && self.selected().len() > 1 { self.objs[k].sel = false; self.ignore_drag = true } else { self.select(k) }
+                        if self.objs[k].sel && self.selected().len() > 1 { self.objs[k].set_sel(false); self.ignore_drag = true } else { self.select(k) }
                         return;
                     }
                 }
@@ -1091,6 +1186,7 @@ impl Editor {
                 match hov {
                     None => self.select_none(),
                     Some(k) if !self.objs[k].sel => { self.select_none(); self.select(k) }
+                    Some(k) if self.selected().len() == 1 && !(in_tl && self.on_resize_end(k, m.0, w, h)) => { self.click_nodes(k, field, in_tl.then_some(m.0), w, h); self.sync_toggles() }
                     _ => {}
                 }
             }
@@ -1155,7 +1251,7 @@ impl Editor {
             self.drag = DragKind::Timeline;
             let t = self.x_to_time(self.drag_from.0, w, h);
             if let Some(k) = hov {
-                let resize = self.selected().len() <= 1 && matches!(self.objs[k].h.kind, Kind::Slider { .. } | Kind::Spinner { .. }) && (self.drag_from.0 - self.time_to_x(self.end_time(k) as f64, w, h)).abs() < 6.0;
+                let resize = self.on_resize_end(k, self.drag_from.0, w, h);
                 self.resize = resize.then_some(self.objs[k].id);
                 self.drag_time = t - self.objs[k].h.time;
                 self.drag_select = false;
@@ -1187,7 +1283,7 @@ impl Editor {
                 for k in 0..self.objs.len() {
                     if !self.visible(k) { continue }
                     let p = (o.0 + (self.scene.objs[k].x as i32) as f32 * r, o.1 + (self.scene.objs[k].y as i32) as f32 * r);
-                    self.objs[k].sel = p.0 >= x0 && p.0 < x1 && p.1 >= y0 && p.1 < y1;
+                    self.objs[k].set_sel(p.0 >= x0 && p.0 < x1 && p.1 >= y0 && p.1 < y1);
                 }
                 self.sync_toggles();
             }
@@ -1254,10 +1350,11 @@ impl Editor {
                             if seg != 0 && t > start {
                                 let (mut n, mut e) = (1, start + (seg as f64 * 1.5) as i32);
                                 while e < t { e += seg; n += 1 }
-                                if let Kind::Slider { slides, edge_hitsounds, edge_sets, .. } = &mut self.objs[k].h.kind {
+                                if let Kind::Slider { slides, .. } = &mut self.objs[k].h.kind {
                                     if *slides != n {
                                         *slides = n;
-                                        if !edge_hitsounds.is_empty() { edge_hitsounds.resize(n as usize + 1, 0); edge_sets.resize(n as usize + 1, (0, 0)) }
+                                        self.objs[k].nodes.retain(|&n| n == 0);
+                                        update_node_samples(&mut self.objs[k].h);
                                         self.drag_moved = true;
                                         self.rebuild();
                                     }
@@ -1275,7 +1372,7 @@ impl Editor {
                     let (a, b) = (self.timeline_drag.0.min(t1), self.timeline_drag.0.max(t1));
                     for k in 0..self.objs.len() {
                         let (s, e) = (self.objs[k].h.time, self.end_time(k));
-                        self.objs[k].sel = (a..=b).contains(&s) || (a..=b).contains(&e);
+                        self.objs[k].set_sel((a..=b).contains(&s) || (a..=b).contains(&e));
                     }
                     self.sync_toggles();
                 } else if let Some(hk) = self.hovered.and_then(|id| self.idx(id)).filter(|&k| self.objs[k].sel) {
@@ -1285,6 +1382,7 @@ impl Editor {
                     if change != 0 && !self.toggles[NOTE_LOCK] && sel.iter().all(|&k| (0..self.audio_len as i32).contains(&(self.objs[k].h.time + change))) {
                         for &k in &sel {
                             self.objs[k].h.time += change;
+                            self.objs[k].nodes.retain(|&n| n == 0);
                             if let Kind::Spinner { end_time } | Kind::Hold { end_time } = &mut self.objs[k].h.kind { *end_time += change }
                         }
                         self.drag_moved = true;
@@ -1452,7 +1550,7 @@ impl Editor {
                     "D" => { self.clone_selection(); return true }
                     "V" => { self.paste(); return true }
                     "X" => { self.copy(out); self.delete_selection(); return true }
-                    "A" => { self.change_tool(Tool::Select); for o in &mut self.objs { o.sel = true } self.sync_toggles(); return true }
+                    "A" => { self.change_tool(Tool::Select); self.select_none(); for o in &mut self.objs { o.sel = true } self.sync_toggles(); return true }
                     _ => {}
                 }
             } else {
@@ -1595,6 +1693,7 @@ impl Editor {
             o.h.time += d;
             if let Kind::Spinner { end_time } | Kind::Hold { end_time } = &mut o.h.kind { *end_time += d }
             o.sel = true;
+            o.nodes.clear();
             o.id = self.next_id;
             self.next_id += 1;
             self.objs.push(o);
@@ -1616,6 +1715,7 @@ impl Editor {
             let d = to + (o.h.time - start) - o.h.time;
             o.h.time += d;
             if let Kind::Spinner { end_time } | Kind::Hold { end_time } = &mut o.h.kind { *end_time += d }
+            o.nodes.clear();
             (o.sel, o.id) = (true, self.next_id);
             self.next_id += 1;
             self.objs.push(o);
@@ -1740,16 +1840,18 @@ impl Editor {
         // spans of sliders / spinners on the timeline (under the circles): combo-coloured round-ended bars, fading at the ends
         let rad = 128.0 / 8.0 * r - 1.0;
         let cy = y0 + 3.0 * r + th / 2.0;
+        let units = (w as f32 / r).ceil() - 220.0;
+        let mid = 20.0 + (units / 2.0).trunc();
+        let fade = |x: f32| ((x - 20.0).min(units - (x - 20.0)) / 40.0).clamp(0.0, 1.0);
         for k in (0..self.objs.len()).filter(|_| self.mode == Mode::Compose) {
             let (s, e) = (self.objs[k].h.time, self.end_time(k));
             if e == s || !(s >= left && s <= right || e >= left && e <= right || s < left && e > right) { continue }
-            let (a, b) = (self.time_to_x(s as f64, w, h).max(x0 + rad), self.time_to_x(e as f64, w, h).min(x0 + tw - rad));
+            let (ua, ub) = (self.timeline_x(s as f64, w, h), self.timeline_x(e as f64, w, h));
+            let (a, b) = ((ua * r).max(x0 + rad), (ub * r).min(x0 + tw - rad));
             if a > b { continue }
             let c = self.timeline_colour(k, sp);
             // (fading within 40 units of the timeline's ends, from the side the object is on)
-            let (va, vb) = ((self.time_to_x(s as f64, w, h) - x0) / r, (self.time_to_x(e as f64, w, h) - x0) / r);
-            let edge = |v: f32| 170.0 * (v.min(tw / r - v) / 40.0).clamp(0.0, 1.0);
-            let alpha = if self.objs[k].sel { 255.0 } else if va > tw / r / 2.0 { edge(va) } else if vb < tw / r / 2.0 { edge(vb) } else { 170.0 };
+            let alpha = if self.objs[k].sel { 255.0 } else if ua > mid { 170.0 * fade(ua) } else if ub < mid { 170.0 * fade(ub) } else { 170.0 };
             round_line(cv, (a, cy), (b, cy), rad, [c.0, c.1, c.2, alpha as u8]);
         }
         if self.mode == Mode::Compose { self.draw_breaks(cv, w, h, false) }
@@ -1765,27 +1867,27 @@ impl Editor {
             last_t = s;
             let y = (45 - 2 * stack) as f32;
             let c = self.timeline_colour(k, sp);
-            let fade = |x: f32| ((x / r - 20.0).min(tw / r - (x / r - 20.0)) / 40.0).clamp(0.0, 1.0);
             // each sprite's place in the order: by its own time, the earlier on top; the ring over the number / arrow, over the overlay, over the circle
-            let mut draw_at = |cv: &mut Canvas, tt: i32, number: bool, arrow: bool| {
-                let (x, y, u) = (self.time_to_x(tt as f64, w, h), y * r, 128.0 * unit * r / 128.0);
-                let (a, from, z) = (fade(x), cv.cmds.len(), tt + 3 * stack);
+            let mut draw_at = |cv: &mut Canvas, tt: i32, node: usize, arrow: bool| {
+                let x = self.timeline_x(tt as f64, w, h);
+                let (a, x, y, u) = (fade(x), x * r, y * r, 128.0 * unit * r / 128.0);
+                let (from, z) = ( cv.cmds.len(), tt + 3 * stack);
                 let mut put = |cv: &mut Canvas, z: i32| layers.push((z, cv.cmds.split_off(from)));
                 blit(cv, &sp.circle, x, y, u, 1.0, c, a);
                 put(cv, z);
                 blit(cv, &sp.overlay, x, y, u, 1.0, (255, 255, 255), a);
                 put(cv, z - 1);
                 if arrow { let bright = c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 && sp.circle_builtin; blit(cv, &sp.arrow, x, y, u, 1.0, if bright { (0, 0, 0) } else { (255, 255, 255) }, a) }
-                if number { crate::skinned::number(cv, sp, x, (45 - 3 * stack) as f32 * r, u, if self.scene.objs[k].spinner { 1 } else { self.scene.objs[k].combo_no }, a, 0.8) }
+                if node == 0 { crate::skinned::number(cv, sp, x, (45 - 3 * stack) as f32 * r, u, if self.scene.objs[k].spinner { 1 } else { self.scene.objs[k].combo_no }, a, 0.8) }
                 put(cv, z - 2);
-                // (a repeat only gets a ring when it is selected itself, which the port can't do yet)
-                if let Some(s) = self.select_sp.as_ref().filter(|_| self.objs[k].sel && !arrow) { blit(cv, s, x, y, u, 1.0, (255, 255, 255), a); put(cv, z - 3) }
+                // (a repeat only gets a ring when it is selected itself)
+                if let Some(s) = self.select_sp.as_ref().filter(|_| self.objs[k].sel && !arrow || self.objs[k].nodes.contains(&node)) { blit(cv, s, x, y, u, 1.0, self.objs[k].ring(node), a); put(cv, z - 3) }
             };
-            if s >= left && s <= right { draw_at(cv, s, true, false) }
-            if e != s && e >= left && e <= right { draw_at(cv, e, false, false) }
+            if s >= left && s <= right { draw_at(cv, s, 0, false) }
+            if e != s && e >= left && e <= right { draw_at(cv, e, self.scene.objs[k].slider.as_ref().map_or(1, |s| s.slides as usize), false) }
             if let Some(sl) = &self.scene.objs[k].slider {
                 let span = (e - s) as f64 / sl.slides as f64;
-                for rp in 1..sl.slides { let rt = s + (span * rp as f64) as i32; if rt >= left && rt <= right { draw_at(cv, rt, false, true) } }
+                for rp in 1..sl.slides { let rt = s + (span * rp as f64) as i32; if rt >= left && rt <= right { draw_at(cv, rt, rp as usize, true) } }
             }
         }
         layers.sort_by_key(|l| std::cmp::Reverse(l.0));
@@ -1968,9 +2070,14 @@ impl Editor {
         // objects not shown yet / any more (those first, under the shown ones)
         let (lo, hi) = self.shown_range();
         if let Some(s) = &self.select_sp {
-            for (_, o) in sc.objs.iter().enumerate().filter(|(k, o)| self.objs[*k].sel && !o.spinner && o.end >= lo && o.start <= hi && !items.iter().any(|it| it.0 == *k)) {
+            for (k, o) in sc.objs.iter().enumerate().filter(|(k, o)| self.objs[*k].sel && !o.spinner && o.end >= lo && o.start <= hi && !items.iter().any(|it| it.0 == *k)) {
+                if let Some(sl) = &o.slider {
+                    let (p, end) = (sl.path[0], sl.path.last().unwrap());
+                    let (ex, ey) = at(end.0 + o.x - p.0, end.1 + o.y - p.1);
+                    blit(cv, s, ex, ey, unit, 1.0, self.objs[k].ring(1), 1.0);
+                }
                 let (cx, cy) = at(o.x, o.y);
-                blit(cv, s, cx, cy, unit, 1.0, (255, 255, 255), 1.0);
+                blit(cv, s, cx, cy, unit, 1.0, self.objs[k].ring(0), 1.0);
             }
         }
         for &(oi, (x, y)) in &items {
@@ -1981,7 +2088,7 @@ impl Editor {
             if let Some(sl) = &o.slider {
                 let off = x - sl.path[0].0;
                 let path: Vec<(f32, f32)> = sc.body_path(oi, o.start, sl, t).iter().map(|&(px, py)| at(px + off, py + off)).collect();
-                let border = if sel { [49, 151, 255] } else { sc.border(sp) };
+                let border = if self.objs[oi].body { [229, 44, 44] } else if sel { [49, 151, 255] } else { sc.border(sp) };
                 let tex = crate::slider_body::gradient(sc.track(o, sp), border, rad);
                 let a = fade_in * lerp(1.0, 0.0, o.end, o.end + 240);
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: a, tint: [1.0; 3], additive: false });
@@ -1998,7 +2105,13 @@ impl Editor {
                     let ang = (prev.1 - end_pt.1).atan2(prev.0 - end_pt.0);
                     blit_rot(cv, &sp.arrow, ex, ey, unit, 1.0, ang, (255, 255, 255), ea);
                 }
-                if sel { if let Some(s) = &self.select_sp { blit(cv, s, ex, ey, unit, 1.0, (255, 255, 255), lerp(0.0, 1.0, 0, 50).max(1.0)) } }
+                // the rings: the first end always has one, the ones after it when selected (the earlier on top)
+                if let Some(s) = self.select_sp.as_ref().filter(|_| sel) {
+                    for n in (1..=sl.slides as usize).rev().filter(|n| *n == 1 || self.objs[oi].nodes.contains(n)) {
+                        let (rx, ry) = if n % 2 == 1 { (ex, ey) } else { at(x, y) };
+                        blit(cv, s, rx, ry, unit, 1.0, self.objs[oi].ring(n), 1.0);
+                    }
+                }
                 // the ball while the slider runs
                 if t >= o.start && t <= o.end {
                     let p = sl.ball_at(t);
@@ -2017,7 +2130,7 @@ impl Editor {
             crate::skinned::number(cv, sp, cx, cy, unit, o.combo_no, alpha, 0.8 * scale);
             if let Some(ov) = ov { blit(cv, ov, cx, cy, unit, scale, (255, 255, 255), alpha) }
             // the selection ring sits over the circle and its number
-            if sel { if let Some(s) = &self.select_sp { blit(cv, s, cx, cy, unit, 1.0, (255, 255, 255), 1.0) } }
+            if sel { if let Some(s) = &self.select_sp { blit(cv, s, cx, cy, unit, 1.0, self.objs[oi].ring(0), 1.0) } }
             // approach circle: as in play until the hit time, then (no hit animations) grows to 1.1 over 100 ms and fades with the circle
             let f = crate::hitcircle::circle_frame(o.start, sc.preempt, false, t);
             let (aa, asc) = if t < o.start { (f.approach_alpha, f.approach_scale) } else if self.hit_animations { (0.0, 1.0) } else { (0.9 * lerp(1.0, 0.0, o.start, o.start + 800), lerp(1.0, 1.1, o.start, o.start + 100)) };
@@ -2294,7 +2407,50 @@ pub(super) mod tests {
         e.draw_timeline(&mut cv, &sp, 1280, 720);
         // the circles from the bottom up: the slider's end, its repeat, the last circle, the slider's head, the first circle
         let xs: Vec<f32> = cv.cmds.iter().filter_map(|c| match c { Cmd::Sprite { img, cx, .. } if Arc::ptr_eq(img, &sp.circle.img) => Some(*cx), _ => None }).collect();
-        assert_eq!(xs, [4000.0, 3000.0, 2500.0, 2000.0, 1000.0].map(|t| e.time_to_x(t, 1280, 720)));
+        assert_eq!(xs, [4000.0, 3000.0, 2500.0, 2000.0, 1000.0].map(|t| e.timeline_x(t, 1280, 720) * 1.5));
+    }
+
+    #[test]
+    fn a_selected_sliders_nodes_are_selected_on_their_own() {
+        let mut e = editor(&format!("{MAP}100,100,1000,2,0,L|240:100,2,140\n"));
+        e.set_time(1000.0);
+        let click = |e: &mut Editor, m: (f32, f32)| {
+            e.update(0.0, &In { mouse: m, left_up: true, ..Default::default() }, (1280, 720));
+            e.update(0.0, &In { mouse: m, left: true, left_down: true, ..Default::default() }, (1280, 720));
+            e.update(0.0, &In { mouse: m, left_up: true, ..Default::default() }, (1280, 720));
+        };
+        let samples = |e: &Editor| match &e.bm.hit_objects[0].kind { Kind::Slider { edge_hitsounds, edge_sets, .. } => (edge_hitsounds.clone(), edge_sets.clone()), _ => panic!() };
+        // the first click selects the slider, the next one its end under the mouse; only that takes the sound and the set
+        click(&mut e, at((240.0, 118.0)));
+        assert!(e.objs[0].sel && e.objs[0].nodes.is_empty() && !e.objs[0].body);
+        click(&mut e, at((240.0, 118.0)));
+        assert_eq!(e.objs[0].nodes, [1]);
+        e.toggle(WHISTLE, 0.0, &In::default());
+        e.key_sample_set(2, false);
+        assert_eq!(samples(&e), (vec![0, 2, 0], vec![(0, 0), (2, 0), (0, 0)]));
+        assert_eq!((e.bm.hit_objects[0].hitsound, e.bm.hit_objects[0].sample.normal_set), (0, 0));
+        // the head's circle is its last end's too; the buttons show what the selected nodes have
+        click(&mut e, at((100.0, 118.0)));
+        assert_eq!((e.objs[0].nodes.clone(), e.toggles[WHISTLE], e.dd_set.selected), (vec![0, 2], false, Some(0)));
+        // on the timeline: the repeat alone
+        let x = e.time_to_x(1500.0, 1280, 720);
+        click(&mut e, (x, 67.0));
+        assert_eq!((e.objs[0].nodes.clone(), e.toggles[WHISTLE], e.dd_set.selected), (vec![1], true, Some(2)));
+        // undo brings back the samples and keeps the node; without a difference left, deselecting drops the per-node samples
+        e.undo();
+        e.undo();
+        assert_eq!((samples(&e).0.len(), e.objs[0].nodes.clone(), e.toggles[WHISTLE]), (0, vec![1], false));
+        e.toggle(CLAP, 0.0, &In::default());
+        e.toggle(CLAP, 0.0, &In::default());
+        assert_eq!(samples(&e).0, [0, 0, 0]);
+        e.select_none();
+        assert!(samples(&e).0.is_empty() && e.objs[0].nodes.is_empty());
+        // the body alone: the nodes keep theirs
+        click(&mut e, at((170.0, 100.0)));
+        click(&mut e, at((170.0, 100.0)));
+        assert!(e.objs[0].body);
+        e.toggle(FINISH, 0.0, &In::default());
+        assert_eq!((e.bm.hit_objects[0].hitsound, samples(&e).0), (4, vec![0, 0, 0]));
     }
 
     #[test]
