@@ -1,6 +1,6 @@
 //! osmium's beatmap source (game binary, `beatmap_source`): with osu!(stable)'s or osu!(lazer)'s beatmaps listed, their star ratings come
 //! from that game's own database (stable's osu!.db: every mode and mod combination it rated; lazer's: the difficulty's own ruleset, no
-//! mods) instead of song select's background calculation, which doesn't run then. Its beatmap ids too, for maps whose .osu file has
+//! mods) instead of song select's background calculation, which then only rates the converts the database has no rating for. Its beatmap ids too, for maps whose .osu file has
 //! none (files older than v10), so the set's first-uploaded difficulty is known (`source_thumbs`).
 use std::{collections::HashMap, sync::OnceLock};
 

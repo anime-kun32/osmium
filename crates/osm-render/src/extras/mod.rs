@@ -65,7 +65,7 @@
 //! - the "Change beatmap source..." button (Special > Maintenance, a dialog over the panel; cfg BeatmapSource) listing the beatmaps of the
 //!   osu!(stable) install's Songs folder or of osu!(lazer)'s library (linked into `Data/lazer-songs`, `direct::mirror_lazer`): no button,
 //!   the cfg's BeatmapDirectory only, as stable reads it (the button's "Custom folder..." sets that one) (game binary, `beatmap_source`)
-//! - with a stable / lazer beatmap source, star ratings read from that game's database and no background difficulty calculation (a mod
+//! - with a stable / lazer beatmap source, star ratings read from that game's database and background difficulty calculation only for converts it lacks (a mod
 //!   combination it lacks shows the nomod rating): song select's calculation (`source_ratings`, `select.rs`)
 //! - with a stable / lazer beatmap source, panel thumbnails from stable's `Data/bt` cache or made from the lazer map's background: downloaded
 //!   (`source_thumbs`, game binary's song select)
