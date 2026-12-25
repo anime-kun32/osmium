@@ -1,6 +1,6 @@
 //! osmium's NXUX interface in the mod selection: instead of darkening the whole screen, it sits in a panel like the chat's (what's
 //! behind it blurred, under a black gradient) that slides up from the bottom, as tall as its contents, over the screen darkened as behind
-//! Options; a click beside it closes it. A child of `modselect`.
+//! Options; a click beside it closes it. In song select it comes from behind the bottom bar. A child of `modselect`.
 use super::*;
 
 /// How long the panel takes to slide in / out (OutQuint).
@@ -12,8 +12,8 @@ impl ModSelect {
     pub(super) fn nxux_dy(&mut self, now: f64, size: (usize, usize)) -> Option<f32> {
         if !crate::extras::nxux::on() { return None }
         let (_, y0) = self.rows(size);
-        // as tall as its icons
-        let height = (self.nxux_icons_bottom(y0) + 10.0).min(480.0);
+        // as tall as its icons, over the bottom bar
+        let height = (self.nxux_icons_bottom(y0) + 10.0 + self.nxux_bar).min(480.0);
         Some(480.0 - height * self.nxux_shown(now, SLIDE_MS)?)
     }
 
@@ -24,9 +24,24 @@ impl ModSelect {
         Some(match self.closed { Some((t, _)) => q(t - at) * (1.0 - q(now - t)), None => q(now - at) })
     }
 
-    /// A press above the panel (`y` from its top) closes it, as beside Options.
-    pub(super) fn nxux_click_outside(&mut self, press: i32, y: f32, now: f64) -> bool {
-        if press & 3 == 0 || y >= 0.0 { return false }
+    /// Takes song select's bottom bar, with all that's on it, out of `cv` to draw over the panel, and notes how high its solid part is
+    /// (0 on a screen without one).
+    pub(super) fn nxux_take_bar(&mut self, cv: &mut Canvas) -> Vec<Cmd> {
+        let ranges = std::mem::take(&mut cv.bar);
+        self.nxux_bar = match ranges.first().map(|b| &cv.cmds[b.clone()]) {
+            Some([Cmd::Sprite { img, h, .. }, ..]) => (h * 480.0 / cv.h as f32 * (1.0 - nxux_margins(img, true).0)).min(90.0),
+            // a skin without the bar's sprite: its buttons' height
+            Some(_) => 54.0,
+            None => 0.0,
+        };
+        // (nothing's clipped there, so an unclip does nothing)
+        ranges.into_iter().flatten().map(|i| std::mem::replace(&mut cv.cmds[i], Cmd::Clip(None))).collect()
+    }
+
+    /// A press beside the panel (`y` from its top, the bottom bar starting at `bottom`), above it or on the bar, closes it, as beside
+    /// Options.
+    pub(super) fn nxux_click_outside(&mut self, press: i32, y: f32, bottom: f32, now: f64) -> bool {
+        if press & 3 == 0 || (0.0..bottom).contains(&y) { return false }
         crate::click::landed();
         self.close(now, None);
         true

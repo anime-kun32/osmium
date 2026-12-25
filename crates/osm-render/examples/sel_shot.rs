@@ -48,7 +48,16 @@ fn main() {
         items.rect(0.0, h as f32 * 0.45, w as f32, h as f32 * 0.55, [255.0; 3], 1.0, false);
         s.nxux_live = s.nxux_from.clone().map(|f| osm_render::extras::nxux::Handoff { items: items.cmds, ..f });
     }
-    let cv = s.draw(t, (w, h), &sprites);
+    let mut cv = s.draw(t, (w, h), &sprites);
+    // OSM_MODSEL=<ms>: mod selection over it, that long after it opened
+    if let Some(d) = std::env::var("OSM_MODSEL").ok().and_then(|v| v.parse::<f64>().ok()) {
+        let o = osm_render::options::Options::new(inst, &skin, &b);
+        let mut m = osm_render::modselect::ModSelect::new(&skin, &b);
+        let mut mods = osm_render::modselect::DT;
+        m.rates = Some((1.3, 0.75));
+        m.show(0.0, &mut mods, 0, o.l("ModSelection_Title"));
+        m.draw(&mut cv, d, o.strings(), mods);
+    }
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }
     std::fs::write(&a[3], out).unwrap();

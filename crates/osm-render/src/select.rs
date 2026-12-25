@@ -2346,10 +2346,12 @@ impl SongSelect {
             }
         }
         sides.push((cv.cmds.len(), DOWN));
+        let bar_from = cv.cmds.len();
         if let Some(b) = self.tex.bottom.clone() {
             let bh = b.img.h as f32 / b.scale as f32 * 0.625;
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         }
+        let mut bar = vec![bar_from..cv.cmds.len()];
         sides.push((cv.cmds.len(), UP)); // info, labels, search, tabs, scrollbar track
         self.draw_info(&mut cv, now);
         self.draw_search_text(&mut cv, now, vw);
@@ -2390,6 +2392,7 @@ impl SongSelect {
         // the user panel (depth 0.92) between the pulsing cookie (0.9 / 0.91) and the buttons (0.95) / hover cookie (1.0): on a narrow
         // screen it runs over the cookie
         self.user.draw(&mut cv, now, r);
+        bar.push(cookie_from..cv.cmds.len());
         sides.push((cv.cmds.len(), UP));
         // forum button (`rank-forum`, Centre (214, 81), depth 0.95 like the buttons): in play mode the screen adds the buttons first and
         // a sprite added later at the same depth goes under the earlier ones, so it draws UNDER the buttons (a skin's whole-screen
@@ -2406,6 +2409,7 @@ impl SongSelect {
             }
         }
         sides.push((cv.cmds.len(), DOWN)); // buttons, mode icon
+        let buttons_from = cv.cmds.len();
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate().filter(|&(i, _)| self.button_shown(i)) {
@@ -2419,15 +2423,18 @@ impl SongSelect {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
             put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - since) / 1000.0) as f32), WHITE, 1.0, r)
         }
+        bar.push(buttons_from..cv.cmds.len());
         sides.push((cv.cmds.len(), UP));
         self.draw_search_box(&mut cv, vw);
         sides.push((cv.cmds.len(), DOWN));
+        let hover_from = cv.cmds.len();
         // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
         // (NXUX: not while the cookie flies over from / back to the title screen)
         if let Some(c) = self.tex.cookie.clone().filter(|_| nx.is_none()) {
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r);
             self.floating.draw(&mut cv, &self.tex.face, (vw - 40.0) * r, 450.0 * r, r, 0.625 * 0.55, 0.0, self.over_alpha(5, now));
         }
+        bar.push(hover_from..cv.cmds.len());
         sides.push((cv.cmds.len(), UP));
         // (both at depth 1: over every skin element, a skin's whole-screen `selection-mode` included; only the dropdowns are above)
         // the mania scroll speed: 20 pt white α128 (drawn at 64: a colour's partial alpha applies twice), TopRight at (5, −1) from the top-right corner (under the calculation status)
@@ -2442,7 +2449,12 @@ impl SongSelect {
         let a = self.flash(now);
         if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
         // NXUX: the switch with the title screen
+        let before = cv.cmds.len();
         if let Some(k) = nx.filter(|_| out.is_none()) { self.nxux_slide(&mut cv, &mut sides, cookie_from..cookie_to, k, (w as f32, h as f32), vw, r) }
+        // (the switch may have added commands around the cookie)
+        let added = cv.cmds.len() - before;
+        for b in &mut bar { if b.start > cookie_from { b.start += added } if b.end > cookie_from { b.end += added } }
+        cv.bar = bar;
         if let Some((dt, _)) = out {
             // the main sprite manager's sprites: MoveToRelative (0, ±110) over 800 ms, easing out, up when
             // above y 240, down below. Those are the bars, buttons, texts, cookie, back button and user panel.
