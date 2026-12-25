@@ -779,7 +779,7 @@ impl ModSelect {
         let opt_y = y0 + 180.0 + self.addon_shift();
         let at = self.open.unwrap();
         let vw = w as f32 / r;
-        if crate::extras::nxux::on() && self.nxux_click_outside(press, m.1, 480.0 - self.nxux_bar - dy, now) { return sounds }
+        if crate::extras::nxux::on() && self.nxux_click_outside(press, m.1, now) { return sounds }
         let mut hit = None;
         for k in 0..2 {
             let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), opt_y + 50.0 * k as f32, 460.0, 40.0));
@@ -1104,15 +1104,13 @@ mod tests {
         assert_eq!(mods, HT, "the press didn't reach the slots");
     }
 
-    /// NXUX: a press above the panel or on the bar below it closes the mod selection, one inside it or just hovering doesn't.
+    /// NXUX: a press above the panel closes the mod selection, one inside it or just hovering doesn't.
     #[test]
     fn nxux_click_outside_closes() {
         let mut s = bare();
         s.open = Some(0.0);
-        assert!(!s.nxux_click_outside(1, 5.0, 200.0, 1000.0) && !s.nxux_click_outside(0, -5.0, 200.0, 1000.0) && s.active());
-        assert!(s.nxux_click_outside(1, -5.0, 200.0, 1000.0) && !s.active());
-        s.closed = None;
-        assert!(s.nxux_click_outside(1, 205.0, 200.0, 1000.0) && !s.active());
+        assert!(!s.nxux_click_outside(1, 5.0, 1000.0) && !s.nxux_click_outside(0, -5.0, 1000.0) && s.active());
+        assert!(s.nxux_click_outside(1, -5.0, 1000.0) && !s.active());
     }
 
     /// NXUX: the bottom bar's commands move from under the panel to over it, the others staying where they are.

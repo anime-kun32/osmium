@@ -320,7 +320,7 @@ impl UserPanel {
     }
 
     /// `user-bg` box in virtual units
-    fn bounds(&self) -> Option<(f32, f32, f32, f32)> { let b = self.bg.as_ref()?; Some((self.pos.0 - 4.0, self.pos.1 - 4.0, b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625)) }
+    pub(crate) fn bounds(&self) -> Option<(f32, f32, f32, f32)> { let b = self.bg.as_ref()?; Some((self.pos.0 - 4.0, self.pos.1 - 4.0, b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625)) }
 
     /// Hover + click for the mouse at virtual (x, y).
     pub(crate) fn update(&mut self, now: f64, (x, y): (f32, f32), pressed: bool, sounds: &mut Vec<&'static str>) -> bool {

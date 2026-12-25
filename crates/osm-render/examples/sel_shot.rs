@@ -48,6 +48,7 @@ fn main() {
         items.rect(0.0, h as f32 * 0.45, w as f32, h as f32 * 0.55, [255.0; 3], 1.0, false);
         s.nxux_live = s.nxux_from.clone().map(|f| osm_render::extras::nxux::Handoff { items: items.cmds, ..f });
     }
+    if std::env::var_os("OSM_MODSEL").is_some() { s.nxux_drop = 1.0 }
     let mut cv = s.draw(t, (w, h), &sprites);
     // OSM_MODSEL=<ms>: mod selection over it, that long after it opened
     if let Some(d) = std::env::var("OSM_MODSEL").ok().and_then(|v| v.parse::<f64>().ok()) {

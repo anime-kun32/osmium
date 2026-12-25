@@ -1,6 +1,6 @@
 //! osmium's NXUX interface in the mod selection: instead of darkening the whole screen, it sits in a panel like the chat's (what's
 //! behind it blurred, under a black gradient) that slides up from the bottom, as tall as its contents, over the screen darkened as behind
-//! Options; a click beside it closes it. In song select it comes from behind the bottom bar. A child of `modselect`.
+//! Options; a click above it closes it. In song select it comes from behind the bottom bar. A child of `modselect`.
 use super::*;
 
 /// How long the panel takes to slide in / out (OutQuint).
@@ -75,16 +75,23 @@ impl ModSelect {
             Some([Cmd::Sprite { img, h, .. }, ..]) => (h * 480.0 / cv.h as f32 * (1.0 - nxux_margins(img, true).0)).min(90.0),
             // a skin without the bar's sprite: its buttons' height
             Some(_) => 54.0,
+            // (closing over another screen, the play a click on the cookie started: as it was)
+            None if self.closed.is_some() => self.nxux_bar,
             None => 0.0,
         };
         // (nothing's clipped there, so an unclip does nothing)
         ranges.into_iter().flatten().map(|i| std::mem::replace(&mut cv.cmds[i], Cmd::Clip(None))).collect()
     }
 
-    /// A press beside the panel (`y` from its top, the bottom bar starting at `bottom`), above it or on the bar, closes it, as beside
-    /// Options.
-    pub(super) fn nxux_click_outside(&mut self, press: i32, y: f32, bottom: f32, now: f64) -> bool {
-        if press & 3 == 0 || (0.0..bottom).contains(&y) { return false }
+    /// How far up the panel is (0 to 1), for song select's cookie.
+    pub fn nxux_up(&self, now: f64) -> f32 { if crate::extras::nxux::on() { self.nxux_shown(now, SLIDE_MS).unwrap_or(0.0) } else { 0.0 } }
+
+    /// One of the bottom bar's buttons was clicked: the panel closes.
+    pub fn nxux_dismiss(&mut self, now: f64) { if self.active() { self.close(now, None) } }
+
+    /// A press above the panel (`y` from its top) closes it, as beside Options.
+    pub(super) fn nxux_click_outside(&mut self, press: i32, y: f32, now: f64) -> bool {
+        if press & 3 == 0 || y >= 0.0 { return false }
         crate::click::landed();
         self.close(now, None);
         true

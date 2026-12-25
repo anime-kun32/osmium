@@ -100,6 +100,9 @@ impl BackButton {
         [x - w, 480.0 - h, x, 480.0]
     }
 
+    /// The mouse, at virtual (x, y), is on it.
+    pub(crate) fn contains(&self, (x, y): (f32, f32)) -> bool { let r = self.rect(); x >= r[0] && x < r[2] && y >= r[1] && y < r[3] }
+
     /// virtual y of the button's top edge
     pub(crate) fn top(&self) -> f32 { self.rect()[1] }
 

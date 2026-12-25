@@ -168,6 +168,7 @@ impl Ctx<'_> {
             for (k, on) in ms.take_addon_toggles() { o.cfg.set(&k, if on { "1" } else { "0" }.into()); osm_render::extras::addons::set_mod_on(&k, on) }
             if let Some((dt, ht)) = ms.rates.filter(|_| ms.rates != before) { o.cfg.set("RateDoubleTime", format!("{dt:.2}")); o.cfg.set("RateHalfTime", format!("{ht:.2}")) }
         }
+        let mods_only = ms_open && osm_render::extras::nxux::on() && !(was_open || self.dialogs.borrow().active() || kb_open || ml_open || cd_open || ac_open || ip_open || o.is_open());
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open || ip_open;
         // the chat (its own input layer over the screens and the options panel; the channel list takes everything, like a dialog)
         let (chat_keys, chat_mouse, chat_wheel, chat_in_bounds, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, to_volume, &mut o, &pitched);
@@ -348,6 +349,7 @@ impl Ctx<'_> {
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
         drop((vol, o));
+        self.bar_free.set(mods_only && !chat_mouse && !taken.mouse && !exiting);
         if let Some(c) = clicked { self.options_button(&c, win) }
         volume::Taken { keys: taken.keys || took || exiting || chat_keys, mouse: taken.mouse || took || exiting, wheel: taken.wheel || wheel_took || exiting }
     }

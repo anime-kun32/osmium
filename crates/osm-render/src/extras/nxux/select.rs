@@ -27,6 +27,19 @@ impl SongSelect {
     pub fn nxux_going_back(&self) -> bool { self.nxux_leave.is_some() && self.nxux_from.is_some() && crate::extras::nxux::on() }
     pub fn nxux_left(&self, now: f64) -> bool { self.nxux_leave.is_some_and(|t| now - t >= SWITCH_MS) }
 
+    /// The mouse (window px) is on one of the bottom bar's buttons, the cookie, back button and user panel included: what stays in use
+    /// with the mods panel up.
+    pub fn nxux_on_bar(&self, mouse: (f32, f32), (w, h): (usize, usize)) -> bool {
+        let r = h as f32 / 480.0;
+        let m = (mouse.0 / r, mouse.1 / r);
+        let vw = w as f32 / r;
+        self.on_cookie(vw, m) || self.back.contains(m)
+            || self.button_rects(vw).iter().any(|b| m.0 >= b[0] && m.0 < b[2] && m.1 >= b[1] && m.1 < b[3])
+            || self.user.bounds().is_some_and(|(x, y, bw, bh)| m.0 >= x && m.0 < x + bw && m.1 >= y && m.1 < y + bh)
+    }
+    /// `buttons` has one not held last frame.
+    pub fn nxux_pressed(&self, buttons: i32) -> bool { buttons & !self.prev_buttons & 3 != 0 }
+
     /// How far the switch with the title screen is (0: the title screen, 1: song select), while it runs.
     pub(super) fn nxux_progress(&self, now: f64) -> Option<f32> {
         if self.nxux_from.is_none() || !crate::extras::nxux::on() { return None }
@@ -79,7 +92,7 @@ impl SongSelect {
         let par = self.inputs.last().filter(|_| from.parallax).map_or((0.0, 0.0), |i| ((i.x - w / 2.0) / 60.0, (i.y - h / 2.0) / 60.0));
         let (tx, ty, ts) = match live { Some(l) => l.cookie, None if self.nxux_leave.is_some() => (w / 2.0 - par.0, h / 2.0 - par.1, 1.05), None => from.cookie };
         let from = live.unwrap_or(from);
-        let (sx, sy) = ((vw - 40.0) * r, 450.0 * r);
+        let (sx, sy) = ((vw - 40.0) * r, self.cookie_y() * r);
         let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
         let to = (tx + (sx - tx) * k, ty + (sy - ty) * k);
         zoom(&mut cv.cmds[cookie.clone()], (sx, sy), to, s);

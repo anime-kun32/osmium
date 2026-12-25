@@ -222,7 +222,14 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
             }
         }
         sel.outside = !win.mouse_inside();
-        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || sel.no_maps);
+        // NXUX: the bottom bar's buttons stay in use with the mods panel up; clicking one closes it (Back and Mods do only that)
+        let panel_now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+        sel.nxux_drop = ctx.mod_select.borrow().nxux_up(panel_now);
+        let on_bar = ctx.bar_free.get() && leaving.is_none() && sel.nxux_on_bar(win.get_mouse_pos(), (w, h));
+        let dismiss = on_bar && sel.nxux_pressed(win.mouse_buttons());
+        if dismiss { ctx.mod_select.borrow_mut().nxux_dismiss(panel_now) }
+        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse && !on_bar || sel.no_maps);
+        let action = if dismiss && matches!(action, Action::Back | Action::Mods) { Action::None } else { action };
         if let Some((token, query)) = sel.score_request.take() { ctx.send_scores_request(token, &query) }
         for id in sel.avatar_requests.drain(..) {
             let (tx, url) = (ctx.lb_chan.0.clone(), format!("{}/{id}", osm_render::bancho::web("a")));

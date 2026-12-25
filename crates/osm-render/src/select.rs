@@ -904,6 +904,8 @@ pub struct SongSelect {
     pub nxux_from: Option<crate::extras::nxux::Handoff>, pub nxux_intro: bool, nxux_leave: Option<f64>,
     /// NXUX: going back, the title screen as it is this frame (running on behind this screen): where its cookie is and its extras
     pub nxux_live: Option<crate::extras::nxux::Handoff>,
+    /// NXUX: how far up the mods panel is (0 to 1): the cookie sinks with it
+    pub nxux_drop: f32,
     /// ModManager's mods, set by the caller each frame; the mods text image (text, window height)
     pub mods: i32, mods_img: Option<(String, usize, Option<Arc<Image>>)>,
     /// the play mode (0 osu!, 1 taiko, 2 catch, 3 mania; set by the caller before `enter`), when it last changed (NaN: on entry),
@@ -1022,7 +1024,7 @@ impl SongSelect {
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
-            user, started: None, nxux_from: None, nxux_intro: false, nxux_leave: None, nxux_live: None, mods: 0, mods_img: None,
+            user, started: None, nxux_from: None, nxux_intro: false, nxux_leave: None, nxux_live: None, nxux_drop: 0.0, mods: 0, mods_img: None,
             play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), no_maps: false, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
             calc: crate::starcalc::StarCalc::new(), calc_next: 0, rated: Default::default(), calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);
@@ -1643,9 +1645,12 @@ impl SongSelect {
         [(vw - 258.0 - sort_w, 18.0, 118.0), (vw - 130.0, 18.0, 118.0), (5.0, 73.5, 190.0)]
     }
 
+    /// The cookie's centre (stable: 30 units over the bottom edge; NXUX: down to the edge itself while the mods panel is up).
+    fn cookie_y(&self) -> f32 { 450.0 + 30.0 * self.nxux_drop }
+
     /// The hover cookie's hit area: a circle of radius 0.55 · 250 / 2 units round its centre, whatever the texture's size.
     fn on_cookie(&self, vw: f32, m: (f32, f32)) -> bool {
-        let (dx, dy, rad) = (m.0 - (vw - 40.0), m.1 - 450.0, 0.55 * 250.0 / 2.0);
+        let (dx, dy, rad) = (m.0 - (vw - 40.0), m.1 - self.cookie_y(), 0.55 * 250.0 / 2.0);
         self.tex.cookie.is_some() && dx * dx + dy * dy < rad * rad
     }
 
@@ -1767,7 +1772,7 @@ impl SongSelect {
         }
         let cookie_hov = self.on_cookie(vw, m);
         if cookie_hov != self.hover_btn[5].0 { self.hover_btn[5] = (cookie_hov, now, self.over_alpha(5, now)) }
-        if let Some(c) = &self.tex.cookie { self.floating.hover(c, cookie_hov.then_some((m.0 - (vw - 40.0), m.1 - 450.0)), 0.625 * 0.55, 0.0, mouse) }
+        if let Some(c) = &self.tex.cookie { self.floating.hover(c, cookie_hov.then_some((m.0 - (vw - 40.0), m.1 - (450.0 + 30.0 * self.nxux_drop))), 0.625 * 0.55, 0.0, mouse) }
         chrome |= cookie_hov;
         // the top / bottom bars take input, so panels under them are neither hovered nor clicked; the top one only where
         // it is drawn: panels stay reachable through its transparent part, behind the search box (its last column stretches past 1366 px)
@@ -2378,11 +2383,11 @@ impl SongSelect {
             // (NXUX: no beat pulse at the title screen's end of the switch: it comes in (dies down) with it)
             let beat = beat * nx.unwrap_or(1.0);
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
-            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
-            let (x, y) = ((vw - 40.0) * r, 450.0 * r);
+            put(&mut cv, &c, vw - 40.0, self.cookie_y(), (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
+            let (x, y) = ((vw - 40.0) * r, self.cookie_y() * r);
             self.floating.draw(&mut cv, &self.tex.face, x, y, r, 0.625 * q(0.45, 0.4), 0.0, 1.0);
             if !self.floating.draw_copy(&mut cv, &self.tex.face, x, y, r, 0.625 * q(0.45, 0.49), 0.0, q(0.7, 0.0), false) {
-                put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
+                put(&mut cv, &c, vw - 40.0, self.cookie_y(), (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
             }
         }
         let cookie_to = cv.cmds.len();
@@ -2431,8 +2436,8 @@ impl SongSelect {
         // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
         // (NXUX: not while the cookie flies over from / back to the title screen)
         if let Some(c) = self.tex.cookie.clone().filter(|_| nx.is_none()) {
-            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r);
-            self.floating.draw(&mut cv, &self.tex.face, (vw - 40.0) * r, 450.0 * r, r, 0.625 * 0.55, 0.0, self.over_alpha(5, now));
+            put(&mut cv, &c, vw - 40.0, self.cookie_y(), (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r);
+            self.floating.draw(&mut cv, &self.tex.face, (vw - 40.0) * r, (450.0 + 30.0 * self.nxux_drop) * r, r, 0.625 * 0.55, 0.0, self.over_alpha(5, now));
         }
         bar.push(hover_from..cv.cmds.len());
         sides.push((cv.cmds.len(), UP));
@@ -4007,6 +4012,14 @@ mod tests {
         // the hit circle is 68.75 units round the centre, not the texture's 92.8-unit half size
         let vw = 1280.0 / r;
         assert!(s.on_cookie(vw, (vw - 40.0 - 68.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 70.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 50.0, 400.0)));
+        // NXUX: with the mods panel up the cookie is half under the screen's edge; the bar's buttons take the mouse, its empty parts don't
+        s.nxux_drop = 1.0;
+        assert!(s.on_cookie(vw, (vw - 40.0, 415.0)) && !s.on_cookie(vw, (vw - 40.0, 405.0)));
+        let on = |x: f32, y: f32| s.nxux_on_bar((x * r, y * r), (1280, 720));
+        let b = s.button_rects(vw);
+        assert!(b.iter().all(|b| on((b[0] + b[2]) / 2.0, b[3] - 5.0)) && on(5.0, 475.0) && on(vw - 40.0, 470.0));
+        assert!(!on(b[0][0] - 10.0, 470.0) && !on(vw - 120.0, 470.0) && !on(vw / 2.0, 300.0));
+        s.nxux_drop = 0.0;
         // the pointer leaving the window (its last position still on the button) drops the hover
         s.update(200.0, at, 0, 0.0, &[], (1280, 720), false);
         assert!(s.hover_btn[5].0);
