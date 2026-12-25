@@ -7,8 +7,6 @@
 //! It runs inside the osu! judge (`Run`) in place of stable's rules, one update per millisecond (live: per frame).
 //! shortcut: a replay updates every ms with the cursor lerped (lazer updates at its frames and its draw rate), so a miss / tick can
 //! land a frame apart; upgrade by stepping at lazer's frame times if a lazer replay ever judges differently.
-//! shortcut: slider paths are stable's curve (lazer's own approximation differs by sub-pixel amounts); upgrade with lazer's path code.
-//! shortcut: a judged circle counts as a notelock blocker forever (lazer drops it once its hit animation ends); upgrade with lifetimes.
 use super::{Event, Obj, Part, Run, SpinSample, END_MISS, H100, H300, H50, HEAD, MISS, SLIDER_END, TICK, TICK_MISS};
 use crate::{score::Mods, Beatmap, Kind};
 
@@ -171,17 +169,23 @@ struct LObj {
     new_combo: bool, last_in_combo: bool,
     /// its own result was a hit (circle, slider, spinner)
     hit: bool,
-    /// when its drawable expires once judged: 800 ms after a circle's result, 240 ms after a slider's end
+    /// when its drawable expires once judged: 800 ms after a circle's hit, 100 ms after its miss (the fade), 240 ms after a slider's end
     expires: Option<f64>,
+    /// when a missed slider head has faded out (100 ms after the miss): nothing hovers it from then
+    head_gone: Option<f64>,
     // slider
     nested: Vec<Nested>, end: f64, duration: f64, slides: i32, length: f64,
     action: Option<i32>, accept_after: Option<i32>, last_pressed: i32, tracking: bool, mouse: bool,
     spin: Option<Spin>,
 }
 
-/// Relax's own button state (lazer presses for you, alternating buttons).
+/// How long a missed circle / slider head takes to fade out (ms).
+const GONE: f64 = 100.0;
+
+/// Relax's own button state (lazer presses for you, alternating buttons): `pressed` is its button, `set` every button down (a
+/// legacy replay's own and Relax's share it), `replay` the replay's buttons at the last update.
 #[derive(Debug, Clone, Copy, Default)]
-struct Relax { down: bool, was_left: bool, changed: f64, pressed: i32 }
+struct Relax { down: bool, was_left: bool, changed: f64, pressed: i32, set: i32, replay: i32 }
 
 /// The lazer rules' state inside a play.
 #[derive(Debug, Clone)]
@@ -421,11 +425,20 @@ impl Run {
         // Relax presses for the player (whose own buttons don't count live); a lazer-format replay already holds its presses, a legacy
         // one gets them on top of its own
         let relax = self.mods & Mods::RELAX != 0 && !(self.replay && lz.lazer_format);
-        if !relax || self.replay {
+        let held = if relax {
+            // a legacy replay's buttons go into the set Relax presses into: one let go leaves it (whoever pressed it), one that
+            // goes down is a press only when the set didn't hold it
+            if self.replay {
+                let was = std::mem::replace(&mut lz.relax.replay, held);
+                lz.relax.set &= !(was & !held);
+                for side in [1, 2] { if held & !was & side != 0 { self.lz_set_press(&mut lz, t, cur, side) } }
+            }
+            self.lz_relax(&mut lz, t, cur)
+        } else {
             if lnew { self.lz_press(&mut lz, t, cur, 1) }
             if rnew && self.fail.is_none() { self.lz_press(&mut lz, t, cur, 2) }
-        }
-        let held = if relax { let r = self.lz_relax(&mut lz, t, cur); if self.replay { held | r } else { r } } else { held };
+            held
+        };
         for i in (0..hi).rev() {
             if self.fail.is_some() { break }
             if lz.objs[i].spin.is_some() { self.lz_spinner(&mut lz, i, t, cur, held, elapsed) }
@@ -472,6 +485,7 @@ impl Run {
         self.objs[i].head_hit = res.is_hit();
         self.objs[i].head_code = code_of(Of::Head, res);
         lz.objs[i].nested[0].judged = Some(res.is_hit());
+        if !res.is_hit() { lz.objs[i].head_gone = Some(t as f64 + GONE) }
         self.lz_unblock(lz, i, t);
         self.aim = cur;
         self.lz_apply(lz, i, Of::Head, res, Res::Great, t);
@@ -483,7 +497,7 @@ impl Run {
         let all = due.iter().all(|&k| { let c = self.lz_curve(lz, i, lz.objs[i].nested[k].progress); (c.0 - cur.0).powi(2) + (c.1 - cur.1).powi(2) <= r * r });
         for k in due { self.lz_nested(lz, i, k, all, t) }
         let inner = self.lz_in_follow(lz, i, t, cur, false);
-        let held = if self.mods & Mods::RELAX != 0 && !(self.replay && lz.lazer_format) { lz.relax.pressed | if self.replay { self.prev_btn } else { 0 } } else { self.prev_btn };
+        let held = if self.mods & Mods::RELAX != 0 && !(self.replay && lz.lazer_format) { lz.relax.set } else { self.prev_btn };
         self.lz_track(lz, i, t, all || inner, held);
     }
 
@@ -570,7 +584,8 @@ impl Run {
             let speed = 1.01 * s.required as f32 / (end - start) as f32;
             add(s, (elapsed as f32 / rate * speed * std::f32::consts::PI * 2.0).to_degrees());
         } else { s.tracking = spinnable && !judged && held != 0 }
-        if s.mouse {
+        // (Spun Out's spinner takes no input: the cursor adds nothing)
+        if s.mouse && !spun_out {
             let angle = -(cur.0 - centre.0).atan2(cur.1 - centre.1).to_degrees();
             let mut delta = s.last_angle.map_or(0.0, |l| angle - l);
             if delta > 180.0 { delta -= 360.0 }
@@ -622,7 +637,8 @@ impl Run {
     }
 
     /// Relax: lazer presses (alternating buttons) for a circle or slider head under the cursor within its window, holds on a slider
-    /// the cursor follows and on a spinner, and lets go 50 ms after nothing needs it. Returns the buttons held.
+    /// the cursor follows and on a spinner, and lets go 50 ms after nothing needs it. Returns the buttons held (with a legacy
+    /// replay's own).
     fn lz_relax(&mut self, lz: &mut Lazer, t: i32, cur: (f32, f32)) -> i32 {
         let (mut hold, mut hit) = (false, false);
         for i in 0..self.objs.len() {
@@ -634,7 +650,7 @@ impl Run {
             let circle = |r: &Self| r.lz_hovered(i, cur) && (t - r.objs[i].start) as f64 <= lz.windows[2];
             if lz.objs[i].spin.is_some() { hold |= lz.objs[i].spin.as_ref().unwrap().required > 0 }
             else if o.slider.is_some() {
-                if !self.objs[i].head_hit { hit |= circle(self) }
+                if !self.objs[i].head_hit && lz.objs[i].head_gone.is_none_or(|g| (t as f64) < g) { hit |= circle(self) }
                 hold |= self.lz_in_follow(lz, i, t, cur, lz.objs[i].tracking);
             } else { hit |= circle(self) }
         }
@@ -645,12 +661,19 @@ impl Run {
                 let side = if lz.relax.was_left { 1 } else { 2 };
                 lz.relax.pressed = side;
                 lz.relax.was_left = !lz.relax.was_left;
-                r.lz_press(lz, t, cur, side);
-            } else { lz.relax.pressed = 0 }
+                r.lz_set_press(lz, t, cur, side);
+            } else { lz.relax.set &= !lz.relax.pressed; lz.relax.pressed = 0 }
         };
         if hit { change(self, lz, false); change(self, lz, true) }
         if hold { change(self, lz, true) } else if lz.relax.down && t as f64 - lz.relax.changed > 50.0 { change(self, lz, false) }
-        lz.relax.pressed
+        lz.relax.set
+    }
+
+    /// `side` goes down under Relax: a press unless that button is down already (lazer's pressed actions hold each button once).
+    fn lz_set_press(&mut self, lz: &mut Lazer, t: i32, cur: (f32, f32), side: i32) {
+        if lz.relax.set & side != 0 { return }
+        lz.relax.set |= side;
+        self.lz_press(lz, t, cur, side);
     }
 
     fn lz_apply(&mut self, lz: &mut Lazer, i: usize, of: Of, res: Res, max: Res, t: i32) {
@@ -668,7 +691,7 @@ impl Run {
         let (new_combo, last_in_combo) = (lz.objs[i].new_combo, lz.objs[i].last_in_combo);
         if top {
             lz.objs[i].hit = res.is_hit();
-            lz.objs[i].expires = match of { Of::Circle => Some(t as f64 + 800.0), Of::Slider => Some(lz.objs[i].end + 240.0), _ => None };
+            lz.objs[i].expires = match of { Of::Circle => Some(t as f64 + if res.is_hit() { 800.0 } else { GONE }), Of::Slider => Some(lz.objs[i].end + 240.0), _ => None };
         }
         if top && new_combo { lz.combo_result = 2 }
         match res { Res::LargeTickMiss | Res::Ok => lz.combo_result = lz.combo_result.min(1), Res::Meh | Res::Miss => lz.combo_result = 0, _ => {} }
@@ -771,6 +794,39 @@ mod tests {
         s.report(-90.0);
         assert_eq!(s.total(), 810.0);
         assert_eq!(s.progress(), 1.0);
+    }
+
+    fn lazer_map(objs: &str) -> Beatmap {
+        crate::parse(&format!("osu file format v14\n[General]\nStackLeniency:0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n{objs}"))
+    }
+
+    /// Spun Out's spinner takes no input: a cursor turning the other way as fast doesn't hold it back.
+    #[test]
+    fn spun_out_ignores_the_cursor() {
+        let bm = lazer_map("256,192,1000,12,0,3000\n");
+        let inputs: Vec<_> = (0..=310).map(|k| {
+            let a = k as f32 * 10.0 / 1000.0 * 2.525 * std::f32::consts::TAU;
+            crate::judge::Input { t: k * 10, x: 256.0 + 50.0 * a.sin(), y: 192.0 + 50.0 * a.cos(), keys: 0 }
+        }).collect();
+        let j = crate::judge::judge(&bm, Mods::LAZER | Mods::SPUN_OUT, &inputs);
+        assert_eq!(j.events.last().map(|e| e.code), Some(H300));
+    }
+
+    /// Relax on a legacy replay: the replay's buttons and Relax's are one set of pressed buttons, and a missed circle fades out.
+    #[test]
+    fn relax_shares_the_replays_buttons() {
+        // two circles on one spot, a replay that clicks 5 ms into the first (Relax already hit it, 12 ms early, with the right button)
+        let bm = lazer_map("100,100,1000,1,0\n100,100,1380,1,0\n");
+        let play = |keys: i32| {
+            let f = |t: i32, keys: i32| crate::judge::Input { t, x: 100.0, y: 100.0, keys };
+            crate::judge::judge(&bm, Mods::LAZER | Mods::RELAX, &[f(0, 0), f(1005, keys), f(1300, 0), f(2000, 0)])
+        };
+        // the same button: it is down already, no press; Relax hits the second circle in time
+        let j = play(2);
+        assert_eq!(j.events.iter().map(|e| (e.obj, e.code, e.t)).collect::<Vec<_>>(), [(0, H300, 988), (1, H300, 1368)]);
+        // the other button: a press, far too early for the second circle (a miss); Relax doesn't press on it once it faded
+        let j = play(1);
+        assert_eq!(j.events.iter().map(|e| (e.obj, e.code, e.t)).collect::<Vec<_>>(), [(0, H300, 988), (1, MISS, 1005)]);
     }
 
     #[test]

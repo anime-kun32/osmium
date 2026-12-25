@@ -1242,8 +1242,7 @@ impl Scene {
             let alpha = match arm { Some((e, true)) if plain => armed(e, 1.0, 240), Some((e, false)) if plain => armed(e, miss_from(e), 60), _ => f.body_alpha * out.max(0.0) * unhit };
             // slider body/tail: own fade (fade-in 400 ms from approach start; Hidden: then fades out linearly to the end, ease-out) --
             let rest = if o.slider.is_some() && hidden {
-                // (lazer's Hidden fades the body from 0.6 approach times before the start)
-                let t1 = if self.mods & crate::modselect::LAZER != 0 { o.start - (self.preempt as f64 * 0.6) as i32 } else { o.start - self.preempt + 400 };
+                let t1 = o.start - self.preempt + 400;
                 1.0 - ease_out((t - t1) as f32 / (o.end - t1).max(1) as f32)
             } else { 1.0 } * out.max(0.0);
             let body_a = fb.body_alpha * rest;
@@ -1328,9 +1327,7 @@ impl Scene {
                     let (pulse, ang) = if sp.new_style() { (1.3 - 0.3 * ease_out(ph), ang) } else { (1.3 - 0.3 * ph, ang + std::f32::consts::PI / 32.0 * (1.0 - 2.0 * ph)) };
                     // built-in arrow on a combo colour with R+G+B > 600: black and out of the dim list; else dimmed like the first overlay
                     let tint = if sp.arrow_builtin && c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 { (0, 0, 0) } else { wc };
-                    // (lazer's Hidden drops the arrows 0.6 approach times before the start)
-                    let gone = hidden && self.mods & crate::modselect::LAZER != 0 && t >= o.start - (self.preempt as f64 * 0.6) as i32;
-                    if !gone { blit_rot(&mut cv, &sp.arrow, ex, ey, unit, if t >= e { hs } else { pulse }, ang, tint, lerp(0.0, 1.0, ap, ap + 150) * ha) }
+                    blit_rot(&mut cv, &sp.arrow, ex, ey, unit, if t >= e { hs } else { pulse }, ang, tint, lerp(0.0, 1.0, ap, ap + 150) * ha);
                 }
             }
             // head: plain circles use the result-driven values above; a slider head is visible until `start`, or plays the hit animation from its hit time
@@ -1399,7 +1396,7 @@ impl Scene {
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, b).body_alpha;
             let a = lerp(1.0, 0.0, b, b + n) * 0.3;
             if let Some(sl) = &o.slider {
-                let t1 = if self.mods & crate::modselect::LAZER != 0 { o.start - (self.preempt as f64 * 0.6) as i32 } else { o.start - self.preempt + 400 };
+                let t1 = o.start - self.preempt + 400;
                 let a0 = if hidden { fb * (1.0 - ease_out((b - t1) as f32 / (o.end - t1).max(1) as f32)) } else { fb };
                 let off = o.x - sl.path[0].0;
                 let path: Vec<(f32, f32)> = self.body_path(oi, o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
