@@ -9,16 +9,11 @@ const SLIDE_MS: f64 = 400.0;
 impl ModSelect {
     /// How far down (virtual units) the contents are drawn: the panel's top on screen, sliding in from below as it opens and back
     /// down as it closes. `None` without NXUX.
-    pub(super) fn nxux_dy(&mut self, now: f64, size: (usize, usize), mods: i32) -> Option<f32> {
+    pub(super) fn nxux_dy(&mut self, now: f64, size: (usize, usize)) -> Option<f32> {
         if !crate::extras::nxux::on() { return None }
         let (_, y0) = self.rows(size);
-        // as tall as what's in it: the icons, or the speed slider and its warning under them
-        let mut bottom = self.nxux_icons_bottom(y0);
-        if let (Some(_), Some(_)) = (extras::speed_kind(mods), self.rates) {
-            let vw = size.0 as f32 / (size.1 as f32 / 480.0);
-            bottom = bottom.max(self.speed_bar(y0, vw, size.1, &Self::speed_label(mods, 1.0)).1 + 30.0)
-        }
-        let height = (bottom + 10.0).min(480.0);
+        // as tall as its icons
+        let height = (self.nxux_icons_bottom(y0) + 10.0).min(480.0);
         Some(480.0 - height * self.nxux_shown(now, SLIDE_MS)?)
     }
 
@@ -35,6 +30,12 @@ impl ModSelect {
         crate::click::landed();
         self.close(now, None);
         true
+    }
+
+    /// The speed slider's line (x, centre y, length) with NXUX: at the panel's right, level with Double Time's row (its label above it,
+    /// its warning below).
+    pub(super) fn nxux_speed_bar(y0: f32, vw: f32) -> Option<(f32, f32, f32)> {
+        crate::extras::nxux::on().then(|| (crate::width_scaled(vw) - 20.0 - extras::SPEED_W, y0 + 60.0, extras::SPEED_W))
     }
 
     /// The bottom of the icon rows (virtual units): the Special row's, or the last add-on row's.

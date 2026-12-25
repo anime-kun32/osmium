@@ -668,7 +668,7 @@ impl ModSelect {
 
     /// Open (`ShowDialog`; then shows the current mods). `title`: `ModSelection_Title`; `buttons`: the mouse buttons held now.
     pub fn show(&mut self, now: f64, mods: &mut i32, buttons: i32, title: String) {
-        if title != self.title { (self.title, self.title_img) = (title, None) }
+        (self.title, self.title_img) = (title, None);
         (self.open, self.closed, self.hover, self.flash, self.hover_slot, self.prev_buttons, self.pressed) = (Some(now), None, [(false, f64::MIN); 2], [f64::MIN; 2], None, buttons, None);
         for s in &mut self.slots { s.state = 0; s.light = Tw::at(0.0); for i in &mut s.icons { (i.alpha, i.scale, i.rot) = (Tw::at(0.0), Tw::at(1.0), Tw::at(0.0)) } }
         self.mult = [Tw::at(1.0); 3];
@@ -761,7 +761,7 @@ impl ModSelect {
         if !self.active() { return sounds }
         let r = h as f32 / 480.0;
         // (NXUX: the contents sit in a panel sliding up from the bottom)
-        let dy = self.nxux_dy(now, (w, h), *mods).unwrap_or(0.0);
+        let dy = self.nxux_dy(now, (w, h)).unwrap_or(0.0);
         let m = (i.mouse.0 / r, i.mouse.1 / r - dy);
         let (_, y0) = self.rows((w, h));
         let opt_y = y0 + 180.0 + self.addon_shift();
@@ -860,10 +860,10 @@ impl ModSelect {
         Some(i)
     }
 
-    /// pDialog's title: 24, wrapped to the width − 2 units
+    /// pDialog's title: 24 (NXUX: 14), wrapped to the width − 2 units
     fn title_image(&mut self, (w, h): (usize, usize)) -> Option<Arc<Image>> {
         if let Some((sz, i)) = &self.title_img { if *sz == (w, h) { return i.clone() } }
-        let i = if self.title.is_empty() { None } else { self.img(&self.title.clone(), 24.0, h, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
+        let i = if self.title.is_empty() { None } else { self.img(&self.title.clone(), if crate::extras::nxux::on() { 14.0 } else { 24.0 }, h, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
         self.title_img = Some(((w, h), i.clone()));
         i
     }
@@ -882,7 +882,7 @@ impl ModSelect {
             if alpha > 0.0 { cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x.round() + img.w as f32 / 2.0, cy: y.round() + img.h as f32 / 2.0, w: img.w as f32, h: img.h as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false }) }
         };
         // (NXUX: a panel sliding up from the bottom instead of the screen darkened; the contents drawn into it, moved down below)
-        let dy = self.nxux_dy(now, (cv.w, cv.h), mods);
+        let dy = self.nxux_dy(now, (cv.w, cv.h));
         match dy { Some(top) => self.nxux_panel(cv, top, now), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
         let contents = cv.cmds.len();
         if let Some(t) = self.title_image((cv.w, cv.h)) { quad(cv, &t, 2.0 * r, 2.0 * r, [1.0; 3], base) }
@@ -921,7 +921,11 @@ impl ModSelect {
             let label = Self::speed_label(mods, v);
             let (x, cy, bw) = self.speed_bar(y0, vw, cv.h, &label);
             let a = base;
-            if let Some(t) = self.img(&label, 12.0, cv.h, None) { quad(cv, &t, (x - 5.0) * r - t.w as f32, cy * r - t.h as f32 / 2.0, [1.0; 3], a) }
+            if let Some(t) = self.img(&label, 12.0, cv.h, None) { 
+                // (NXUX: over the line's left end)
+                let (lx, ly) = if dy.is_some() { (x * r, cy - 16.0) } else { ((x - 5.0) * r - t.w as f32, cy) };
+                quad(cv, &t, lx, ly * r - t.h as f32 / 2.0, [1.0; 3], a)
+            }
             let frac = self.speed_frac(mods).unwrap_or(0.0);
             // the nub moves over 100 ms (ease out)
             let (from, t0) = self.speed_nub;
@@ -936,8 +940,9 @@ impl ModSelect {
                 cv.cmds.push(Cmd::Sprite { img: n.img.clone(), cx: nx * r, cy: cy * r, w, h: hh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: SPEED_PINK.map(|c| c as f32 / 255.0), alpha: a, additive: false });
             }
             // (the options panel's warning colour)
-            if let Some(t) = self.img("Plays at a speed other than 1.50x / 0.75x will not be submitted or saved.", 12.0, cv.h, None).filter(|_| v != [1.5, 0.75][kind]) {
-                quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (cy + 14.0) * r, [1.0, 198.0 / 255.0, 23.0 / 255.0], a)
+            let warning = if dy.is_some() { "Plays at a speed other than 1.50x / 0.75x\nwill not be submitted or saved." } else { "Plays at a speed other than 1.50x / 0.75x will not be submitted or saved." };
+            if let Some(t) = self.img(warning, 12.0, cv.h, None).filter(|_| v != [1.5, 0.75][kind]) {
+                quad(cv, &t, if dy.is_some() { x * r } else { vw / 2.0 * r - t.w as f32 / 2.0 }, (cy + 14.0) * r, [1.0, 198.0 / 255.0, 23.0 / 255.0], a)
             }
         }
         // icons (depth 0.94), then the lights over them (0.99, additive); the close fades them out from where they are

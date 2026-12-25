@@ -14,6 +14,8 @@ fn main() {
     if nxux { osm_render::extras::nxux::set(true) }
     let at: f64 = std::env::var("OSM_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(1500.0);
     let mut ms = ModSelect::new(&skin, &b);
+    // OSM_RATE=<speed>: the speed slider, at that speed
+    ms.rates = std::env::var("OSM_RATE").ok().and_then(|v| v.parse().ok()).map(|v| (v, v));
     let mut mods = a.get(4).and_then(|m| m.parse().ok()).unwrap_or(HD | HR | DT);
     ms.show(0.0, &mut mods, 0, o.l("ModSelection_Title"));
     let mut t = 0.0;
