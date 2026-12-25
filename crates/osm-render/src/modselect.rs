@@ -885,7 +885,7 @@ impl ModSelect {
         let dy = self.nxux_dy(now, (cv.w, cv.h));
         match dy { Some(top) => self.nxux_panel(cv, top, now), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
         let contents = cv.cmds.len();
-        if let Some(t) = self.title_image((cv.w, cv.h)) { quad(cv, &t, if dy.is_some() { 17.5 } else { 2.0 } * r, 2.0 * r, [1.0; 3], base) }
+        if let Some(t) = self.title_image((cv.w, cv.h)) { let (x, y) = if dy.is_some() { (17.5, 10.0) } else { (2.0, 2.0) }; quad(cv, &t, x * r, y * r, [1.0; 3], base) }
         let (top, y0) = self.rows((cv.w, cv.h));
         let mult = format!("Score Multiplier: {:.2}x", self.mode_multiplier(mods));
         // (NXUX: the label small above the number)
