@@ -860,10 +860,10 @@ impl ModSelect {
         Some(i)
     }
 
-    /// pDialog's title: 24 (NXUX: 14), wrapped to the width − 2 units
+    /// pDialog's title: 24 (NXUX: just "Mods", 20), wrapped to the width − 2 units
     fn title_image(&mut self, (w, h): (usize, usize)) -> Option<Arc<Image>> {
         if let Some((sz, i)) = &self.title_img { if *sz == (w, h) { return i.clone() } }
-        let i = if self.title.is_empty() { None } else { self.img(&self.title.clone(), if crate::extras::nxux::on() { 14.0 } else { 24.0 }, h, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
+        let i = if self.title.is_empty() { None } else if crate::extras::nxux::on() { self.img("Mods", 20.0, h, None) } else { self.img(&self.title.clone(), 24.0, h, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
         self.title_img = Some(((w, h), i.clone()));
         i
     }
@@ -885,9 +885,17 @@ impl ModSelect {
         let dy = self.nxux_dy(now, (cv.w, cv.h));
         match dy { Some(top) => self.nxux_panel(cv, top, now), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
         let contents = cv.cmds.len();
-        if let Some(t) = self.title_image((cv.w, cv.h)) { quad(cv, &t, 2.0 * r, 2.0 * r, [1.0; 3], base) }
+        if let Some(t) = self.title_image((cv.w, cv.h)) { quad(cv, &t, if dy.is_some() { 17.5 } else { 2.0 } * r, 2.0 * r, [1.0; 3], base) }
         let (top, y0) = self.rows((cv.w, cv.h));
         let mult = format!("Score Multiplier: {:.2}x", self.mode_multiplier(mods));
+        // (NXUX: the label small above the number)
+        let mult = match mult.split_once(": ").filter(|_| dy.is_some()) {
+            Some((label, n)) => {
+                if let Some(t) = self.img(label, 14.0, cv.h, None) { quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (top - 41.0) * r - t.h as f32 / 2.0, [1.0; 3], base) }
+                n.to_string()
+            }
+            None => mult,
+        };
         if let Some(t) = self.img(&mult, 30.0, cv.h, None) {
             let c = self.mult.map(|t| t.get(now));
             quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (top - 20.0) * r - t.h as f32 / 2.0, c, base);
