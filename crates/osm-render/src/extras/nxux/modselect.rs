@@ -14,36 +14,27 @@ impl ModSelect {
     pub(super) const NXUX_ADDON_GRID: (usize, f32, f32, f32) = (6, 1.0, 180.0, 60.0);
 
     /// The "+" after the add-on mods, leading to Options' Add-ons section: a slot without a key, its icon a half-transparent white "+" in
-    /// a dashed outline of `like`, a skin mod icon.
-    pub(super) fn nxux_more(like: Option<&Sp>) -> AddonSlot {
-        let sp = like.map(|l| {
-            let (w, h) = (l.img.w as i32, l.img.h as i32);
-            let solid = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && l.img.rgba[((y * w + x) * 4 + 3) as usize] > 128;
-            let (mx, my) = (nxux_margins(&l.img, false), nxux_margins(&l.img, true));
-            let (sw, sh) = (w as f32 * (1.0 - mx.0 - mx.1), h as f32 * (1.0 - my.0 - my.1));
-            let line = h as f32 * 0.065;
-            let reach = line.ceil() as i32 + 1;
+    /// a dashed square the size of the default skin's mod icons, the same whatever the skin.
+    pub(super) fn nxux_more() -> AddonSlot {
+        static ICON: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+        // (texels of a 2x sprite)
+        const SIZE: u32 = 132;
+        const SIDE: f32 = 126.0;
+        let img = ICON.get_or_init(|| {
             // `v` px inside an edge, smoothed over a pixel
             let cover = |v: f32| (v + 0.5).clamp(0.0, 1.0);
-            let mut rgba = vec![255; l.img.rgba.len()];
-            for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
-                let (x, y) = (i as i32 % w, i as i32 / w);
-                let (dx, dy) = ((x as f32 + 0.5 - w as f32 / 2.0).abs(), (y as f32 + 0.5 - h as f32 / 2.0).abs());
-                // arms half the icon long, a tenth of it thick
-                let arm = |along: f32, across: f32| cover(0.25 * h as f32 - along) * cover(0.05 * h as f32 - across);
-                let mut a = arm(dx, dy).max(arm(dy, dx));
-                // the outline: near the closest pixel outside the shape, an L round each corner and a dash in the middle of each side
-                let out = if !solid(x, y) { None } else {
-                    (-reach..=reach).flat_map(|v| (-reach..=reach).map(move |u| (u, v))).filter(|&(u, v)| !solid(x + u, y + v)).min_by_key(|&(u, v)| u * u + v * v)
-                };
-                if let Some((u, v)) = out {
-                    let (along, side) = if u.abs() > v.abs() { (dy, sh) } else { (dx, sw) };
-                    a = a.max(cover(line - (u as f32).hypot(v as f32) + 0.5) * cover(0.18 * side - along).max(cover(along - 0.3 * side)));
-                }
-                p[3] = (a * 0.5 * 255.0).round() as u8;
-            }
-            Sp { img: Arc::new(Image { w: l.img.w, h: l.img.h, rgba }), scale: l.scale }
+            let rgba = (0..SIZE * SIZE).flat_map(|i| {
+                let [dx, dy] = [i % SIZE, i / SIZE].map(|v| (v as f32 + 0.5 - SIZE as f32 / 2.0).abs());
+                let (near, far) = (dx.min(dy), dx.max(dy));
+                let plus = cover(33.0 - far) * cover(6.5 - near);
+                // an L round each corner and a dash in the middle of each side
+                let inside = SIDE / 2.0 - far;
+                let outline = cover(inside) * cover(8.5 - inside) * cover(0.18 * SIDE - near).max(cover(near - 0.3 * SIDE));
+                [255, 255, 255, (plus.max(outline) * 0.5 * 255.0).round() as u8]
+            }).collect();
+            Arc::new(Image { w: SIZE, h: SIZE, rgba })
         });
+        let sp = Some(Sp { img: img.clone(), scale: 2 });
         AddonSlot { key: String::new(), name: "Opens the Add-ons section in Options.".into(), description: String::new(), on: false, sp, scale: Tw::at(1.0), rot: Tw::at(0.0), light: Tw::at(0.0) }
     }
 
@@ -184,8 +175,7 @@ mod tests {
         let mut s = ModSelect::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false }, &b);
         let mut mods = 0;
         s.show(0.0, &mut mods, 0, String::new());
-        let like = s.icons.iter().find(|i| i.0 == HR).and_then(|i| i.1.clone());
-        s.addon = vec![ModSelect::nxux_more(like.as_ref())];
+        s.addon = vec![ModSelect::nxux_more()];
         let y0 = s.rows((640, 480)).1;
         let mut step = |s: &mut ModSelect, t: f64, buttons: i32| s.update(t, &In { mouse: ModSelect::addon_centre(0, y0), buttons, key: None, shift: false }, (640, 480), &Bindings::defaults(), &mut mods);
         step(&mut s, 500.0, 1);

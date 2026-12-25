@@ -617,7 +617,7 @@ impl ModSelect {
             s.set(now, m.on);
             s
         }).collect();
-        if crate::extras::nxux::on() && crate::extras::addons::supported() { self.addon.push(Self::nxux_more(like.as_ref())) }
+        if crate::extras::nxux::on() && crate::extras::addons::supported() { self.addon.push(Self::nxux_more()) }
     }
 
     /// The add-on mods switched here since the last call: (cfg key, on), for the game to save.
