@@ -10,11 +10,24 @@ const SLIDE_MS: f64 = 400.0;
 pub(super) const NXUX_MORE: usize = 2;
 
 impl ModSelect {
-    /// The "+" after the add-on mods, leading to Options' Add-ons section: a grey badge, `like` a skin mod icon, without a key.
+    /// The add-on mods as one more row like stable's (full size, on the same grid), six a row (they'd run into the speed slider).
+    pub(super) const NXUX_ADDON_GRID: (usize, f32, f32, f32) = (6, 1.0, 180.0, 60.0);
+
+    /// The "+" after the add-on mods, leading to Options' Add-ons section: a slot without a key, its icon a white "+" on grey in the
+    /// shape of `like`, a skin mod icon.
     pub(super) fn nxux_more(like: Option<&Sp>) -> AddonSlot {
         let sp = like.map(|l| {
-            let mut img = badge("+", l.img.w, l.img.h);
-            for p in img.rgba.chunks_exact_mut(4) { let g = (p[..3].iter().map(|&c| c as u32).sum::<u32>() / 3) as u8; p[..3].fill(g) }
+            let (w, h) = (l.img.w as f32, l.img.h as f32);
+            let mut img = Image { w: l.img.w, h: l.img.h, rgba: l.img.rgba.clone() };
+            for (i, p) in img.rgba.chunks_exact_mut(4).enumerate().filter(|(_, p)| p[3] > 128) {
+                let (x, y) = ((i as u32 % l.img.w) as f32 + 0.5, (i as u32 / l.img.w) as f32 + 0.5);
+                // arms half the icon long, a tenth of it thick
+                let (dx, dy) = ((x - w / 2.0).abs(), (y - h / 2.0).abs());
+                let bar = |along: f32, across: f32| (0.25 * h - along + 0.5).clamp(0.0, 1.0) * (0.05 * h - across + 0.5).clamp(0.0, 1.0);
+                let a = bar(dx, dy).max(bar(dy, dx));
+                let grey = 95.0 - 35.0 * y / h;
+                p[..3].fill((grey + (255.0 - grey) * a).round() as u8);
+            }
             Sp { img: Arc::new(img), scale: l.scale }
         });
         AddonSlot { key: String::new(), name: "Opens the Add-ons section in Options.".into(), description: String::new(), on: false, sp, scale: Tw::at(1.0), rot: Tw::at(0.0), light: Tw::at(0.0) }
@@ -72,7 +85,8 @@ impl ModSelect {
 
     /// The bottom of the icon rows (virtual units): the Special row's, or the last add-on row's.
     pub(super) fn nxux_icons_bottom(&self, y0: f32) -> f32 {
-        match self.addon.len().div_ceil(ADDON_COLS) { 0 => y0 + 150.0, n => y0 + ADDON_Y + ADDON_ROW * (n - 1) as f32 + 20.0 }
+        let (cols, _, y, row) = Self::NXUX_ADDON_GRID;
+        match self.addon.len().div_ceil(cols) { 0 => y0 + 150.0, n => y0 + y + row * (n - 1) as f32 + 30.0 }
     }
 
     /// Reset All Mods and Close as FontAwesome icons (undo, times).

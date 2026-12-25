@@ -626,7 +626,13 @@ impl ModSelect {
     /// How far the add-on rows move the options and the slider down (units).
     fn addon_shift(&self) -> f32 { match self.addon.len().div_ceil(ADDON_COLS) { 0 => 0.0, n => 25.0 + ADDON_ROW * (n - 1) as f32 } }
 
-    fn addon_centre(i: usize, y0: f32) -> (f32, f32) { (icons_x() + 66.0 * ADDON_SCALE * (i % ADDON_COLS) as f32, y0 + ADDON_Y + ADDON_ROW * (i / ADDON_COLS) as f32) }
+    /// The add-on rows' (icons a row, icon scale, first row's y under `y0`, row height).
+    fn addon_grid() -> (usize, f32, f32, f32) { if crate::extras::nxux::on() { Self::NXUX_ADDON_GRID } else { (ADDON_COLS, ADDON_SCALE, ADDON_Y, ADDON_ROW) } }
+
+    fn addon_centre(i: usize, y0: f32) -> (f32, f32) {
+        let (cols, scale, y, row) = Self::addon_grid();
+        (icons_x() + 66.0 * scale * (i % cols) as f32, y0 + y + row * (i / cols) as f32)
+    }
 
     /// Switch add-on mod `i` (`on`), with the slot's sound.
     fn toggle_addon(&mut self, now: f64, i: usize, on: bool, sounds: &mut Vec<&'static str>) {
@@ -752,7 +758,7 @@ impl ModSelect {
             (m.0 - c.0).abs() <= sp.img.w as f32 * k / 2.0 && (m.1 - c.1).abs() <= sp.img.h as f32 * k / 2.0
         };
         self.slots.iter().position(|s| { let i = s.shown(); i.sp.as_ref().is_some_and(|sp| over(sp, i.scale.get(now), s.centre(y0))) })
-            .or_else(|| self.addon.iter().enumerate().position(|(k, a)| a.sp.as_ref().is_some_and(|sp| over(sp, a.scale.get(now) * ADDON_SCALE, Self::addon_centre(k, y0)))).map(|k| self.slots.len() + k))
+            .or_else(|| self.addon.iter().enumerate().position(|(k, a)| a.sp.as_ref().is_some_and(|sp| over(sp, a.scale.get(now) * Self::addon_grid().1, Self::addon_centre(k, y0)))).map(|k| self.slots.len() + k))
     }
 
     /// The `sliderbar` sound's pitch: 1 + 0.2 × the slider's position (stable's sliders).
@@ -982,9 +988,9 @@ impl ModSelect {
             }
             for (i, s) in self.addon.iter().enumerate() {
                 let (cx, cy) = Self::addon_centre(i, y0);
-                if light { if let Some(sp) = &self.lighting { icon(cv, sp, cx, cy, ADDON_SCALE, 0.0, s.light.get(now) * k, [135.0 / 255.0, 206.0 / 255.0, 235.0 / 255.0], true, r) } }
+                if light { if let Some(sp) = &self.lighting { icon(cv, sp, cx, cy, Self::addon_grid().1, 0.0, s.light.get(now) * k, [135.0 / 255.0, 206.0 / 255.0, 235.0 / 255.0], true, r) } }
                 // (fading in over 100 ms with the dialog, like the slots' icons)
-                else if let Some(sp) = &s.sp { icon(cv, sp, cx, cy, s.scale.get(now) * ADDON_SCALE, s.rot.get(now), prog(now, at, 100.0) * k, [1.0; 3], false, r) }
+                else if let Some(sp) = &s.sp { icon(cv, sp, cx, cy, s.scale.get(now) * Self::addon_grid().1, s.rot.get(now), prog(now, at, 100.0) * k, [1.0; 3], false, r) }
             }
         }
         if let Some(top) = dy { crate::draw::shift_from(cv, contents, (0.0, top * r)) }
