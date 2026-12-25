@@ -619,7 +619,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = ctx.menu_maps(); n_maps.set(count_maps()); set_info(&mut m) }
             reskin_stale(&mut m, &mut menu_skin);
             let seamless = ctx.seamless.get();
-            m.reenter(t0.elapsed().as_secs_f64() * 1000.0, seamless);
+            // (NXUX's switch back already did, and has run it since)
+            if seamless { m.nxux_resume() } else { m.reenter(t0.elapsed().as_secs_f64() * 1000.0, false) }
             banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
             if !seamless { next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0) }
             ctx.fade_in(win);

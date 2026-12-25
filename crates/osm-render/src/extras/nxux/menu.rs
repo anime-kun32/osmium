@@ -55,6 +55,10 @@ impl Menu {
         crate::extras::nxux::Handoff { cookie: (x, y, 1.05 + self.pop - 0.05 * e), bg: Some(self.sp.bg.clone()), under, over: cv.cmds, parallax: self.parallax_on, items: vec![] }
     }
 
+    /// The switch back from song select is over: the title screen, which ran on behind it, goes on as it is (its animations aren't
+    /// started again), from the background darkness song select ended on.
+    pub fn nxux_resume(&mut self) { self.bg_dark = crate::bg_darkness() }
+
     /// The cookie's slide: smoother, OutQuint over at least 500 ms (`dur` 1 is a snap, handled by the caller). Opening (moving away
     /// from the centre) overshoots a little and settles back instead: OutBack, overshoot 1.0, ~4% of the slide, ~4 units, over as long
     /// as a button's turn takes to come to rest.
