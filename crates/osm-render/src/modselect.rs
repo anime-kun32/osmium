@@ -767,10 +767,10 @@ impl ModSelect {
         let opt_y = y0 + 180.0 + self.addon_shift();
         let at = self.open.unwrap();
         let vw = w as f32 / r;
+        if crate::extras::nxux::on() && self.nxux_click_outside(press, m.1, now) { return sounds }
         let mut hit = None;
         for k in 0..2 {
-            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, opt_y + 50.0 * k as f32, 460.0, 40.0));
-            let x = x + dx(k, at, now);
+            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), opt_y + 50.0 * k as f32, 460.0, 40.0));
             let hov = m.0 >= x && m.0 < x + bw && m.1 >= y && m.1 < y + bh;
             if hov != self.hover[k].0 { self.hover[k] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(k) }
@@ -883,7 +883,7 @@ impl ModSelect {
         };
         // (NXUX: a panel sliding up from the bottom instead of the screen darkened; the contents drawn into it, moved down below)
         let dy = self.nxux_dy(now, (cv.w, cv.h), mods);
-        match dy { Some(top) => Self::nxux_panel(cv, top), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
+        match dy { Some(top) => self.nxux_panel(cv, top, now), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
         let contents = cv.cmds.len();
         if let Some(t) = self.title_image((cv.w, cv.h)) { quad(cv, &t, 2.0 * r, 2.0 * r, [1.0; 3], base) }
         let (top, y0) = self.rows((cv.w, cv.h));
@@ -905,8 +905,7 @@ impl ModSelect {
             let a = ease_out(prog(now, at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
             if a <= 0.0 { continue }
             // (NXUX: small icon buttons on the score multiplier's line)
-            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0, y0 + 180.0 + shift + 50.0 * k as f32, 460.0, 40.0));
-            let x = x + dx(k, at, now);
+            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + shift + 50.0 * k as f32, 460.0, 40.0));
             if let Some(caps) = &self.caps { draw_button_sized(cv, caps, x, y, bw, bh, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
             let label = match dy { Some(_) => Self::NXUX_ICONS[k].to_string(), None => format!("{}. {}", k + 1, l(key)) };
             let size = if dy.is_some() { 24.0 } else { 14.0 * 40.0 / 18.0 };
@@ -1073,6 +1072,15 @@ mod tests {
         at(&mut s, (x + w / 2.0, y), 0, None, &mut mods);
         assert_eq!(s.rates, Some((1.99, 0.75)), "(0.5 + 0.99) / 2 rounds to 0.745 → 0.75");
         assert_eq!(mods, HT, "the press didn't reach the slots");
+    }
+
+    /// NXUX: a press above the panel closes the mod selection, one inside it or just hovering doesn't.
+    #[test]
+    fn nxux_click_outside_closes() {
+        let mut s = bare();
+        s.open = Some(0.0);
+        assert!(!s.nxux_click_outside(1, 5.0, 1000.0) && !s.nxux_click_outside(0, -5.0, 1000.0) && s.active());
+        assert!(s.nxux_click_outside(1, -5.0, 1000.0) && !s.active());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! osmium's NXUX interface in the mod selection: instead of darkening the whole screen, it sits in a panel like the chat's (what's
-//! behind it blurred, black at 210/255) that slides up from the bottom, as tall as its contents. A child of `modselect`.
+//! behind it blurred, black at 210/255) that slides up from the bottom, as tall as its contents, over the screen darkened as behind
+//! Options; a click beside it closes it. A child of `modselect`.
 use super::*;
 
 /// How long the panel takes to slide in / out (OutQuint).
@@ -10,7 +11,6 @@ impl ModSelect {
     /// down as it closes. `None` without NXUX.
     pub(super) fn nxux_dy(&mut self, now: f64, size: (usize, usize), mods: i32) -> Option<f32> {
         if !crate::extras::nxux::on() { return None }
-        let at = self.open?;
         let (_, y0) = self.rows(size);
         // as tall as what's in it: the icons, or the speed slider and its warning under them
         let mut bottom = self.nxux_icons_bottom(y0);
@@ -19,9 +19,22 @@ impl ModSelect {
             bottom = bottom.max(self.speed_bar(y0, vw, size.1, &Self::speed_label(mods, 1.0)).1 + 30.0)
         }
         let height = (bottom + 10.0).min(480.0);
-        let q = crate::extras::nxux::out_quint;
-        let shown = match self.closed { Some((t, _)) => 1.0 - q((now - t) / SLIDE_MS), None => q((now - at) / SLIDE_MS) };
-        Some(480.0 - height * shown)
+        Some(480.0 - height * self.nxux_shown(now, SLIDE_MS)?)
+    }
+
+    /// How open it is, 0 to 1, over `ms` either way (closing starts from where the opening had got to).
+    fn nxux_shown(&self, now: f64, ms: f64) -> Option<f32> {
+        let q = |t: f64| crate::extras::nxux::out_quint(t / ms);
+        let at = self.open?;
+        Some(match self.closed { Some((t, _)) => q(t - at) * (1.0 - q(now - t)), None => q(now - at) })
+    }
+
+    /// A press above the panel (`y` from its top) closes it, as beside Options.
+    pub(super) fn nxux_click_outside(&mut self, press: i32, y: f32, now: f64) -> bool {
+        if press & 3 == 0 || y >= 0.0 { return false }
+        crate::click::landed();
+        self.close(now, None);
+        true
     }
 
     /// The bottom of the icon rows (virtual units): the Special row's, or the last add-on row's.
@@ -49,10 +62,16 @@ impl ModSelect {
         crate::extras::nxux::on().then(|| (17.0 + 40.0 * k as f32, y0 - 55.0 - 16.0, 32.0, 32.0))
     }
 
-    /// The panel's background, from `top` (virtual units) to the screen's bottom.
-    pub(super) fn nxux_panel(cv: &mut Canvas, top: f32) {
+    /// The panel's background, from `top` (virtual units) to the screen's bottom, over the screen darkened to half and with a soft
+    /// shadow above its edge (both as Options').
+    pub(super) fn nxux_panel(&self, cv: &mut Canvas, top: f32, now: f64) {
+        static SHADOW: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
         let (w, h) = (cv.w as f32, cv.h as f32);
-        let y = top * h / 480.0;
+        let (y, sh) = (top * h / 480.0, 20.0 * h / 480.0);
+        let shown = self.nxux_shown(now, 500.0).unwrap_or(0.0);
+        crate::extras::nxux::push_behind(cv, 0.0, 0.5 * shown);
+        let img = SHADOW.get_or_init(|| Arc::new(Image { w: 1, h: 64, rgba: (0..64).flat_map(|y| [0, 0, 0, ((y as f32 + 0.5) / 64.0 * 255.0).round() as u8]).collect() }));
+        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0, cy: y - sh / 2.0, w, h: sh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 0.4 * shown, additive: false });
         crate::extras::nxux::blur_behind(cv, [0.0, y, w, h], 1.0);
         cv.rect(0.0, y, w, h, [0.0; 3], 210.0 / 255.0, false);
     }
