@@ -32,10 +32,11 @@ impl ModSelect {
         true
     }
 
-    /// The speed slider's line (x, centre y, length) with NXUX: at the panel's right, level with Double Time's row (its label above it,
+    /// The speed slider's line (x, centre y, length) with NXUX: in the middle of the space right of the icons (they end
+    /// at 400 at most), level with Double Time's row (its label above it,
     /// its warning below).
     pub(super) fn nxux_speed_bar(y0: f32, vw: f32) -> Option<(f32, f32, f32)> {
-        crate::extras::nxux::on().then(|| (crate::width_scaled(vw) - 20.0 - extras::SPEED_W, y0 + 60.0, extras::SPEED_W))
+        crate::extras::nxux::on().then(|| ((400.0 + crate::width_scaled(vw) - extras::SPEED_W) / 2.0, y0 + 60.0, extras::SPEED_W))
     }
 
     /// The bottom of the icon rows (virtual units): the Special row's, or the last add-on row's.
