@@ -21,7 +21,7 @@ impl ModSelect {
             let solid = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && l.img.rgba[((y * w + x) * 4 + 3) as usize] > 128;
             let (mx, my) = (nxux_margins(&l.img, false), nxux_margins(&l.img, true));
             let (sw, sh) = (w as f32 * (1.0 - mx.0 - mx.1), h as f32 * (1.0 - my.0 - my.1));
-            let line = h as f32 * 0.03;
+            let line = h as f32 * 0.065;
             let reach = line.ceil() as i32 + 1;
             // `v` px inside an edge, smoothed over a pixel
             let cover = |v: f32| (v + 0.5).clamp(0.0, 1.0);
@@ -32,14 +32,13 @@ impl ModSelect {
                 // arms half the icon long, a tenth of it thick
                 let arm = |along: f32, across: f32| cover(0.25 * h as f32 - along) * cover(0.05 * h as f32 - across);
                 let mut a = arm(dx, dy).max(arm(dy, dx));
-                // the outline: near the closest pixel outside the shape, in six dashes a side (one at each corner and one in the middle)
+                // the outline: near the closest pixel outside the shape, an L round each corner and a dash in the middle of each side
                 let out = if !solid(x, y) { None } else {
                     (-reach..=reach).flat_map(|v| (-reach..=reach).map(move |u| (u, v))).filter(|&(u, v)| !solid(x + u, y + v)).min_by_key(|&(u, v)| u * u + v * v)
                 };
                 if let Some((u, v)) = out {
-                    let (along, period) = if u.abs() > v.abs() { (dy, sh / 6.0) } else { (dx, sw / 6.0) };
-                    let off = (along / period - (along / period).round()).abs() * period;
-                    a = a.max(cover(line - (u as f32).hypot(v as f32) + 0.5) * cover(0.3 * period - off));
+                    let (along, side) = if u.abs() > v.abs() { (dy, sh) } else { (dx, sw) };
+                    a = a.max(cover(line - (u as f32).hypot(v as f32) + 0.5) * cover(0.18 * side - along).max(cover(along - 0.3 * side)));
                 }
                 p[3] = (a * 0.5 * 255.0).round() as u8;
             }
