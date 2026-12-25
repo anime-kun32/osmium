@@ -57,11 +57,20 @@ impl ModSelect {
         ((x0 + x1 + 1) as f32 / 2.0, (y0 + y1 + 1) as f32 / 2.0)
     }
 
-    /// Option `k`'s button (x, y, width, height), with NXUX: a 32-unit square at the left of the score multiplier's line, the
-    /// first lined up with the mod icons' left edge.
+    /// Option `k`'s button (x, y, width, height), with NXUX: at the left of the score multiplier's line, 32 high and as wide as makes
+    /// its visible part a square (the sprites have clear margins), the first lined up with the mod icons' left edge.
     pub(super) fn nxux_option(&self, k: usize, y0: f32) -> Option<(f32, f32, f32, f32)> {
+        if !crate::extras::nxux::on() { return None }
+        const H: f32 = 32.0;
+        let (mut cap, mut left, mut right, mut side) = (0.0, 0.0, 0.0, H);
+        if let Some((l, m, r)) = &self.caps {
+            cap = l.img.w as f32 / l.img.h as f32 * H;
+            (left, right) = (nxux_margins(&l.img, false).0 * cap, nxux_margins(&r.img, false).1 * cap);
+            let (top, bottom) = nxux_margins(&m.img, true);
+            side = H * (1.0 - top - bottom);
+        }
         // the multiplier is centred at top − 20, top = y0 − 35
-        crate::extras::nxux::on().then(|| (17.0 + 40.0 * k as f32, y0 - 55.0 - 16.0, 32.0, 32.0))
+        Some((20.0 - left + (side + 13.0) * k as f32, y0 - 55.0 - H / 2.0, (left + side + right).max(2.0 * cap), H))
     }
 
     /// The panel's background (what's behind it blurred, under black from 0 at its top to 0.75 at the bottom, as Options' column
@@ -79,5 +88,23 @@ impl ModSelect {
         crate::extras::nxux::blur_behind(cv, [0.0, y, w, h], 1.0);
         ramp(cv, y, h, 0.75);
         ramp(cv, y - sh, y, 0.4 * shown);
+    }
+}
+
+/// The clear margins (shares of its size) before and after the opaque part of `t` along its middle row (`down`: middle column).
+fn nxux_margins(t: &Image, down: bool) -> (f32, f32) {
+    let (w, h) = (t.w as usize, t.h as usize);
+    let n = if down { h } else { w };
+    let solid = |i: &usize| t.rgba[(if down { i * w + w / 2 } else { h / 2 * w + i }) * 4 + 3] > 128;
+    match ((0..n).find(solid), (0..n).rfind(solid)) { (Some(a), Some(b)) => (a as f32 / n as f32, (n - 1 - b) as f32 / n as f32), _ => (0.0, 0.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn margins_of_a_sprite() {
+        // 4 x 2, opaque in columns 1 and 2 of both rows
+        let t = super::Image { w: 4, h: 2, rgba: [0, 255, 255, 0].repeat(2).into_iter().flat_map(|a| [255, 255, 255, a]).collect() };
+        assert_eq!((super::nxux_margins(&t, false), super::nxux_margins(&t, true)), ((0.25, 0.25), (0.0, 0.0)));
     }
 }
