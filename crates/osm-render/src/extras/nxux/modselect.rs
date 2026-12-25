@@ -1,5 +1,5 @@
 //! osmium's NXUX interface in the mod selection: instead of darkening the whole screen, it sits in a panel like the chat's (what's
-//! behind it blurred, black at 210/255) that slides up from the bottom, as tall as its contents, over the screen darkened as behind
+//! behind it blurred, under a black gradient) that slides up from the bottom, as tall as its contents, over the screen darkened as behind
 //! Options; a click beside it closes it. A child of `modselect`.
 use super::*;
 
@@ -62,17 +62,20 @@ impl ModSelect {
         crate::extras::nxux::on().then(|| (17.0 + 40.0 * k as f32, y0 - 55.0 - 16.0, 32.0, 32.0))
     }
 
-    /// The panel's background, from `top` (virtual units) to the screen's bottom, over the screen darkened to half and with a soft
+    /// The panel's background (what's behind it blurred, under black from 0 at its top to 0.75 at the bottom, as Options' column
+    /// from its right to its left), from `top` (virtual units) to the screen's bottom, over the screen darkened to half and with a soft
     /// shadow above its edge (both as Options').
     pub(super) fn nxux_panel(&self, cv: &mut Canvas, top: f32, now: f64) {
-        static SHADOW: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+        static RAMP: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
         let (w, h) = (cv.w as f32, cv.h as f32);
         let (y, sh) = (top * h / 480.0, 20.0 * h / 480.0);
         let shown = self.nxux_shown(now, 500.0).unwrap_or(0.0);
         crate::extras::nxux::push_behind(cv, 0.0, 0.5 * shown);
-        let img = SHADOW.get_or_init(|| Arc::new(Image { w: 1, h: 64, rgba: (0..64).flat_map(|y| [0, 0, 0, ((y as f32 + 0.5) / 64.0 * 255.0).round() as u8]).collect() }));
-        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0, cy: y - sh / 2.0, w, h: sh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 0.4 * shown, additive: false });
+        let img = RAMP.get_or_init(|| Arc::new(Image { w: 1, h: 64, rgba: (0..64).flat_map(|y| [0, 0, 0, ((y as f32 + 0.5) / 64.0 * 255.0).round() as u8]).collect() }));
+        // black over (y0, y1), 0 at the top to `alpha` at the bottom
+        let ramp = |cv: &mut Canvas, y0: f32, y1: f32, alpha: f32| cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0, cy: (y0 + y1) / 2.0, w, h: y1 - y0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
         crate::extras::nxux::blur_behind(cv, [0.0, y, w, h], 1.0);
-        cv.rect(0.0, y, w, h, [0.0; 3], 210.0 / 255.0, false);
+        ramp(cv, y, h, 0.75);
+        ramp(cv, y - sh, y, 0.4 * shown);
     }
 }
