@@ -26,7 +26,9 @@ fn main() {
     let mouse = if wheel != 0.0 { (h as f32 * 0.5, h as f32 * 0.5) } else { i.mouse };
     // OSM_COLLAPSE=<ms>: the mouse leaves the (widened) sidebar for the screen's right side then
     let collapse: f64 = std::env::var("OSM_COLLAPSE").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
-    while t <= at { let mouse = if t >= collapse { (w as f32 * 0.9, h as f32 * 0.5) } else { mouse }; o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, mouse, wheel: if t == 400.0 { wheel } else { 0.0 }, ..i }, (w, h)); t += 16.0 }
+    // OSM_CLOSE=<ms>: closed again then
+    let mut close: f64 = std::env::var("OSM_CLOSE").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
+    while t <= at { if t >= close { o.set_open(false, t); close = f64::MAX } let mouse = if t >= collapse { (w as f32 * 0.9, h as f32 * 0.5) } else { mouse }; o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, mouse, wheel: if t == 400.0 { wheel } else { 0.0 }, ..i }, (w, h)); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
     if std::env::var_os("OSM_NXUX").is_some() {
         o.cfg.set("VolumeMusic", "50".into());

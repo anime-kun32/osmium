@@ -55,13 +55,6 @@ impl Options {
     }
 }
 
-/// After the panel (drawn from `from`, its sidebar from `side_from`) at `p` slid in: the column moved in from the left by the whole
-/// panel's width, the sidebar by its own (`side` px), as lazer's.
-pub(super) fn nxux_slide(cv: &mut Canvas, from: usize, side_from: usize, p: f32, width: f32, side: f32) {
-    crate::draw::shift_from(cv, from, (-(1.0 - p) * width, 0.0));
-    crate::draw::shift_from(cv, side_from, ((1.0 - p) * (width - side), 0.0));
-}
-
 /// The column's rows fading out over the 25 units before `top` px (the header's bottom), by each one's centre.
 pub(super) fn nxux_fade_top(cmds: &mut [Cmd], top: f32, r: f32) {
     let k = |y: f32| ((y - top) / (25.0 * r)).clamp(0.0, 1.0);
