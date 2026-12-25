@@ -13,22 +13,37 @@ impl ModSelect {
     /// The add-on mods as one more row like stable's (full size, on the same grid), six a row (they'd run into the speed slider).
     pub(super) const NXUX_ADDON_GRID: (usize, f32, f32, f32) = (6, 1.0, 180.0, 60.0);
 
-    /// The "+" after the add-on mods, leading to Options' Add-ons section: a slot without a key, its icon a white "+" on grey in the
-    /// shape of `like`, a skin mod icon.
+    /// The "+" after the add-on mods, leading to Options' Add-ons section: a slot without a key, its icon a half-transparent white "+" in
+    /// a dashed outline of `like`, a skin mod icon.
     pub(super) fn nxux_more(like: Option<&Sp>) -> AddonSlot {
         let sp = like.map(|l| {
-            let (w, h) = (l.img.w as f32, l.img.h as f32);
-            let mut img = Image { w: l.img.w, h: l.img.h, rgba: l.img.rgba.clone() };
-            for (i, p) in img.rgba.chunks_exact_mut(4).enumerate().filter(|(_, p)| p[3] > 128) {
-                let (x, y) = ((i as u32 % l.img.w) as f32 + 0.5, (i as u32 / l.img.w) as f32 + 0.5);
+            let (w, h) = (l.img.w as i32, l.img.h as i32);
+            let solid = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && l.img.rgba[((y * w + x) * 4 + 3) as usize] > 128;
+            let (mx, my) = (nxux_margins(&l.img, false), nxux_margins(&l.img, true));
+            let (sw, sh) = (w as f32 * (1.0 - mx.0 - mx.1), h as f32 * (1.0 - my.0 - my.1));
+            let line = h as f32 * 0.03;
+            let reach = line.ceil() as i32 + 1;
+            // `v` px inside an edge, smoothed over a pixel
+            let cover = |v: f32| (v + 0.5).clamp(0.0, 1.0);
+            let mut rgba = vec![255; l.img.rgba.len()];
+            for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (i as i32 % w, i as i32 / w);
+                let (dx, dy) = ((x as f32 + 0.5 - w as f32 / 2.0).abs(), (y as f32 + 0.5 - h as f32 / 2.0).abs());
                 // arms half the icon long, a tenth of it thick
-                let (dx, dy) = ((x - w / 2.0).abs(), (y - h / 2.0).abs());
-                let bar = |along: f32, across: f32| (0.25 * h - along + 0.5).clamp(0.0, 1.0) * (0.05 * h - across + 0.5).clamp(0.0, 1.0);
-                let a = bar(dx, dy).max(bar(dy, dx));
-                let grey = 95.0 - 35.0 * y / h;
-                p[..3].fill((grey + (255.0 - grey) * a).round() as u8);
+                let arm = |along: f32, across: f32| cover(0.25 * h as f32 - along) * cover(0.05 * h as f32 - across);
+                let mut a = arm(dx, dy).max(arm(dy, dx));
+                // the outline: near the closest pixel outside the shape, in six dashes a side (one at each corner and one in the middle)
+                let out = if !solid(x, y) { None } else {
+                    (-reach..=reach).flat_map(|v| (-reach..=reach).map(move |u| (u, v))).filter(|&(u, v)| !solid(x + u, y + v)).min_by_key(|&(u, v)| u * u + v * v)
+                };
+                if let Some((u, v)) = out {
+                    let (along, period) = if u.abs() > v.abs() { (dy, sh / 6.0) } else { (dx, sw / 6.0) };
+                    let off = (along / period - (along / period).round()).abs() * period;
+                    a = a.max(cover(line - (u as f32).hypot(v as f32) + 0.5) * cover(0.3 * period - off));
+                }
+                p[3] = (a * 0.5 * 255.0).round() as u8;
             }
-            Sp { img: Arc::new(img), scale: l.scale }
+            Sp { img: Arc::new(Image { w: l.img.w, h: l.img.h, rgba }), scale: l.scale }
         });
         AddonSlot { key: String::new(), name: "Opens the Add-ons section in Options.".into(), description: String::new(), on: false, sp, scale: Tw::at(1.0), rot: Tw::at(0.0), light: Tw::at(0.0) }
     }
