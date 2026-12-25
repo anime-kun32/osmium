@@ -41,7 +41,9 @@ impl SongSelect {
     /// `(px, py, ps)`: the background's parallax (offset, zoom), as on both screens in stable; `tint`: its darkness, which both share (stable's background manager).
     pub(super) fn nxux_under(&self, cv: &mut Canvas, nx: Option<f32>, w: f32, h: f32, (px, py, ps): (f32, f32, f32), tint: [f32; 3]) -> bool {
         let (Some(k), Some(from)) = (nx, self.nxux_from.as_ref()) else { return false };
-        let Some(img) = from.bg.clone() else { return false };
+        // (going back: the one it picked as the switch started)
+        let live = self.nxux_live.as_ref().filter(|_| self.nxux_leave.is_some());
+        let Some(img) = live.unwrap_or(from).bg.clone() else { return false };
         let d = 50.0 * h / 768.0 * k;
         let s = (w / img.w as f32).max(h / img.h as f32) * ps * crate::extras::nxux::bg_zoom(w, h);
         cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - px - d, cy: h / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0, additive: false });

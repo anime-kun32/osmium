@@ -84,10 +84,10 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     }
     // OSM_PROFILE=1 (or =<ms>): print the frames slower than 25 ms (or <ms>) with where the time went (stderr)
     let profile = std::env::var("OSM_PROFILE").ok().map(|v| Duration::from_secs_f64(v.parse::<f64>().ok().filter(|&ms| ms > 1.0).unwrap_or(25.0) / 1000.0));
-    // NXUX: straight from the title screen, song select animates in over what it showed (and back out to it on Back)
+    // NXUX: straight from the title screen, song select animates in over what it showed; Back always animates out to it
     if osm_render::extras::nxux::on() {
         sel.nxux_intro = ctx.seamless.get();
-        sel.nxux_from = ctx.nxux_hand.take().filter(|_| sel.nxux_intro);
+        sel.nxux_from = ctx.nxux_hand.take();
         // the background the title screen loaded (kept for next time if it isn't done yet)
         if ctx.nxux_bg.borrow().as_ref().is_some_and(|l| l.1.is_finished()) {
             if let Some((p, l)) = ctx.nxux_bg.take() { if let Ok(img) = l.join() { sel.nxux_preloaded(p, img) } }

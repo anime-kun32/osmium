@@ -30,7 +30,8 @@ fn main() {
         let px: Vec<u8> = (0..640 * 360).flat_map(|i| if (i % 640 / 40 + i / 640 / 40) % 2 == 0 { [200, 60, 120, 255] } else { [40, 40, 90, 255] }).collect();
         let img = std::sync::Arc::new(osm_assets::Image { w: 640, h: 360, rgba: px });
         s.nxux_from = Some(osm_render::extras::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![], parallax: true, items: vec![] });
-        s.nxux_intro = true;
+        // (OSM_NXUX=play: song select opened after a play, not from the title screen)
+        s.nxux_intro = std::env::var("OSM_NXUX").is_ok_and(|v| v != "play");
     }
     let mut t = 0.0;
     // draw every frame: thumbnails load after 500 ms on screen; the background decodes on a thread, so give it time before the shot

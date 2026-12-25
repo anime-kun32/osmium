@@ -578,6 +578,13 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                 }
                 // An empty library also goes through the import (it picks up finished downloads)
                 if ctx.import_pending.get() || ctx.import_job.borrow().is_some() || ctx.sets.borrow().iter().all(Vec::is_empty) { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
+                // NXUX: song select opened without the switch (after a play, a ranking, ...): it still goes back to this screen, which may
+                // not have run a frame yet
+                if osm_render::extras::nxux::on() && !ctx.edit_select.get() && ctx.nxux_hand.borrow().is_none() {
+                    { let o = ctx.opts.borrow(); (m.parallax_on, m.snow_on) = (o.cfg.bool("MenuParallax", true), o.cfg.bool("MenuSnow", false)) }
+                    m.connected = ctx.online.borrow().connected;
+                    *ctx.nxux_hand.borrow_mut() = Some(m.handoff(t0.elapsed().as_secs_f64() * 1000.0, win.get_size(), &ctx.sprites()));
+                }
                 // NXUX: going back, song select shows this screen's cookie extras live: the menu runs on (as it will be when back, without
                 // input) and hands them over each frame
                 let mut back_started = false;
@@ -585,6 +592,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                     if !std::mem::replace(&mut back_started, true) {
                         reskin_stale(&mut m, &mut menu_skin);
                         m.reenter(now, true);
+                        // (its background picked now, for the switch to end on)
+                        next_bg(&mut m, now);
                         // (its "Now Playing" as the switch starts, not once it's over)
                         if let Some(t) = audio.track { m.now_playing(np(t), now) }
                     }
@@ -612,7 +621,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             let seamless = ctx.seamless.get();
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0, seamless);
             banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
-            next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0);
+            if !seamless { next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0) }
             ctx.fade_in(win);
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
             // (NXUX's switch back already started it)
