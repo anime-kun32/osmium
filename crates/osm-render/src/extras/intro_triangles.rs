@@ -43,7 +43,7 @@ const TEXT_ZOOM: f32 = 1.0;
 /// The room its words keep from the top and the bottom of the screen as they drift, in screen heights each.
 const TEXT_BARS: f32 = 0.12;
 /// The black bars at the top and the bottom once it has cut in closer (`OSU_ALONE`), in screen heights each.
-const CUT_BARS: f32 = 0.2;
+const CUT_BARS: f32 = 0.16;
 /// How much closer that cut is, on the screen's middle.
 const TEXT_CUT_ZOOM: f32 = 1.6;
 /// How bright its other words are left once the last one ("osu!") has slid in over them.
