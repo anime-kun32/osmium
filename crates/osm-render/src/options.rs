@@ -9,7 +9,7 @@ mod extras;
 use extras::{accounts_on, ACCOUNT, SERVER_NOTICE};
 #[path = "extras/nxux/options.rs"]
 mod nxux;
-use nxux::{nxux_fade_top, nxux_pill, nxux_ramp_rev, nxux_ramp2};
+use nxux::{nxux_fade_top, nxux_pill, nxux_ramp_rev, nxux_ramp2, nxux_slide};
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -1379,7 +1379,7 @@ impl Options {
         if self.close_at.is_some_and(|t| now >= t) { self.close_at = None; self.set_open(false, now) }
         let (mx, my) = (i.mouse.0 / r, i.mouse.1 / r);
         // the overlay takes all of the input; a press outside its box (with no list open) closes it
-        // (NXUX: nearly all of the panel is there from the start of its slide)
+        // (NXUX: nearly all of its background is there from the start of the slide)
         let inside = self.open && (mx < 40.0 + if crate::extras::nxux::on() { COL } else { self.w } || self.view.is_some());
         let (lo, hi) = self.pointer_area();
         let in_area = self.open && mx >= lo && mx < hi;
@@ -1844,7 +1844,7 @@ impl Options {
         let h = cv.h as f32;
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
-        // NXUX: the panel slides in whole, by its sidebar's width (instead of being revealed), over the screen pushed aside, as lazer's
+        // NXUX: the panel slides in (instead of being revealed), its background with the sidebar, over the screen pushed aside, as lazer's
         let slide = crate::extras::nxux::on().then(|| self.w / (COL + 1.0));
         let real_w = self.w;
         if slide.is_some() { self.nxux_behind(cv, r, now); self.w = COL + 1.0 }
@@ -1852,7 +1852,7 @@ impl Options {
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
-        // (NXUX: with the rest of it, as it hardly moves while fading)
+        // (NXUX: with the sidebar, as it hardly moves while fading)
         let bg_a = if slide.is_some() { a } else { (a * 4.0).min(1.0) };
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
         // (NXUX: what's behind it blurred too, under a 0.75 -> 0 gradient right of the sidebar (cut off where the sidebar is, so the
@@ -1936,7 +1936,7 @@ impl Options {
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         if slide.is_none() { self.back.draw(cv, now, a) }
         if let Some(p) = slide {
-            crate::draw::shift_from(cv, slide_from, (-(1.0 - p) * self.side * r, 0.0));
+            nxux_slide(cv, [slide_from, clip_from, side_from], p, 314.0 * r, self.side * r);
             self.w = real_w;
         }
         self.draw_view(cv, now, a);
