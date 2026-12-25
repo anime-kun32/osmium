@@ -178,6 +178,9 @@ struct Item {
     special: bool,
 }
 
+/// Where the panel can be opened at: the Skin subsection, the song select star filter, or (osmium's own) the Add-ons section.
+enum Jump { Skin, SongSelect, Addons }
+
 /// The add-on settings overlay: the group it lists, when it opened, the panel's own scroll (the overlay scrolls in its place).
 struct View { sub: usize, at: f64, main_scroll: Scroll }
 
@@ -424,8 +427,8 @@ pub struct Options {
     open: bool, first: bool,
     /// NXUX: when the panel last started opening / closing, and its width and alpha then
     nxux_move: (f64, f32, f32),
-    /// scroll to a subsection on the next update: the Skin one (true) or the song select star filter (false)
-    jump: Option<bool>,
+    /// scroll there on the next update
+    jump: Option<Jump>,
     /// stable's login-only mode (the panel opened for signing in after the intro): only the General > Sign In section, no section tabs,
     /// no search; cleared by opening the panel normally (Options button, Ctrl+O)
     login_only: bool,
@@ -950,9 +953,9 @@ impl Options {
     /// A skin was imported: the skin list is read again.
     pub fn refresh_skins(&mut self) { let l = self.lang.clone(); self.apply_language(&l) }
     /// After an `.osk` import: open the panel and scroll to the Skin subsection.
-    pub fn show_skin_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump = Some(true) }
+    pub fn show_skin_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump = Some(Jump::Skin) }
     /// Opened at Gameplay > Song Select (the star rating filter): the song select's filter warning, clicked.
-    pub fn show_song_select_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump = Some(false) }
+    pub fn show_song_select_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump = Some(Jump::SongSelect) }
 
     /// Open the add-on settings overlay on the group `sub`: it takes the input and scrolls on its own until closed.
     fn open_view(&mut self, sub: usize, now: f64) {
@@ -1419,10 +1422,16 @@ impl Options {
         self.account_form();
         self.layout(h);
         // the Skin subsection is the item before the skin preview, Song Select's the one before the minimum stars; same target as a sidebar jump
-        if let Some(skin) = self.jump.take() { if let Some(k) = self.items.iter().position(|it| if skin { matches!(it.kind, Kind::SkinPreview) } else { matches!(it.kind, Kind::Slider { key: "DisplayStarsMinimum", .. }) }) {
-            if self.items[k - 1].h < 0.0 { self.search.clear(); self.layout(h) }
-            self.scroll.go((self.items[k - 1].y - 70.0 - 48.0).clamp(0.0, self.scroll.max), -0.99);
-        } }
+        let at = |f: &dyn Fn(&Kind) -> bool| self.items.iter().position(|it| f(&it.kind));
+        let to = self.jump.take().and_then(|j| match j {
+            Jump::Skin => at(&|k| matches!(k, Kind::SkinPreview)).map(|k| k - 1),
+            Jump::SongSelect => at(&|k| matches!(k, Kind::Slider { key: "DisplayStarsMinimum", .. })).map(|k| k - 1),
+            Jump::Addons => at(&|k| matches!(k, Kind::Section { icon: extras::ADDONS_ICON })),
+        });
+        if let Some(k) = to {
+            if self.items[k].h < 0.0 { self.search.clear(); self.layout(h) }
+            self.scroll.go((self.items[k].y - 70.0 - 48.0).clamp(0.0, self.scroll.max), -0.99);
+        }
         // sidebar width: 140 while hovered, after a 300 ms timer (which only runs once the mouse rested 200 ms); smoothed by 0.8^frames
         // (login-only: the hidden tabs take no hover, so the strip never expands)
         let target = if self.open && !self.login_only && mx < self.side { 140.0 } else { 40.0 };
@@ -2329,6 +2338,21 @@ mod tests {
         o.open(1000.0);
         o.update(1016.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720));
         assert!(strip(&mut o, 1016.0));
+    }
+
+    /// The mod selection's "+" opens the panel with the Add-ons section the active one, whatever was searched.
+    #[test]
+    fn opens_at_the_addons_section() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() || !crate::extras::addons::supported() { return eprintln!("skip: no install / add-ons") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let mut o = Options::new(&inst, &SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }, &b);
+        o.search = "volume".into();
+        o.show_addons_section(0.0);
+        for k in 1..120 { o.update(k as f64 * 16.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720)); }
+        assert!(o.is_open() && o.search.is_empty());
+        assert_eq!(o.active.map(|j| o.items[j].label.as_str()), Some("Add-ons"));
     }
 
     /// Clicking a sidebar button makes that section the active one once the scroll settles, including the last (Maintenance).

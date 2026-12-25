@@ -11,11 +11,19 @@ pub(super) const SERVER_NOTICE: &str = "account:notice";
 /// Whether osmium's Accounts list is on (not in the browser build: nothing signs in there).
 pub(super) fn accounts_on() -> bool { crate::extras::enabled() && !cfg!(target_os = "wasi") }
 
+/// The Add-ons section's sidebar icon (a puzzle piece).
+pub(super) const ADDONS_ICON: char = '\u{f12e}';
+
+impl Options {
+    /// Opened at the Add-ons section (the mod selection's "+").
+    pub fn show_addons_section(&mut self, now: f64) { self.open(now); self.close_view(now); self.jump = Some(Jump::Addons) }
+}
+
 /// osmium's Add-ons section: each installed add-on's on / off switch, the add-ons' mods, the ruleset choice, then each running
 /// add-on's own controls (`crate::extras::addons`).
 pub(super) fn addons_section(t: &mut Tree) {
     const RED: [u8; 3] = [255, 90, 90];
-    t.section("Add-ons", 0xf12e, "puzzle_piece");
+    t.section("Add-ons", ADDONS_ICON as u32, "puzzle_piece");
     t.sub("Installed", &["addons", "lua", "plugins", "mods"], false);
     let list = crate::extras::addons::listing();
     if list.is_empty() { t.label("You don't have any add-ons installed!".into(), WHITE, false) }

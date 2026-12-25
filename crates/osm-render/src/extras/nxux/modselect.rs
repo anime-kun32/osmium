@@ -6,7 +6,23 @@ use super::*;
 /// How long the panel takes to slide in / out (OutQuint).
 const SLIDE_MS: f64 = 400.0;
 
+/// `pressed`'s index for the "+" (after the two options).
+pub(super) const NXUX_MORE: usize = 2;
+
 impl ModSelect {
+    /// The "+" after the add-on mods, leading to Options' Add-ons section: a grey badge, `like` a skin mod icon, without a key.
+    pub(super) fn nxux_more(like: Option<&Sp>) -> AddonSlot {
+        let sp = like.map(|l| {
+            let mut img = badge("+", l.img.w, l.img.h);
+            for p in img.rgba.chunks_exact_mut(4) { let g = (p[..3].iter().map(|&c| c as u32).sum::<u32>() / 3) as u8; p[..3].fill(g) }
+            Sp { img: Arc::new(img), scale: l.scale }
+        });
+        AddonSlot { key: String::new(), name: "Opens the Add-ons section in Options.".into(), description: String::new(), on: false, sp, scale: Tw::at(1.0), rot: Tw::at(0.0), light: Tw::at(0.0) }
+    }
+
+    /// Whether the "+" was clicked since the last call.
+    pub fn take_open_addons(&mut self) -> bool { std::mem::take(&mut self.nxux_addons) }
+
     /// How far down (virtual units) the contents are drawn: the panel's top on screen, sliding in from below as it opens and back
     /// down as it closes. `None` without NXUX.
     pub(super) fn nxux_dy(&mut self, now: f64, size: (usize, usize)) -> Option<f32> {
@@ -121,5 +137,25 @@ mod tests {
         // 4 x 2, opaque in columns 1 and 2 of both rows
         let t = super::Image { w: 4, h: 2, rgba: [0, 255, 255, 0].repeat(2).into_iter().flat_map(|a| [255, 255, 255, a]).collect() };
         assert_eq!((super::nxux_margins(&t, false), super::nxux_margins(&t, true)), ((0.25, 0.25), (0.0, 0.0)));
+    }
+
+    /// The "+" closes the dialog and asks for the add-ons once it's released, not while it's held; it's no mod to switch.
+    #[test]
+    fn more_opens_the_addons_on_release() {
+        use super::*;
+        let res = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let mut s = ModSelect::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false }, &b);
+        let mut mods = 0;
+        s.show(0.0, &mut mods, 0, String::new());
+        let like = s.icons.iter().find(|i| i.0 == HR).and_then(|i| i.1.clone());
+        s.addon = vec![ModSelect::nxux_more(like.as_ref())];
+        let y0 = s.rows((640, 480)).1;
+        let mut step = |s: &mut ModSelect, t: f64, buttons: i32| s.update(t, &In { mouse: ModSelect::addon_centre(0, y0), buttons, key: None, shift: false }, (640, 480), &Bindings::defaults(), &mut mods);
+        step(&mut s, 500.0, 1);
+        assert!(s.active() && !s.take_open_addons());
+        step(&mut s, 520.0, 0);
+        assert!(!s.active() && s.take_open_addons() && !s.take_open_addons() && s.take_addon_toggles().is_empty());
     }
 }

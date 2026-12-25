@@ -576,12 +576,15 @@ pub struct ModSelect {
     addon: Vec<AddonSlot>, addon_toggles: Vec<(String, bool)>,
     /// how high the bottom bar in front of NXUX's panel is (virtual units; 0: none)
     nxux_bar: f32,
+    /// NXUX's "+" was clicked: the game opens Options at the add-ons
+    nxux_addons: bool,
 }
 
 #[path = "extras/modselect.rs"]
 mod extras;
 #[path = "extras/nxux/modselect.rs"]
 mod nxux;
+use nxux::NXUX_MORE;
 use extras::speed_kind;
 pub(crate) use extras::addon_icon;
 /// the options panel's pink (stable's slider colour)
@@ -614,6 +617,7 @@ impl ModSelect {
             s.set(now, m.on);
             s
         }).collect();
+        if crate::extras::nxux::on() && crate::extras::addons::supported() { self.addon.push(Self::nxux_more(like.as_ref())) }
     }
 
     /// The add-on mods switched here since the last call: (cfg key, on), for the game to save.
@@ -635,7 +639,7 @@ impl ModSelect {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let (icons, lighting, caps, nub) = Self::sprites(skin);
-        let mut s = Self { open: None, closed: None, nxux_bar: 0.0, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
+        let mut s = Self { open: None, closed: None, nxux_bar: 0.0, nxux_addons: false, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"), text: HashMap::new(), title: String::new(), title_img: None,
             mode: -1, kind: 15, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub, addon: vec![], addon_toggles: vec![] };
         s.set_mode(0);
@@ -787,6 +791,7 @@ impl ModSelect {
         let pick = released.or(digit);
         if let Some(k) = pick {
             sounds.push("!click-short-confirm");
+            if k == NXUX_MORE { self.nxux_addons = true; self.close(now, None); return sounds }
             self.flash[k] = now;
             if k == 0 {
                 *mods = 0;
@@ -797,7 +802,8 @@ impl ModSelect {
         }
         if let (Some(k), true) = (slot.filter(|&k| k >= self.slots.len()), press & 3 != 0) {
             let i = k - self.slots.len();
-            self.toggle_addon(now, i, !self.addon[i].on, &mut sounds);
+            // (NXUX's "+" acts on release like the options, so Options doesn't open under a held button)
+            if self.addon[i].key.is_empty() { self.pressed = Some((NXUX_MORE, m)); crate::click::landed() } else { self.toggle_addon(now, i, !self.addon[i].on, &mut sounds) }
         } else if let (Some(k), true) = (slot, press & 3 != 0) {
             let s = &mut self.slots[k];
             // either button clicks (NOTES "Right mouse button clicks UI too"); backwards while the right one is held
@@ -1036,7 +1042,7 @@ mod tests {
     fn bare() -> ModSelect {
         let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
-        ModSelect { kind: 15, open: None, closed: None, nxux_bar: 0.0, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
+        ModSelect { kind: 15, open: None, closed: None, nxux_bar: 0.0, nxux_addons: false, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, awesome: None, text: HashMap::new(), title: String::new(), title_img: None,
             mode: 0, mania_map: None, icons: vec![], rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub: None, addon: vec![], addon_toggles: vec![] }
     }

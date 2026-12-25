@@ -163,6 +163,7 @@ impl Ctx<'_> {
             // all of its sounds go through the UI sound throttle except the option click
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, if n == "sliderbar" { ms.slider_pitch(m) } else { 1.0 }) } }
             self.mods.set(m);
+            if ms.take_open_addons() { o.show_addons_section(now) }
             // osmium's add-on mods switched in the dialog: saved like their Options > Add-ons switches
             for (k, on) in ms.take_addon_toggles() { o.cfg.set(&k, if on { "1" } else { "0" }.into()); osm_render::extras::addons::set_mod_on(&k, on) }
             if let Some((dt, ht)) = ms.rates.filter(|_| ms.rates != before) { o.cfg.set("RateDoubleTime", format!("{dt:.2}")); o.cfg.set("RateHalfTime", format!("{ht:.2}")) }
@@ -553,6 +554,9 @@ impl Ctx<'_> {
         drop(rs);
         // watching in Play (replay / Auto): stable draws the trail and cursor right after the screen, under every overlay below
         if play && watching { cv.cursor = None }
+        // (NXUX: the mods panel closing as its "+" opens Options slides down under it)
+        let mods_under = osm_render::extras::nxux::on() && o.is_open() && !self.mod_select.borrow().active();
+        if mods_under { self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get()) }
         o.draw(&mut cv, now);
         {
             let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
@@ -571,7 +575,7 @@ impl Ctx<'_> {
         }
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
         self.mania_layout.borrow_mut().draw(&mut cv, now);
-        self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
+        if !mods_under { self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get()) }
         drop(o);
         self.collections.borrow_mut().draw(&mut cv, now);
         self.account.borrow_mut().draw(&mut cv, now);
