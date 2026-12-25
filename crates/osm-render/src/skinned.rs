@@ -1222,11 +1222,15 @@ impl Scene {
             // a slider's head circle plays the circle hit animation from the time it was hit
             let head_ev = self.head_hit[oi].filter(|h| h.0 <= t);
             let head_t = head_ev.filter(|h| h.1).map(|h| h.0);
-            if plain { if hit_t.map_or(t > o.start + self.windows.2 + 60, |rt| t > rt + fade_out || instafade()) { continue; } } else if t > o.end + 240 { continue; }
+            // (lazer's: a circle or slider head stays as it is until it is judged, then a miss fades out over 100 ms; stable's fades
+            // over its last hit window and a miss takes 60 ms)
+            let lazer = self.mods & crate::modselect::LAZER != 0;
+            let miss_fade = if lazer { 100 } else { 60 };
+            if plain { if hit_t.map_or(t > o.start + self.windows.2 + if lazer { 101 } else { 60 }, |rt| t > rt + fade_out || instafade()) { continue; } } else if t > o.end + 240 { continue; }
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, t);
             let f = hitcircle::circle_frame(o.start, self.preempt, hidden, t);
             let hp = match (plain, hit_t) { (true, Some(rt)) => (t - rt).max(0) as f32 / fade_out as f32, (true, None) => 0.0, _ => if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 } };
-            let unhit_at = |x: i32| 1.0 - ((x - (o.start + self.windows.1)) as f32 / (self.windows.2 - self.windows.1).max(1) as f32).clamp(0.0, 1.0);
+            let unhit_at = |x: i32| if lazer { 1.0 } else { 1.0 - ((x - (o.start + self.windows.1)) as f32 / (self.windows.2 - self.windows.1).max(1) as f32).clamp(0.0, 1.0) };
             let unhit = if plain && hit_t.is_none() { unhit_at(t) } else { 1.0 };
             // the circle's (or slider head's) judgement so far: (time, hit). A click too early is a miss at the click. Stable then adds a
             // fade from that time, but a sprite's first active fade wins, so the fade-in runs to its end before the new fade shows.
@@ -1239,7 +1243,7 @@ impl Scene {
             let miss_from = |e: i32| if hidden { 0.0 } else { pre(e) };
             let out = 1.0 - hp;
             let (cs, ns) = if plain { let e = 1.0 - (1.0 - hp) * (1.0 - hp); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (1.0, 0.8) };
-            let alpha = match arm { Some((e, true)) if plain => armed(e, 1.0, 240), Some((e, false)) if plain => armed(e, miss_from(e), 60), _ => f.body_alpha * out.max(0.0) * unhit };
+            let alpha = match arm { Some((e, true)) if plain => armed(e, 1.0, 240), Some((e, false)) if plain => armed(e, miss_from(e), miss_fade), _ => f.body_alpha * out.max(0.0) * unhit };
             // slider body/tail: own fade (fade-in 400 ms from approach start; Hidden: then fades out linearly to the end, ease-out) --
             let rest = if o.slider.is_some() && hidden {
                 let t1 = o.start - self.preempt + 400;
@@ -1291,10 +1295,19 @@ impl Scene {
                 for r in (0..sl.slides).rev() {
                     let (ap, e) = (appear(r), pass_end(r));
                     let gone = end_gone(e, o.end, self.follow_of(oi), hidden);
-                    if t < ap || t >= gone || (instafade() && t >= e) { continue }
+                    // (lazer's: a missed end fades out on the spot, the last over 100 ms and a repeat over a pass at most 300 ms long,
+                    // where stable drops it; a hit repeat fades over that too, eased out, on top of its hit animation)
+                    let lz_fade = (lazer && !hidden).then(|| if r == sl.slides - 1 { 100 } else { (span as i32).clamp(1, 300) });
+                    let missed = lz_fade.filter(|_| gone <= e);
+                    if t < ap || (t >= gone && missed.is_none_or(|f| t >= e + f)) || (instafade() && t >= e) { continue }
                     // hit animation: scale 1 -> 1.4 (ease out) + fade 1 -> 0 over 240 ms from `e`
                     let h = ((t - e) as f32 / 240.0).clamp(0.0, 1.0);
                     let (hs, ha) = (1.0 + 0.4 * ease_out(h), 1.0 - h);
+                    let (hs, ha) = match (missed, lz_fade) {
+                        (Some(f), _) if t >= e => (1.0, 1.0 - (t - e) as f32 / f as f32),
+                        (None, Some(f)) if t >= e && r < sl.slides - 1 => (hs, ha * (1.0 - ease_out(((t - e) as f32 / f as f32).min(1.0)))),
+                        _ => (hs, ha),
+                    };
                     // the pass end (`vector9`): path end on even passes, path start on odd ones; `vector10` = the other end of its last segment
                     let n = sl.path.len();
                     let (mut end_pt, mut prev_pt) = if r % 2 == 0 { (sl.path[n - 1], sl.path[n.saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(n - 1)]) };
@@ -1309,10 +1322,14 @@ impl Scene {
                     }
                     let (ex, ey) = at(end_pt.0 + off, end_pt.1 + off);
                     // circle fade-in [appear, min(e, appear + 400)]; Hidden: the first fades out over [start - 0.6p, start - 0.3p], later ones are removed
+                    // (lazer's: under Hidden the first one fades in over 0.4 of its own approach time, the slider's plus a pass, so it is
+                    // only part way in when the fade out starts: the last end keeps fading in under it, a repeat's circle fades out from
+                    // where it got to; without Hidden the later ones are there at once)
                     let ca = if hidden {
                         let (h0, h1) = (o.start - (self.preempt as f64 * 0.6) as i32, o.start - (self.preempt as f64 * 0.3) as i32);
-                        if r == 0 { lerp(0.0, 1.0, ap, h0) * lerp(1.0, 0.0, h0, h1) } else { 0.0 }
-                    } else { lerp(0.0, 1.0, ap, (ap + 400).min(e)) } * ha;
+                        let fade_in = if lazer { let f = (0.4 * (self.preempt as f32 + span)).max(1.0); ((t.min(if sl.slides > 1 { h0 } else { t }) - ap) as f32 / f).clamp(0.0, 1.0) } else { lerp(0.0, 1.0, ap, h0) };
+                        if r == 0 { fade_in * lerp(1.0, 0.0, h0, h1) } else { 0.0 }
+                    } else if lazer && r > 0 { 1.0 } else { lerp(0.0, 1.0, ap, (ap + 400).min(e)) } * ha;
                     // only the first end circle is in the slider's dim list, dimmed with T = slider start
                     let (cc, wc) = if r == 0 { (dimmed(c, false, o.start, t), dimmed((255, 255, 255), true, o.start, t)) } else { (c, (255, 255, 255)) };
                     if ca > 0.0 {
@@ -1327,15 +1344,15 @@ impl Scene {
                     let (pulse, ang) = if sp.new_style() { (1.3 - 0.3 * ease_out(ph), ang) } else { (1.3 - 0.3 * ph, ang + std::f32::consts::PI / 32.0 * (1.0 - 2.0 * ph)) };
                     // built-in arrow on a combo colour with R+G+B > 600: black and out of the dim list; else dimmed like the first overlay
                     let tint = if sp.arrow_builtin && c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 { (0, 0, 0) } else { wc };
-                    blit_rot(&mut cv, &sp.arrow, ex, ey, unit, if t >= e { hs } else { pulse }, ang, tint, lerp(0.0, 1.0, ap, ap + 150) * ha);
+                    blit_rot(&mut cv, &sp.arrow, ex, ey, unit, if t >= e { hs } else { pulse }, ang, tint, lerp(0.0, 1.0, ap, ap + if lazer && r > 0 { (span as i32).clamp(1, 150) } else { 150 }) * ha);
                 }
             }
             // head: plain circles use the result-driven values above; a slider head is visible until `start`, or plays the hit animation from its hit time
-            let (hh, show_head) = match (o.slider.is_some(), head_t) { (true, Some(ht)) => (((t - ht) as f32 / 240.0).clamp(0.0, 1.0), t < ht + 240 && !instafade()), (true, None) => (0.0, t < o.start), _ => (hp, true) };
+            let (hh, show_head) = match (o.slider.is_some(), head_t) { (true, Some(ht)) => (((t - ht) as f32 / 240.0).clamp(0.0, 1.0), t < ht + 240 && !instafade()), (true, None) => (0.0, if lazer { head_ev.is_none_or(|h| t < h.0 + miss_fade) } else { t < o.start }), _ => (hp, true) };
             if show_head {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
                 // a head clicked too early (a miss) fades out over 60 ms from the click
-                let ha = match (o.slider.is_some(), arm) { (false, _) => alpha, (true, Some((e, true))) => armed(e, 1.0, 240), (true, Some((e, false))) if e < o.start => armed(e, miss_from(e), 60), _ => f.body_alpha };
+                let ha = match (o.slider.is_some(), arm) { (false, _) => alpha, (true, Some((e, true))) => armed(e, 1.0, 240), (true, Some((e, false))) if lazer || e < o.start => armed(e, miss_from(e), miss_fade), _ => f.body_alpha };
                 let (body, ov) = if o.slider.is_some() { (&sp.head.0, sp.head.1.as_ref()) } else { (&sp.circle, Some(&sp.overlay)) };
                 // new-layout skins fade a hit circle's number out over 60 ms from the hit (from full alpha, also on a late hit), unscaled;
                 // old ones scale it with the circle and fade it from the alpha it had

@@ -1528,7 +1528,8 @@ impl Session {
 
     /// `advance_to` for a replay under the Lazer mod, as lazer plays one back: its frames cleaned up as lazer reads a legacy replay,
     /// then each frame its own update at its own time (several at one ms each get theirs); between frames an update every ms with
-    /// the cursor lerped and the last frame's buttons (lazer at a 1000 Hz update rate).
+    /// the cursor lerped and the last frame's buttons (lazer at a 1000 Hz update rate). It can only fail from its last frame's time
+    /// on (lazer has no "replay to end" flag).
     fn advance_lazer_replay(&mut self, t_to: i32) {
         if !self.lazer_frames {
             self.lazer_frames = true;
@@ -1549,7 +1550,7 @@ impl Session {
                 self.prev_keys = f.keys;
                 (r.prev_btn, r.update) = (sides(f.keys), r.update + 1);
                 // (a replay can only fail once its last frame's time is reached)
-                if f.t >= last { r.replay_to_end = true }
+                r.replay_to_end = f.t >= last;
                 r.lazer_step(f.t, (f.x, f.y), sides(f.keys), e & 1 != 0, e & 2 != 0);
             }
             if !any && r.fail.is_none() {
@@ -1559,7 +1560,7 @@ impl Session {
                     let f = if b.t == a.t { 0.0 } else { ((t - a.t) as f64 / (b.t - a.t) as f64) as f32 };
                     (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
                 };
-                if t >= last { r.replay_to_end = true }
+                r.replay_to_end = t >= last;
                 (r.prev_btn, r.update) = (sides(self.prev_keys), r.update + 1);
                 r.lazer_step(t, cur, sides(self.prev_keys), false, false);
             }

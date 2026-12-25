@@ -196,7 +196,9 @@ pub(super) struct Lazer {
     max_base: f64, max_combo_portion: f64, max_judged_acc: i32, max_combo: i32,
     multiplier: f64, combo_result: u8, retries: i32,
     pub(super) play: LazerPlay,
-    relax: Relax, prev_cur: Option<(f32, f32)>, prev_t: Option<i32>,
+    relax: Relax, prev_t: Option<i32>,
+    /// how many objects were on screen by the last update
+    seen: usize,
     /// a replay recorded by lazer (or as lazer records them): Relax's presses are in its frames
     lazer_format: bool,
 }
@@ -300,7 +302,7 @@ impl Lazer {
             if o.judged { for x in &mut l.nested { x.judged = Some(true) } if let Some(s) = &mut l.spin { s.ticks_done = s.ticks } }
         }
         let mut lz = Self { windows, hp, preempt, objs: vec![], base: 0.0, base_max: 0.0, judged_acc: 0, combo_portion: 0.0, bonus: 0.0, max_base: 0.0, max_combo_portion: 0.0, max_judged_acc: 0, max_combo: 0,
-            multiplier: mod_multiplier(mods), combo_result: 2, retries: if mods & Mods::EASY != 0 { 2 } else { 0 }, play: LazerPlay::default(), relax: Relax::default(), prev_cur: None, prev_t: None, lazer_format: version >= 30000000 };
+            multiplier: mod_multiplier(mods), combo_result: 2, retries: if mods & Mods::EASY != 0 { 2 } else { 0 }, play: LazerPlay::default(), relax: Relax::default(), prev_t: None, seen: 0, lazer_format: version >= 30000000 };
         // a perfect play: the score maxima and the health gains the drain rate is fitted to
         let perfect = perfect_results(&lo, spinner);
         let mut combo = 0;
@@ -416,12 +418,13 @@ impl Run {
     /// and `held` buttons (1 left, 2 right).
     pub(super) fn lazer_step(&mut self, t: i32, cur: (f32, f32), held: i32, lnew: bool, rnew: bool) {
         let mut lz = self.lazer.take().expect("lazer rules");
-        let moved = lz.prev_cur != Some(cur);
         let elapsed = lz.prev_t.map_or(0, |p| t - p).max(0);
-        (lz.prev_cur, lz.prev_t) = (Some(cur), Some(t));
+        lz.prev_t = Some(t);
         let hi = self.lz_alive(&lz, t);
-        // a cursor move reaches the sliders and spinners on screen (they forget it when they appear)
-        if moved { for l in &mut lz.objs[..hi] { l.mouse = true; if let Some(s) = &mut l.spin { s.mouse = true } } }
+        // the cursor's place reaches the sliders and spinners that were on screen by the update before, moving or not (they forget it
+        // when they appear, and hear of it from the next update on)
+        for l in &mut lz.objs[..lz.seen.min(hi)] { if !l.mouse { l.mouse = true; if let Some(s) = &mut l.spin { s.mouse = true } } }
+        lz.seen = hi;
         // Relax presses for the player (whose own buttons don't count live); a lazer-format replay already holds its presses, a legacy
         // one gets them on top of its own
         let relax = self.mods & Mods::RELAX != 0 && !(self.replay && lz.lazer_format);
@@ -827,6 +830,25 @@ mod tests {
         // the other button: a press, far too early for the second circle (a miss); Relax doesn't press on it once it faded
         let j = play(1);
         assert_eq!(j.events.iter().map(|e| (e.obj, e.code, e.t)).collect::<Vec<_>>(), [(0, H300, 988), (1, MISS, 1005)]);
+    }
+
+    /// A slider is followed by a cursor that never moves: its place reaches the slider all the same.
+    #[test]
+    fn still_cursor_follows_a_slider() {
+        let bm = lazer_map("100,100,1000,2,0,L|160:100,1,60\n");
+        let f = |t: i32, keys: i32| crate::judge::Input { t, x: 130.0, y: 100.0, keys };
+        let j = crate::judge::judge(&bm, Mods::LAZER, &[f(0, 0), f(1000, 1), f(1500, 0)]);
+        assert!(j.events.iter().any(|e| e.code == SLIDER_END), "{:?}", j.events.iter().map(|e| e.code).collect::<Vec<_>>());
+    }
+
+    /// A replay fails from its last frame's time on, never before (whatever stable's "replay to end" flag says).
+    #[test]
+    fn replay_fails_only_past_its_last_frame() {
+        let bm = lazer_map("100,100,1000,1,0\n100,300,2000,1,0\n");
+        let f = |t: i32| crate::judge::Input { t, x: 0.0, y: 0.0, keys: 0 };
+        let play = |last: i32| crate::judge::judge_with(&bm, Mods::LAZER | Mods::SUDDEN_DEATH, &[f(0), f(last)], crate::judge::Opts { replay_to_end: true, ..Default::default() }).fail;
+        assert_eq!(play(5000), None);
+        assert!(play(500).is_some());
     }
 
     #[test]
