@@ -50,6 +50,9 @@ impl SongSelect {
         }.filter(|&k| k < 1.0)
     }
 
+    /// How much of this screen's background darkness is left: gone by the end of the switch back, as the title screen (idle then) has none.
+    pub(super) fn nxux_lit(&self, nx: Option<f32>) -> f32 { nx.filter(|_| self.nxux_leave.is_some()).unwrap_or(1.0) }
+
     /// During the switch, the title screen's background (as it handed it over) under this one's, then a layer for this one to fade in on. True: the caller merges that layer at the progress.
     /// `(px, py, ps)`: the background's parallax (offset, zoom), as on both screens in stable; `tint`: its darkness, which both share (stable's background manager).
     pub(super) fn nxux_under(&self, cv: &mut Canvas, nx: Option<f32>, w: f32, h: f32, (px, py, ps): (f32, f32, f32), tint: [f32; 3]) -> bool {

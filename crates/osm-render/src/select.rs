@@ -2198,21 +2198,23 @@ impl SongSelect {
         // darkness eases to 1 − brightness (0.6, reset on every mode change) by Δ·min(1, frame ratio)·0.04 a frame,
         // snapping within 0.001; sprites draw as colour·(1 − darkness)
         // (from the darkness the last screen left: the menu's, or the player's dim straight from gameplay)
+        // NXUX: the switch with the title screen while it runs (0: the title screen, 1: song select), and what it does to the background
+        let nx = self.nxux_progress(now);
+        let lit = self.nxux_lit(nx);
         let (d, last) = &mut self.bg_dim;
         if last.is_nan() { *d = crate::bg_darkness() }
         let diff = 0.4 - *d;
         *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.04 } else { 0.4 };
         *last = now;
-        crate::set_bg_darkness(*d);
-        let tint = [1.0 - *d; 3];
+        let dark = *d * lit;
+        crate::set_bg_darkness(dark);
+        let tint = [1.0 - dark; 3];
         // parallax of the global background manager (on again after every mode change, only the player
         // turns it off): offset (mouse − centre) / ratio / 180 field units, drawn at pos − offset, and VectorScale 1.01 to keep the edges covered
         let (px, py, ps) = match self.inputs.last() {
             Some(i) if self.parallax => ((i.x - w as f32 / 2.0) / 180.0, (i.y - h as f32 / 2.0) / 180.0, 1.01),
             _ => (0.0, 0.0, 1.0),
         };
-        // NXUX: the switch with the title screen while it runs (0: the title screen, 1: song select), and what it does to the background
-        let nx = self.nxux_progress(now);
         let (dx, grow) = nxux::bg_move(nx, w as f32, h as f32);
         let cover = |cv: &mut Canvas, img: &Arc<Image>, alpha: f32| {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * ps * grow;
