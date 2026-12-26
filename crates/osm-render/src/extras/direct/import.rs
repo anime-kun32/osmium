@@ -416,7 +416,7 @@ impl ImportTab {
         let (_, back) = d.back.update(now, (mx, my), pressed != 0, None, sounds);
         leave |= back;
         for b in 0..2 {
-            let on = inside(Direct::button_rect(b));
+            let on = inside(Direct::button_rect(b, vw));
             if on != self.btn_hov[b].0 { self.btn_hov[b] = (on, now); if on { sounds.push("click-short") } }
         }
         // the dropdowns (osu!direct's): an open list is on top, its hovered row lights up with a "click-short"
@@ -506,7 +506,7 @@ impl ImportTab {
                 }
             }
             match self.press.take() {
-                Some(b) if b < 2 && inside(Direct::button_rect(b)) => {
+                Some(b) if b < 2 && inside(Direct::button_rect(b, vw)) => {
                     sounds.push("!click-short-confirm");
                     self.flash[b] = now;
                     self.items.get_or_insert_with(Vec::new);
@@ -545,7 +545,9 @@ impl ImportTab {
     pub(super) fn draw(&mut self, d: &mut Direct, cv: &mut Canvas, now: f64) {
         // (full alpha: the helpers take one for osu!direct's own fades)
         let a = 1.0;
-        let (w, h, r) = (cv.w as f32, cv.h as f32, cv.h as f32 / 480.0);
+        let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
+        // (the layout's width, not the canvas': NXUI's panel is narrower)
+        let w = d.vw * r;
         {
             let selected = self.items.iter().flatten().filter(|i| i.selected).count();
             let busy = self.done + self.failed < self.queued;

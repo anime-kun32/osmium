@@ -19,6 +19,7 @@ fn main() {
     // `open` 3: the second set imported from 1000 ms, 60 % copied
     let mut second: Option<String> = None;
     d.set_import_sources(if stable || a[3] == "@tabs" { vec![osm_render::direct::Source::Stable, osm_render::direct::Source::Lazer] } else { vec![] });
+    if std::env::var_os("OSM_NXUI").is_some() { osm_render::extras::nxui::set(true); d.nxui_behind = Some(vec![]) }
     while t < end {
         let typed = if (100.0..116.6).contains(&t) && !a[3].starts_with('@') { a[3].as_str() } else { "" };
         let buttons = if open && (300.0..316.6).contains(&t) { 1 } else { 0 };

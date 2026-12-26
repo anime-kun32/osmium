@@ -99,6 +99,9 @@ const MODES: [&str; 5] = ["All", "osu!", "osu!taiko", "osu!catch", "osu!mania"];
 const DROPS: [(f32, f32, f32); 2] = [(50.0, 54.0, 118.0), (220.0, 54.0, 85.0)];
 /// The osu!direct / Import tabs' width (virtual units).
 const TAB_W: f32 = 58.0;
+/// How much narrower than stable's narrowest screen (640) the layout is: the search box gives that up and the buttons beside it
+/// move left (never in stable; NXUI's panel is narrower).
+fn squeeze(vw: f32) -> f32 { (640.0 - vw).max(0.0) }
 const CHECK: (f32, f32, f32) = (320.0, 54.0, 0.88);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -268,7 +271,7 @@ impl Direct {
     /// (y ≥ 50): beside the buttons when there is room, else above them (4:3, 16:10).
     fn tab_rect(&self, k: usize) -> [f32; 4] {
         let left = self.vw - 8.0 - 2.0 * (TAB_W + 4.0) + 4.0;
-        let (x, y) = (left + k as f32 * (TAB_W + 4.0), if left >= BUTTONS[2].1 + 108.0 { 22.5 } else { 2.0 });
+        let (x, y) = (left + k as f32 * (TAB_W + 4.0), if left >= BUTTONS[2].1 - squeeze(self.vw) + 108.0 { 22.5 } else { 2.0 });
         [x, y, x + TAB_W, y + 15.0]
     }
     /// The Import tab is the current one.
@@ -409,7 +412,8 @@ impl Direct {
         self.drop_hov = None;
     }
 
-    fn button_rect(i: usize) -> [f32; 4] { [BUTTONS[i].1, 20.0, BUTTONS[i].1 + 100.0, 40.0] }
+    /// (`vw`: the layout's width, see `squeeze`)
+    fn button_rect(i: usize, vw: f32) -> [f32; 4] { let x = BUTTONS[i].1 - squeeze(vw); [x, 20.0, x + 100.0, 40.0] }
     fn check_rect(&mut self, h: f32) -> [f32; 4] { let l = self.l["OnlineSelection_ShowAlreadyDownloadedMaps"].clone(); self.check_rect_for(&l, h) }
     fn check_rect_for(&mut self, label: &str, h: f32) -> [f32; 4] {
         let (x, y, s) = CHECK;
@@ -421,6 +425,10 @@ impl Direct {
     pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize)) -> (Vec<&'static str>, Action) {
         let mut sounds = vec![];
         let r = h as f32 / 480.0;
+        // NXUI: the panel leaves the screen's left side free, and is laid out in what it covers
+        let off = self.nxui_off(w as f32, h as f32);
+        let local = In { mouse: (i.mouse.0 - off, i.mouse.1), ..*i };
+        let (i, w) = (&local, w - off as usize);
         self.vw = w as f32 / r;
         let dtf = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
         self.prev_t = now;
@@ -500,7 +508,8 @@ impl Direct {
         sounds.extend(self.query_edit.apply(&mut self.query, i.edits, true, 0));
         if self.query != before { self.next_search = now + 600.0 }
         if i.enter { self.next_search = now }
-        if i.escape { sounds.push("menuback"); action = Action::Back }
+        // (NXUI: so does a click beside the panel)
+        if i.escape || (off > 0.0 && pressed != 0 && i.mouse.0 < 0.0) { sounds.push("menuback"); action = Action::Back }
         if self.last_search.is_none() {
             self.last_search = Some("Newest".into());
             self.search(now, true);
@@ -525,7 +534,7 @@ impl Direct {
             if on != self.head_hov[j].0 { self.head_hov[j] = (on, now); if on { sounds.push("click-short") } }
         }
         for b in 0..3 {
-            let on = self.drop.is_none() && inside(Self::button_rect(b));
+            let on = self.drop.is_none() && inside(Self::button_rect(b, self.vw));
             if on != self.btn_hov[b].0 { self.btn_hov[b] = (on, now); if on { sounds.push("click-short") } }
         }
         let check = self.check_rect(h as f32);
@@ -591,7 +600,7 @@ impl Direct {
                 }
             }
             if let Some((c, _)) = self.press.take() {
-                if c < 3 && inside(Self::button_rect(c)) {
+                if c < 3 && inside(Self::button_rect(c, self.vw)) {
                     sounds.push("!click-short-confirm");
                     self.flash[c] = now;
                     self.preset(now, BUTTONS[c].3);
@@ -733,7 +742,9 @@ impl Direct {
         let (wf, hf, r) = (w as f32, h as f32, h as f32 / 480.0);
         let mouse = self.inputs.last().map_or((wf / 2.0, hf / 2.0), |p| (p.x, p.y));
         // NXUI: a panel over the title screen, without a background of its own
-        let panel = if crate::extras::nxui::on() { self.nxui_backing(&mut cv, now) } else { None };
+        let off = self.nxui_off(wf, hf);
+        let wf = wf - off;
+        let panel = if crate::extras::nxui::on() { self.nxui_backing(&mut cv, wf, now) } else { None };
         if let (None, Some(bg)) = (panel, &self.bg) {
             let (par, zoom) = if self.parallax { (((mouse.0 - wf / 2.0) / 180.0, (mouse.1 - hf / 2.0) / 180.0), 1.01) } else { ((0.0, 0.0), 1.0) };
             let s = (wf / bg.w as f32).max(hf / bg.h as f32) * zoom;
@@ -798,9 +809,8 @@ impl Direct {
                 self.text(&mut cv, label, 13.0, if k == cur { Face::Bold } else { Face::Regular }, ((x0 + x1) / 2.0, y0), (0.5, 0.0), WHITE, ta, false);
             }
         }
-        // (NXUI: the panel slides, the back button fades in where it is: it's a long sprite hanging off the left edge)
-        match panel { Some(from) => { self.nxui_slide(&mut cv, from, now); self.back.draw(&mut cv, now, self.nxui_shown(now)) } None => self.back.draw(&mut cv, now, 1.0) }
-        crate::skinned::draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
+        match panel { Some(from) => self.nxui_place(&mut cv, from, off, now), None => self.back.draw(&mut cv, now, 1.0) }
+        crate::skinned::draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x + off, y));
         cv
     }
 
@@ -809,7 +819,7 @@ impl Direct {
         let r = cv.h as f32 / 480.0;
         let Some(caps) = self.caps.clone() else { return };
         for (b, (label, col)) in buttons.iter().enumerate() {
-            let x = BUTTONS[b].1;
+            let x = BUTTONS[b].1 - squeeze(self.vw);
             draw_button_sized(cv, &caps, x, 20.0, 100.0, 20.0, button_tint(*col, hov[b], flash[b], now), alpha, r);
             self.text(cv, label, 14.0 * 20.0 / 18.0, Face::Button, (x + 50.0, 30.0), (0.5, 0.5), WHITE, alpha, false);
         }
@@ -839,9 +849,9 @@ impl Direct {
         let line = self.fonts.get(&Face::Bold).and_then(|f| f.horizontal_line_metrics(18.0 * hf / 768.0 * 4.0 / 3.0)).map_or(18.0, |m| m.new_line_size / r);
         // focused: (50,50,50,200) with a white border; unfocused: alpha 80, border (180,180,180)
         let (bg_a, border) = if self.focused { (200.0, WHITE) } else { (80.0, [180, 180, 180]) };
-        rrect(cv, bx, by, bx + 300.0, by + line, [0.0; 4], [50, 50, 50], bg_a / 255.0 * alpha, r);
-        crate::text_edit::text_box([bx, by, bx + 300.0, by + line], r, q, false);
-        rrect_line(cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, border, alpha, r);
+        rrect(cv, bx, by, bx + 300.0 - squeeze(self.vw), by + line, [0.0; 4], [50, 50, 50], bg_a / 255.0 * alpha, r);
+        crate::text_edit::text_box([bx, by, bx + 300.0 - squeeze(self.vw), by + line], r, q, false);
+        rrect_line(cv, bx, by, bx + 300.0 - squeeze(self.vw), by + line, [0.0; 4], 2.0, border, alpha, r);
         self.text(cv, q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, alpha, true);
         // cursor: 2×27 white pixel (×0.625), fading 1 → 0.4 over each second (ease out); none while the box is empty (stable hides it at the
         // length limit, which is 0 here)

@@ -15,27 +15,36 @@ impl Direct {
     pub fn nxui_left(&self, now: f64) -> bool { self.nxui_out.is_some_and(|t| now - t >= SWITCH_MS) }
 
     /// How far the panel is in (0: off the right edge, 1: in place).
-    pub(super) fn nxui_shown(&self, now: f64) -> f32 { self.nxui_in(now) }
     fn nxui_in(&self, now: f64) -> f32 {
         match self.nxui_out { Some(t) => 1.0 - out_quint((now - t) / SWITCH_MS), None => out_quint((now - self.since) / SWITCH_MS) }
     }
 
+    /// The width of the screen's left side the panel leaves free: what Options' panel covers (so the two cover the screen between
+    /// them), less on a narrow screen, where the panel keeps the 510 units its layout needs. 0: not a panel.
+    pub(super) fn nxui_off(&self, w: f32, h: f32) -> f32 { if self.nxui_behind.is_some() { (314.0f32.min(w / h * 480.0 - 510.0)).max(0.0) * h / 480.0 } else { 0.0 } }
+
     /// In place of the background image: the title screen as it draws itself this frame, darkened to half as the panel comes in,
-    /// then the panel's backing (what's behind it blurred, under black at 0.4). The panel's first command; None: not a panel.
-    pub(super) fn nxui_backing(&self, cv: &mut Canvas, now: f64) -> Option<usize> {
+    /// then the panel's backing, `width` wide and still at the screen's left (what's behind it blurred, under black at 0.4). The
+    /// panel's first command; None: not a panel.
+    pub(super) fn nxui_backing(&self, cv: &mut Canvas, width: f32, now: f64) -> Option<usize> {
         let behind = self.nxui_behind.as_ref()?;
         let (w, h) = (cv.w as f32, cv.h as f32);
         cv.cmds.extend(behind.iter().cloned());
         cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.5 * self.nxui_in(now), false);
         let from = cv.cmds.len();
-        crate::extras::nxui::blur_behind(cv, [0.0, 0.0, w, h], 1.0);
-        cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.4, false);
+        crate::extras::nxui::blur_behind(cv, [0.0, 0.0, width, h], 1.0);
+        cv.rect(0.0, 0.0, width, h, [0.0; 3], 0.4, false);
         Some(from)
     }
 
-    /// The panel (drawn in place from command `from`) moved to where its slide has it.
-    pub(super) fn nxui_slide(&self, cv: &mut Canvas, from: usize, now: f64) {
-        crate::draw::shift_from(cv, from, ((1.0 - self.nxui_in(now)) * cv.w as f32, 0.0));
+    /// The back button drawn in the panel's corner (a long sprite hanging off the left: cut at the panel's edge), then the panel
+    /// (drawn at the screen's left from command `from`) moved `off` right and to where its slide has it.
+    pub(super) fn nxui_place(&self, cv: &mut Canvas, from: usize, off: f32, now: f64) {
+        let (w, h) = (cv.w as f32, cv.h as f32);
+        cv.cmds.push(Cmd::Clip(Some([0.0, 0.0, w - off, h])));
+        self.back.draw(cv, now, 1.0);
+        cv.cmds.push(Cmd::Clip(None));
+        crate::draw::shift_from(cv, from, (off + (1.0 - self.nxui_in(now)) * (w - off), 0.0));
     }
 }
 
@@ -56,5 +65,9 @@ mod tests {
         assert_eq!((d.nxui_in(0.0), d.nxui_in(SWITCH_MS)), (0.0, 1.0));
         assert!(d.nxui_leave(1000.0) && !d.nxui_left(1000.0 + SWITCH_MS / 2.0));
         assert!(d.nxui_in(1100.0) < 1.0 && d.nxui_left(1000.0 + SWITCH_MS));
+        // it leaves Options' width free at the left, and a click there goes back
+        assert_eq!((d.nxui_off(854.0, 480.0), d.nxui_off(640.0, 480.0)), (314.0, 130.0));
+        let click = In { mouse: (100.0, 100.0), buttons: 1, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false, chat: false };
+        assert_eq!(d.update(2000.0, &click, (854, 480)).1, Action::Back);
     }
 }
