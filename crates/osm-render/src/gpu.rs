@@ -267,6 +267,12 @@ void main(void) {{
 }}\n")
 }
 
+/// The sprite shaders of a window opened before any game file exists (no resource stores given): this pair stands in for stable's.
+const PLAIN_VS: &str = "attribute vec3 m_Position;\nattribute vec4 m_Colour;\nattribute vec2 m_TexCoord;\nuniform mat4 g_ProjMatrix;\nvarying vec4 v_Colour;\nvarying vec2 v_TexCoord;
+void main(void) { gl_Position = g_ProjMatrix * vec4(m_Position.xy, 1.0, 1.0); v_Colour = m_Colour; v_TexCoord = m_TexCoord; }\n";
+const PLAIN_FS: &str = "#ifdef GL_ES\nprecision mediump float;\n#endif\nvarying vec4 v_Colour;\nvarying vec2 v_TexCoord;\nuniform sampler2D m_Sampler;
+void main(void) { gl_FragColor = v_Colour * texture2D(m_Sampler, v_TexCoord); }\n";
+
 /// Stable's GLSL from the resource DLLs (`sh_<name>`), BOM stripped.
 pub fn shader_source(res: &[&Resources], name: &str) -> Option<String> {
     let b = res.iter().find_map(|r| r.bytes(&format!("sh_{name}")))?;
@@ -481,7 +487,8 @@ impl Gpu {
     /// `res`: the resource DLLs holding stable's shaders.
     /// `hdr`: the window takes scRGB (every frame then goes through `HDR_FS`).
     pub fn new(gl: glow::Context, res: &[&Resources], hdr: bool) -> Result<Self, String> {
-        let src = |n: &str| shader_source(res, n).ok_or(format!("shader sh_{n} not found in the DLLs"));
+        let src = |n: &str| if res.is_empty() { Ok(if n.ends_with("_vs") { PLAIN_VS } else { PLAIN_FS }.to_string()) }
+            else { shader_source(res, n).ok_or(format!("shader sh_{n} not found in the DLLs")) };
         unsafe {
             osm_assets::set_max_texture_size(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1) as u32);
             let fs = src("Texture_fs")?;

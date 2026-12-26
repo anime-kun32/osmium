@@ -796,6 +796,10 @@ fn game_main() {
             Err(e) => eprintln!("osmium: couldn't copy itself to the default folder ({e}); running from here"),
         }
     }
+    // no game files anywhere: osmium offers to download them, then starts again (before a running game is looked for: that claim
+    // doesn't outlive this process)
+    #[cfg(not(any(target_os = "wasi", target_os = "android", target_os = "cafe")))]
+    if osm_render::extras::enabled() && extras::install_download::offer() { relaunch(&std::env::current_exe().unwrap_or_default(), &raw) }
     // a game already running gets the start-up file and this launch ends (not for a video export, which runs beside it)
     #[cfg(all(unix, not(target_os = "android")))]
     let instance = if a.first().is_some_and(|f| f == "--render") { None } else { single_instance::claim(a.first().filter(|s| s.parse::<usize>().is_err()).map(String::as_str)) };
@@ -806,8 +810,6 @@ fn game_main() {
         Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! install>] [OSMIUM_DATA=<data folder>] [OSMIUM_SERVER=<domain>] osmium [--no-copy] [--regen] [--devserver <domain>] [map.osu | file] [w h]")),
     };
     let inst = inst.as_path();
-    #[cfg(not(any(target_os = "wasi", target_os = "android", target_os = "cafe")))]
-    if osm_render::extras::enabled() { extras::install_download::offer() }
     if let Err(e) = osm_assets::local::prepare() { fatal(e) }
     // the built-in FFmpeg written out now (once per osmium build), not when the first video or export needs it
     std::thread::spawn(osm_assets::ffmpeg::ready);

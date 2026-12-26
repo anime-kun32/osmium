@@ -1,6 +1,7 @@
 //! The game files downloaded from osu!'s own update server when there is no osu!(stable) install to copy them from: asked first, each
 //! file checked against the hash the server lists, kept in `osu!(stable)` beside the binary. Off with `LEGACY=1`.
-use std::{fs, path::Path};
+use std::{fs, path::Path, sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc}};
+use osm_render::crash::updater::Progress;
 use crate::{discord::json_field, online_ui::osu_get};
 
 /// Stable's update list: one object per file of the release stream.
@@ -8,26 +9,44 @@ const LIST: &str = "https://osu.ppy.sh/web/check-updates.php?action=check&stream
 const QUESTION: &str = "osmium! couldn't find osu!(stable) on this PC.\nWould you like to download its files (about 62MB) from the osu! server?";
 const YES: &str = "Yes, download them!";
 
-/// `name`'s https address and MD5 in the update list (only an address on ppy.sh counts).
-fn entry(list: &str, name: &str) -> Option<(String, String)> {
+/// `name`'s https address, MD5 and size in the update list (only an address on ppy.sh counts).
+fn entry(list: &str, name: &str) -> Option<(String, String, u64)> {
     let item = list.split('}').find(|o| json_field(o, "filename").as_deref() == Some(name))?;
     let url = json_field(item, "url_full")?;
     let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
     let host = rest.split('/').next()?;
-    (host == "ppy.sh" || host.ends_with(".ppy.sh")).then(|| (format!("https://{rest}"), json_field(item, "file_hash").unwrap_or_default()))
+    let size = json_field(item, "filesize").and_then(|s| s.parse().ok()).unwrap_or(0);
+    (host == "ppy.sh" || host.ends_with(".ppy.sh")).then(|| (format!("https://{rest}"), json_field(item, "file_hash").unwrap_or_default(), size))
+}
+
+/// A GET's body as stable's requests ask for it, each part's size added to `done` as it arrives.
+fn get(url: &str, done: &AtomicU64) -> Option<Vec<u8>> {
+    let mut r = ureq::get(url).header("User-Agent", "osu!").call().ok()?;
+    let mut rd = r.body_mut().with_config().limit(64 << 20).reader();
+    let (mut out, mut buf) = (vec![], [0u8; 65536]);
+    loop {
+        let n = std::io::Read::read(&mut rd, &mut buf).ok()?;
+        if n == 0 { return Some(out) }
+        out.extend_from_slice(&buf[..n]);
+        done.fetch_add(n as u64, Relaxed);
+    }
 }
 
 /// The three game files into `dir` (built aside, then swapped in: a failed download leaves nothing behind).
-fn download(dir: &Path) -> Result<(), String> {
+fn download(dir: &Path, progress: &Progress) -> Result<(), String> {
+    let status = |s: String| { eprintln!("osmium: {s}"); *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = s };
+    status("Checking for updates...".into());
     let list = osu_get(LIST).map(|b| String::from_utf8_lossy(&b).into_owned()).ok_or("the file list didn't arrive")?;
+    let files = osm_assets::local::FILES.map(|name| (name, entry(&list, name)));
+    progress.total.store(files.iter().filter_map(|f| f.1.as_ref()).map(|e| e.2).sum(), Relaxed);
     let tmp = dir.with_extension("new");
     let _ = fs::remove_dir_all(&tmp);
     let fetch = || -> Result<(), String> {
         fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        for name in osm_assets::local::FILES {
-            eprintln!("osmium: Downloading {name}...");
-            let (url, hash) = entry(&list, name).ok_or(format!("{name} isn't in the file list"))?;
-            let body = osu_get(&url).ok_or(format!("{name} didn't arrive"))?;
+        for (name, e) in files {
+            status(format!("Downloading {name}"));
+            let (url, hash, _) = e.ok_or(format!("{name} isn't in the file list"))?;
+            let body = get(&url, &progress.done).ok_or(format!("{name} didn't arrive"))?;
             if osm_render::bancho::md5_hex(&body) != hash { return Err(format!("{name} arrived damaged")) }
             fs::write(tmp.join(name), body).map_err(|e| format!("{}: {e}", tmp.join(name).display()))?;
         }
@@ -71,22 +90,31 @@ fn ask_terminal() -> bool {
     std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("y")
 }
 
-/// With no install and no `assets` folder yet: ask, then download the game files for `osm_assets::local::prepare` to use. Declined, the
-/// launch goes on to its "no install found" error.
-// shortcut: nothing is shown while the 62 MB arrive (only the terminal's lines), show a progress window if the wait gets complaints
-pub fn offer() {
-    if !osm_assets::local::missing() || !ask_window().unwrap_or_else(ask_terminal) { return }
-    if let Err(e) = download(&osm_assets::local::downloaded()) {
+/// With no install and no `assets` folder yet: ask, then download the game files for `osm_assets::local::prepare` to use, stable's
+/// updater window showing the progress (closing it ends the launch; without a window only the terminal's lines show). Declined, the
+/// launch goes on to its "no install found" error. True when the files were downloaded: the window used this process's one event
+/// loop, so the game must be started again.
+pub fn offer() -> bool {
+    if !osm_assets::local::missing() || !ask_window().unwrap_or_else(ask_terminal) { return false }
+    let progress = Arc::new(Progress::default());
+    let job = { let p = progress.clone(); std::thread::spawn(move || download(&osm_assets::local::downloaded(), &p)) };
+    match osm_render::crash::updater::show(&progress, || job.is_finished()) {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(0),
+        Err(e) => eprintln!("osmium: no window for the download's progress ({e})"),
+    }
+    if let Err(e) = job.join().unwrap_or(Err("it crashed".into())) {
         crate::fatal(&format!("Couldn't download osu!(stable)'s files ({e}).\nPlease check your connection and try again!"))
     }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn entry_reads_the_list_and_refuses_other_hosts() {
-        let list = r#"[{"filename":"bass.dll","file_hash":"aa","url_full":"http:\/\/m1.ppy.sh\/r\/bass.dll\/f_aa"},{"filename":"osu!.exe","file_hash":"bb","url_full":"http:\/\/m3.ppy.sh\/r\/osu!.exe\/f_bb"},{"filename":"osu!ui.dll","file_hash":"cc","url_full":"http:\/\/evilppy.sh\/x"}]"#;
-        assert_eq!(super::entry(list, "osu!.exe"), Some(("https://m3.ppy.sh/r/osu!.exe/f_bb".into(), "bb".into())));
+        let list = r#"[{"filename":"bass.dll","file_hash":"aa","url_full":"http:\/\/m1.ppy.sh\/r\/bass.dll\/f_aa"},{"filename":"osu!.exe","file_hash":"bb","filesize":"12","url_full":"http:\/\/m3.ppy.sh\/r\/osu!.exe\/f_bb"},{"filename":"osu!ui.dll","file_hash":"cc","url_full":"http:\/\/evilppy.sh\/x"}]"#;
+        assert_eq!(super::entry(list, "osu!.exe"), Some(("https://m3.ppy.sh/r/osu!.exe/f_bb".into(), "bb".into(), 12)));
         assert_eq!(super::entry(list, "osu!ui.dll"), None);
         assert_eq!(super::entry(list, "osu!gameplay.dll"), None);
     }

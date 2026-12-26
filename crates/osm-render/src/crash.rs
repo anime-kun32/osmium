@@ -28,6 +28,11 @@ pub fn set_screen(f: Box<dyn FnOnce() + Send>) { *SCREEN.lock().unwrap_or_else(|
 #[cfg(any(target_os = "wasi", target_os = "cafe"))]
 pub fn run_screen() { let f = SCREEN.lock().unwrap_or_else(|e| e.into_inner()).take(); if let Some(f) = f { f() } }
 
+/// osmium's download window: another WinForms window, drawn with this one's text and shapes.
+#[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
+#[path = "extras/updater.rs"]
+pub mod updater;
+
 const SIZE: (usize, usize) = (364, 561);
 /// x, y, w, h. The picture box (the picture drawn at its top-left, unscaled), the text box over it, the title label docked at the top,
 /// the panel docked at the bottom and its buttons.
