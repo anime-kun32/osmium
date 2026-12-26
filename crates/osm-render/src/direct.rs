@@ -31,6 +31,8 @@ use std::{collections::HashMap, sync::Arc};
 mod import;
 #[path = "extras/direct/sources.rs"]
 mod sources;
+#[path = "extras/nxui/direct.rs"]
+mod nxui;
 /// The top bit of an osu!direct panel row id that is an Import tab set, not a download.
 pub const IMPORT_ROW: u64 = 1 << 63;
 pub use sources::{copy_lazer_set, copy_stable_set, lazer_file, mirror_lazer, scan_lazer, scan_stable, stable_songs, LazerFiles, LocalSet, Source};
@@ -226,6 +228,9 @@ pub struct Direct {
     sources: Vec<Source>, tab_hov: [bool; 2], tab_press: Option<usize>, import: Option<Box<import::ImportTab>>, on_import: bool,
     /// there is somewhere to search (a mirror or bancho server): else the osu!direct tab is greyed out and Import is the one shown
     online: bool,
+    /// NXUI: the title screen as it draws itself this frame (set by the caller: osu!direct is then a panel over it), and when the
+    /// panel started sliding out
+    pub nxui_behind: Option<Vec<Cmd>>, nxui_out: Option<f64>,
 }
 
 impl Direct {
@@ -254,7 +259,7 @@ impl Direct {
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
             btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
-            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false, online: available() }
+            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false, online: available(), nxui_behind: None, nxui_out: None }
     }
 
     /// The installs maps can be imported from (the osu!direct / Import tabs show when there is one).
@@ -727,7 +732,9 @@ impl Direct {
         let mut cv = Canvas::new(w, h, 0);
         let (wf, hf, r) = (w as f32, h as f32, h as f32 / 480.0);
         let mouse = self.inputs.last().map_or((wf / 2.0, hf / 2.0), |p| (p.x, p.y));
-        if let Some(bg) = &self.bg {
+        // NXUI: a panel over the title screen, without a background of its own
+        let panel = if crate::extras::nxui::on() { self.nxui_backing(&mut cv, now) } else { None };
+        if let (None, Some(bg)) = (panel, &self.bg) {
             let (par, zoom) = if self.parallax { (((mouse.0 - wf / 2.0) / 180.0, (mouse.1 - hf / 2.0) / 180.0), 1.01) } else { ((0.0, 0.0), 1.0) };
             let s = (wf / bg.w as f32).max(hf / bg.h as f32) * zoom;
             cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: wf / 2.0 - par.0, cy: hf / 2.0 - par.1, w: bg.w as f32 * s, h: bg.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
@@ -791,7 +798,8 @@ impl Direct {
                 self.text(&mut cv, label, 13.0, if k == cur { Face::Bold } else { Face::Regular }, ((x0 + x1) / 2.0, y0), (0.5, 0.0), WHITE, ta, false);
             }
         }
-        self.back.draw(&mut cv, now, 1.0);
+        // (NXUI: the panel slides, the back button fades in where it is: it's a long sprite hanging off the left edge)
+        match panel { Some(from) => { self.nxui_slide(&mut cv, from, now); self.back.draw(&mut cv, now, self.nxui_shown(now)) } None => self.back.draw(&mut cv, now, 1.0) }
         crate::skinned::draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
         cv
     }

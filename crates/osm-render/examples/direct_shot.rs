@@ -46,6 +46,14 @@ fn main() {
         d.update(t, &In { mouse, buttons, wheel: 0.0, edits: &[osm_render::text_edit::Edit::typed(typed)], enter: false, escape: false, taken: false, leaving: false, chat: false }, (w, h));
         t += 16.6;
     }
+    // OSM_NXUI=1: NXUI on, as a panel over stripes standing in for the title screen; OSM_LEAVE=<ms>: Back pressed then
+    if std::env::var_os("OSM_NXUI").is_some() {
+        osm_render::extras::nxui::set(true);
+        let mut under = osm_render::draw::Canvas::new(w, h, 0);
+        for k in 0..w / 40 { under.rect(k as f32 * 40.0, 0.0, k as f32 * 40.0 + 20.0, h as f32, [255.0, 200.0, 60.0], 1.0, false) }
+        d.nxui_behind = Some(under.cmds);
+        if let Some(at) = std::env::var("OSM_LEAVE").ok().and_then(|v| v.parse().ok()) { d.nxui_leave(at); }
+    }
     let cv = d.draw(t, (w, h), &sprites);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }

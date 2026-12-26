@@ -11,7 +11,8 @@ pub(crate) fn import_installs(inst: &Path) -> (Option<PathBuf>, Option<PathBuf>)
     (osm_assets::local::find_install().ok().filter(|p| canon(p) != canon(inst)), osm_db::lazer::find_data_dir())
 }
 
-pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
+pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32),
+    behind: &mut dyn FnMut((usize, usize), (f32, f32)) -> Vec<osm_render::draw::Cmd>) {
     // (stable's mode change resets the window title)
     win.set_title("osu!");
     use osm_render::direct::{Action, Direct, Event, In};
@@ -56,6 +57,8 @@ pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sf
         let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() }, edits: if keys { win.edits() } else { &[] },
             enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse, leaving, chat: ctx.chat.borrow().visible() };
         d.parallax = ctx.opts.borrow().cfg.bool("MenuParallax", true);
+        // NXUI: a panel over the title screen, which runs on behind it
+        d.nxui_behind = osm_render::extras::nxui::on().then(|| behind((w, h), win.get_mouse_pos()));
         let (sounds, act) = d.update(now, &i, (w, h));
         play(&sounds);
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
@@ -206,7 +209,9 @@ pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sf
                 Event::ImportClosed => ctx.dl_panel.borrow_mut().hide_response(cnow, true),
             }
         }
-        if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }
+        // (NXUI: the panel slides out, then the title screen is there at once)
+        if act == Action::Back && !leaving { leaving = true; if !d.nxui_leave(now) { ctx.fade_out(false) } }
+        if d.nxui_left(now) && !ctx.faded() { ctx.cut() }
         if leaving && ctx.faded() { break }
         if ctx.reskin() { d.reskin(&ctx.skin(), ctx.builtin) }
         ctx.present(win, d.draw(now, (w, h), &ctx.sprites()));

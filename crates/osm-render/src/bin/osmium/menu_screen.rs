@@ -375,7 +375,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                 // stable's SelectEdit: song select whose pick opens the editor
                 menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
                 menu::Action::ToggleFps => { let mut o = ctx.opts.borrow_mut(); let on = o.cfg.bool("FpsCounter", false); o.cfg.set("FpsCounter", if on { "0" } else { "1" }.into()) }
-                menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
+                // (NXUI: it slides in over this screen, without the fade)
+                menu::Action::Direct => if !ctx.fading_out() { direct_next = true; if osm_render::extras::nxui::on() { ctx.cut() } else { ctx.fade_out(false) } }
                 // stable's `multiplayer_OnClick`: the lobby when connected, else a centre message
                 menu::Action::Multiplayer => if !ctx.online.borrow().connected {
                     let t = ctx.opts.borrow().l("Lobby_Bancho_Fail");
@@ -548,7 +549,16 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         let back_here = if std::mem::take(&mut open_direct) {
             // the music pauses while osu!direct is open and resumes on the way back
             let resume = engine.take().map(|mut e| { let t = e.song_time(); e.stop(); t });
-            run_direct(win, ctx, &play, &sfx, bank, m.bg());
+            // NXUI: osu!direct is a panel over this screen, which runs on behind it (without input)
+            let (bg, level) = (m.bg(), (ctx.music_k.get() / 100.0) as f32);
+            let mut behind = |size: (usize, usize), mouse: (f32, f32)| {
+                let now = t0.elapsed().as_secs_f64() * 1000.0;
+                m.update(now, mouse, 0, &[], size, &menu::Audio { track: track.as_ref(), song_ms: resume.unwrap_or(0.0), playing: false, level }, true);
+                let mut cv = m.draw(now, size, &ctx.sprites());
+                if let Some(c) = cv.cursor { cv.cmds.truncate(c) }
+                cv.cmds
+            };
+            run_direct(win, ctx, &play, &sfx, bank, bg, &mut behind);
             if let (Some(t), Some(tr)) = (resume, &track) { engine = Some(osm_audio::Engine::start(Some(tr.music.clone()), t)) }
             // "Go to map" left osu!direct: on to song select
             if ctx.goto_set.get().is_some() && win.is_open() { open_select = true; continue }
