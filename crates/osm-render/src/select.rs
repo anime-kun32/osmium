@@ -261,8 +261,7 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let md5 = e.map_or_else(|| crate::bancho::md5_hex(&bytes), |e| e.md5.clone());
     // (osmium's beatmap source: the source game's own ratings)
     let source = crate::extras::source_ratings::get(&md5);
-    // (a convert the source never rated keeps osmium's own rating: lazer's database has none for converts)
-    let ratings = |m: usize| source.map(|s| &s.stars[m]).filter(|t| !t.is_empty() || mode != 0 || m == 0).or(e.map(|e| &e.star_ratings[m]));
+    let ratings = source.map(|s| &s.stars).or(e.map(|e| &e.star_ratings));
     // (and its beatmap id for a file that has none)
     let ids = if ids[0] == 0 { [source.map_or(0, |s| s.beatmap_id), ids[1], ids[2]] } else { ids };
     Some(Diff { search, ids, drain: [bm.drain_length, bm.real_drain_length], db_drain: e.map(|e| e.drain_time), title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
@@ -273,8 +272,8 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
         title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
         bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
         stars: None, mod_stars: vec![], grade: 9, app_mode: 0,
-        stars_by: std::array::from_fn(|m| ratings(m).and_then(|r| r.iter().find(|s| s.0 == 0).map(|s| s.1))),
-        mod_stars_by: std::array::from_fn(|m| ratings(m).cloned().unwrap_or_default()),
+        stars_by: std::array::from_fn(|m| ratings.and_then(|r| r[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
+        mod_stars_by: std::array::from_fn(|m| ratings.map(|r| r[m].clone()).unwrap_or_default()),
         grades: e.map_or([9; 4], |e| e.grades),
         played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), mode,
         circles: count(0), sliders: count(1), spinners: count(2), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
@@ -2061,8 +2060,7 @@ impl SongSelect {
     /// without a rating are queued first, then one more of the library per frame. A map needs one when its mode's table has no nomod
     /// entry (or a negative one).
     fn rate_maps(&mut self, h: u32) {
-        // (osmium's beatmap source: only converts are rated, the source's database has the rest)
-        let source = crate::extras::source_ratings::active();
+        if crate::extras::source_ratings::active() { return }
         let finished = self.calc.finished();
         for (path, mode, ratings) in &finished {
             let m = (*mode).clamp(0, 3) as usize;
@@ -2077,10 +2075,10 @@ impl SongSelect {
             let n = self.calc.waiting.len();
             self.calc_text = (n > 0).then(|| format!("Difficulty calculation in progress ({n} beatmaps remaining)"));
         }
-        let needs = |d: &Diff| matches!(d.app_mode, 0..=3) && d.stars.is_none_or(|s| s < 0.0) && (!source || d.app_mode != d.mode);
+        let needs = |d: &Diff| matches!(d.app_mode, 0..=3) && d.stars.is_none_or(|s| s < 0.0);
         // (the selected set's maps also when their table lacks the selected mods' combination, once a session)
         let (mods, rated) = (self.mods, &self.rated);
-        let lacks = |d: &Diff| !source && matches!(d.app_mode, 0..=3) && !rated.contains(&(d.path.clone(), d.app_mode)) && d.mod_stars.iter().all(|s| s.0 != d.rating_mods(mods));
+        let lacks = |d: &Diff| matches!(d.app_mode, 0..=3) && !rated.contains(&(d.path.clone(), d.app_mode)) && d.mod_stars.iter().all(|s| s.0 != d.rating_mods(mods));
         let selected: Vec<(PathBuf, i32)> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d) || lacks(d)).map(|d| (d.path.clone(), d.app_mode)).collect();
         for (p, m) in selected { self.schedule(p, crate::starcalc::HIGH, h, m) }
         let total: usize = self.all.iter().map(Vec::len).sum();
