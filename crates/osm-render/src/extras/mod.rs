@@ -66,7 +66,7 @@
 //!   osu!(stable) install's Songs folder or of osu!(lazer)'s library (linked into `Data/lazer-songs`, `direct::mirror_lazer`): no button,
 //!   the cfg's BeatmapDirectory only, as stable reads it (the button's "Custom folder..." sets that one) (game binary, `beatmap_source`)
 //! - with a stable / lazer beatmap source, star ratings read from that game's database and no background difficulty calculation (a mod
-//!   combination it lacks shows the nomod rating): song select's calculation (`source_ratings`, `select.rs`)
+//!   combination it lacks shows the nomod rating, a convert it never rated the map's own osu! rating): song select's calculation (`source_ratings`, `select.rs`)
 //! - with a stable / lazer beatmap source, panel thumbnails from stable's `Data/bt` cache or made from the lazer map's background: downloaded
 //!   (`source_thumbs`, game binary's song select)
 //! - the Lazer mod (osu!(lazer)'s gameplay rules for osu! plays, `osm_beatmap::judge::lazer`): no mod slot, the bit dropped from the mods

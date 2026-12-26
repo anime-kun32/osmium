@@ -272,7 +272,8 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
         title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
         bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
         stars: None, mod_stars: vec![], grade: 9, app_mode: 0,
-        stars_by: std::array::from_fn(|m| ratings.and_then(|r| r[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
+        // (osmium's beatmap source: nothing is calculated, so a convert the source's database never rated shows the map's own osu! rating)
+        stars_by: std::array::from_fn(|m| ratings.and_then(|r| [m, 0].iter().take(if source.is_some() && mode == 0 { 2 } else { 1 }).find_map(|&m| r[m].iter().find(|s| s.0 == 0).map(|s| s.1)))),
         mod_stars_by: std::array::from_fn(|m| ratings.map(|r| r[m].clone()).unwrap_or_default()),
         grades: e.map_or([9; 4], |e| e.grades),
         played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), mode,
