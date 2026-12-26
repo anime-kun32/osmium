@@ -121,7 +121,7 @@ pub fn activity(st: &Status, title: &str, p: &Player, party: Option<&Party>) -> 
 }
 
 /// A string field's value in an event's JSON (`"key":"..."`, escapes undone).
-fn json_field(j: &str, key: &str) -> Option<String> {
+pub(crate) fn json_field(j: &str, key: &str) -> Option<String> {
     let at = j.find(&format!("\"{key}\":\""))? + key.len() + 4;
     let mut out = String::new();
     let mut c = j[at..].chars();

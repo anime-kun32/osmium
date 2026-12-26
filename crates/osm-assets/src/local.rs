@@ -4,7 +4,7 @@
 //! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere a .NET 8+ runtime: `DOTNET`, else `dotnet`). Nothing from the game is in the binary itself.
 use std::{env, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock}, time::UNIX_EPOCH};
 
-const FILES: [&str; 3] = ["osu!.exe", "osu!ui.dll", "osu!gameplay.dll"];
+pub const FILES: [&str; 3] = ["osu!.exe", "osu!ui.dll", "osu!gameplay.dll"];
 /// What a complete `assets` folder holds.
 const MADE: [&str; 4] = ["osu!gameplay.dll", "osu!ui.dll", "en.txt", "version.txt"];
 /// The install the folder was made from, with each file's size and modification time.
@@ -50,6 +50,18 @@ pub fn find_install() -> Result<PathBuf, String> {
     let c = candidates();
     c.iter().find(|p| is_install(p)).cloned().ok_or_else(|| format!("no osu!(stable) install found; set OSU_PATH to the folder with osu!.exe. Looked in:\n{}",
         c.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")))
+}
+
+/// Where osmium keeps the game files it downloaded itself (beside the binary, like `assets`).
+pub fn downloaded() -> PathBuf { base().join("osu!(stable)") }
+
+/// The folder the game files are read from: the user's install, else the files osmium downloaded.
+pub fn game_files() -> Result<PathBuf, String> { find_install().or_else(|e| Some(downloaded()).filter(|d| is_install(d)).ok_or(e)) }
+
+/// Nothing to make the `assets` folder from and none made yet: no install (and no `OSU_PATH` naming one), no downloaded files.
+pub fn missing() -> bool {
+    let assets = base().join("assets");
+    crate::env_var("OSU_PATH").is_none() && game_files().is_err() && !MADE.iter().all(|f| assets.join(f).is_file())
 }
 
 /// The Wii U's app folder on the SD card (`sd:/wiiu/apps/osmium`): the game, its `assets` and its data are all there.
@@ -146,7 +158,7 @@ pub fn prepare() -> Result<&'static Path, &'static str> {
         let install = if cfg!(target_os = "wasi") { Err("no game files: rebuild the page with web/build.sh".to_string()) }
             else if cfg!(target_os = "android") { Err("no game files: rebuild the app with android/build.sh".to_string()) }
             else if cfg!(target_os = "cafe") { Err("no game files: copy the assets folder from beside a desktop osmium to sd:/wiiu/apps/osmium/assets".to_string()) }
-            else { find_install() };
+            else { game_files() };
         match install {
             Ok(inst) => {
                 let src = source(&inst)?;

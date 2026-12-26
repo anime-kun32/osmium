@@ -806,6 +806,8 @@ fn game_main() {
         Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! install>] [OSMIUM_DATA=<data folder>] [OSMIUM_SERVER=<domain>] osmium [--no-copy] [--regen] [--devserver <domain>] [map.osu | file] [w h]")),
     };
     let inst = inst.as_path();
+    #[cfg(not(any(target_os = "wasi", target_os = "android", target_os = "cafe")))]
+    if osm_render::extras::enabled() { extras::install_download::offer() }
     if let Err(e) = osm_assets::local::prepare() { fatal(e) }
     // the built-in FFmpeg written out now (once per osmium build), not when the first video or export needs it
     std::thread::spawn(osm_assets::ffmpeg::ready);

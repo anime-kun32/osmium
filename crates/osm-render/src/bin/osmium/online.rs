@@ -139,7 +139,7 @@ mod net {
     /// stable's client hash: MD5 of osu!.exe, the network adapters, their MD5, MD5 of MD5 of the install id, MD5 of MD5 of the disk's
     /// serial, each followed by ':'.
     pub(super) fn client_hash(id_dir: &Path) -> String {
-        let exe = osm_assets::local::find_install().ok().and_then(|d| std::fs::read(d.join("osu!.exe")).ok()).map_or(String::new(), |b| bancho::md5_hex(&b));
+        let exe = osm_assets::local::game_files().ok().and_then(|d| std::fs::read(d.join("osu!.exe")).ok()).map_or(String::new(), |b| bancho::md5_hex(&b));
         // osu! on Linux and macOS runs under Wine, which it reports instead of the adapters
         #[cfg(not(windows))]
         let adapters = "runningunderwine".to_string();

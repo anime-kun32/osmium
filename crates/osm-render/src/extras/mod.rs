@@ -41,6 +41,8 @@
 //! - the supporter-only skin parts for everyone: only for a signed-in supporter (`supporter_skin`)
 //! - the ppy logo opening osmium's project page: the server's website (`run_menu`)
 //! - the "Cursor trail" option (cfg CursorTrail) turning the cursor's trail off: always drawn, as the skin has it (`skinned::set_cursor_trail`)
+//! - downloading the game files from osu!'s update server when no osu!(stable) install is found (asked first, each file checked against the
+//!   server's hash, kept in `osu!(stable)` beside the binary): the launch ends with the "no install found" error (game binary, `install_download`)
 //! - video export (`osmium --render <replay.osr> <out>`: a replay and its results rendered to a video file), and F3 on the ranking screen
 //!   rendering the play shown there (Auto's too, also by the replay overlay's Export button and F3 while watching, mania's F3 speed key excepted), and on the fail menu (with its "Press F3 to render replay" line) rendering the failed play: refused /
 //!   ignored, the line not shown (game binary, `export`, `rank`, `play`, `pause`); so is the Power Saving frame rate cap while an

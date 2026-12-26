@@ -4,6 +4,8 @@ pub mod addons;
 pub mod export;
 pub mod beatmap_source;
 pub mod lazer_intro;
+#[cfg(not(any(target_os = "wasi", target_os = "android", target_os = "cafe")))]
+pub mod install_download;
 use super::options;
 
 /// osmium's hit object brightness (Options > Gameplay, 0-100 % on the screen's own brightness scale; 0 = off; LEGACY=1: off): the light
