@@ -16,7 +16,7 @@ impl Direct {
 
     /// How far the panel is in (0: off the right edge, 1: in place).
     fn nxui_in(&self, now: f64) -> f32 {
-        match self.nxui_out { Some(t) => 1.0 - out_quint((now - t) / SWITCH_MS), None => out_quint((now - self.since) / SWITCH_MS) }
+        match self.nxui_out { Some(t) => 1.0 - out_quint((now - t) / SWITCH_MS), None => out_quint((now - self.nxui_at) / SWITCH_MS) }
     }
 
     /// The width of the screen's left side the panel leaves free: what Options' panel covers (so the two cover the screen between
@@ -24,7 +24,7 @@ impl Direct {
     pub(super) fn nxui_off(&self, w: f32, h: f32) -> f32 { if self.nxui_behind.is_some() { (314.0f32.min(w / h * 480.0 - 510.0)).max(0.0) * h / 480.0 } else { 0.0 } }
 
     /// In place of the background image: the title screen as it draws itself this frame, darkened to half as the panel comes in,
-    /// then the panel's backing, `width` wide and still at the screen's left (what's behind it blurred, under black at 0.4). The
+    /// then the panel's backing with the osu!direct tab on its edge, `width` wide and still at the screen's left (what's behind it blurred, under black at 0.4). The
     /// panel's first command; None: not a panel.
     pub(super) fn nxui_backing(&self, cv: &mut Canvas, width: f32, now: f64) -> Option<usize> {
         let behind = self.nxui_behind.as_ref()?;
@@ -34,6 +34,8 @@ impl Direct {
         let from = cv.cmds.len();
         crate::extras::nxui::blur_behind(cv, [0.0, 0.0, width, h], 1.0);
         cv.rect(0.0, 0.0, width, h, [0.0; 3], 0.4, false);
+        // the title screen's osu!direct tab, where that screen has it when the panel is in: it comes out with the panel, on its edge
+        if let Some(t) = &self.nxui_tab { Self::sprite(cv, t, (-(t.img.w as f32 / t.scale as f32 * 0.625 * h / 480.0) / 2.0, h / 2.0), 1.0, WHITE, 1.0) }
         Some(from)
     }
 
@@ -63,6 +65,9 @@ mod tests {
         assert!(!d.nxui_leave(100.0));
         d.nxui_behind = Some(vec![]);
         assert_eq!((d.nxui_in(0.0), d.nxui_in(SWITCH_MS)), (0.0, 1.0));
+        // the search box getting its focus back (the chat closing) doesn't slide it in again
+        d.since = 900.0;
+        assert_eq!(d.nxui_in(950.0), 1.0);
         assert!(d.nxui_leave(1000.0) && !d.nxui_left(1000.0 + SWITCH_MS / 2.0));
         assert!(d.nxui_in(1100.0) < 1.0 && d.nxui_left(1000.0 + SWITCH_MS));
         // it leaves Options' width free at the left, and a click there goes back

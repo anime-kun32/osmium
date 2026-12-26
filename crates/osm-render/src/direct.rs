@@ -234,6 +234,10 @@ pub struct Direct {
     /// NXUI: the title screen as it draws itself this frame (set by the caller: osu!direct is then a panel over it), and when the
     /// panel started sliding out
     pub nxui_behind: Option<Vec<Cmd>>, nxui_out: Option<f64>,
+    /// NXUI: when the panel started sliding in (`since` starts over whenever the search box gets its focus back)
+    nxui_at: f64,
+    /// NXUI: the title screen's osu!direct tab (`menu-osudirect`), which the panel carries on its left edge
+    nxui_tab: Option<Sp>,
 }
 
 impl Direct {
@@ -262,7 +266,7 @@ impl Direct {
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
             btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
-            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false, online: available(), nxui_behind: None, nxui_out: None }
+            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false, online: available(), nxui_behind: None, nxui_out: None, nxui_at: now, nxui_tab: get("menu-osudirect") }
     }
 
     /// The installs maps can be imported from (the osu!direct / Import tabs show when there is one).

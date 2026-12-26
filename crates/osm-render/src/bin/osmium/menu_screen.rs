@@ -554,7 +554,10 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             let mut behind = |size: (usize, usize), mouse: (f32, f32)| {
                 let now = t0.elapsed().as_secs_f64() * 1000.0;
                 m.update(now, mouse, 0, &[], size, &menu::Audio { track: track.as_ref(), song_ms: resume.unwrap_or(0.0), playing: false, level }, true);
+                // (the panel carries the osu!direct tab on its edge)
+                m.nxui_no_tab = true;
                 let mut cv = m.draw(now, size, &ctx.sprites());
+                m.nxui_no_tab = false;
                 if let Some(c) = cv.cursor { cv.cmds.truncate(c) }
                 cv.cmds
             };
