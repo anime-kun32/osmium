@@ -2132,7 +2132,7 @@ impl Chat {
         let dy = self.dy(now);
         // the users panel's background and header
         if ua > 0.0 {
-            crate::extras::nxux::blur_behind(cv, [0.0, 0.0, crate::width_scaled(vw) * r, 320.0 * r], ua);
+            crate::extras::nxui::blur_behind(cv, [0.0, 0.0, crate::width_scaled(vw) * r, 320.0 * r], ua);
             rect(cv, (0.0, 0.0, crate::width_scaled(vw), 320.0), [0; 3], 210.0 / 255.0 * ua);
             self.text(cv, "osu!Bancho", 30.0, 0, true, (0.0, 0.0), (0.0, 0.0), WHITE, ua, None);
             let head = if self.total > 0 || self.resort_at > 0.0 { self.l("ChatEngine_UsersConnected").replace("{0}", &bancho::grouped(self.total as i64)) } else { self.l("BanchoClient_Connecting") };
@@ -2140,7 +2140,7 @@ impl Chat {
         }
         // the chat's background, tab strip, tabs, send line
         if ba > 0.0 {
-            crate::extras::nxux::blur_behind(cv, [0.0, (320.0 + dy) * r, crate::width_scaled(vw) * r, (320.0 + dy + HEIGHT) * r], ba);
+            crate::extras::nxui::blur_behind(cv, [0.0, (320.0 + dy) * r, crate::width_scaled(vw) * r, (320.0 + dy + HEIGHT) * r], ba);
             rect(cv, (0.0, 320.0 + dy, crate::width_scaled(vw), HEIGHT), [0; 3], 210.0 / 255.0 * ba);
             rect(cv, (0.0, 320.0 + dy, crate::width_scaled(vw), 22.0 * 0.625), [200; 3], 50.0 / 255.0 * ba);
             self.draw_tabs(cv, now, vw, ba, dy);

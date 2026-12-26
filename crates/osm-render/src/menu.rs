@@ -7,13 +7,13 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::{judge::Input, Beatmap};
 use std::{path::{Path, PathBuf}, sync::Arc};
 
-// osmium's NXUX interface: its title screen parts
+// osmium's NXUI interface: its title screen parts
 #[path = "extras/menu.rs"]
 mod extras;
 use extras::{logo_outline, outline_at};
-#[path = "extras/nxux/menu.rs"]
-mod nxux;
-use nxux::turned;
+#[path = "extras/nxui/menu.rs"]
+mod nxui;
+use nxui::turned;
 
 pub const BARS: usize = 1024;
 const IDLE_MS: f64 = 6000.0;
@@ -434,7 +434,7 @@ impl UserPanel {
 /// Fade from `a0` to 1 (visible) or 0 (hidden) over `fade`, slide from `dx0` to `dx1` over `slide`; like pSprite's FadeIn/FadeOut
 /// and MoveTo, both start from wherever the button was when the change happened. The fade starts `lead` ms (one frame) early.
 #[derive(Clone, Copy, Default)]
-struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, dx0: f32, dx1: f32, /// NXUX: no slide; it turns in from
+struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, dx0: f32, dx1: f32, /// NXUI: no slide; it turns in from
     /// behind the logo instead (`turn`)
     elastic: bool }
 
@@ -449,22 +449,22 @@ impl Hover {
         if let Some(f) = self.frozen { return f.0 }
         let t = (now - self.since) as f32;
         if self.on { self.x0 + (20.0 - self.x0) * out_elastic(t / 580.0) }
-        // (NXUX: smoother, OutQuint over 500 ms)
-        else if crate::extras::nxux::on() { self.x0 * (1.0 - out_quint(t / 500.0)) } else { self.x0 * (1.0 - out_cubic(t / 400.0)) }
+        // (NXUI: smoother, OutQuint over 500 ms)
+        else if crate::extras::nxui::on() { self.x0 * (1.0 - out_quint(t / 500.0)) } else { self.x0 * (1.0 - out_cubic(t / 400.0)) }
     }
     fn over_a(&self, now: f64) -> f32 {
         if let Some(f) = self.frozen { return f.1 }
         let t = (now - self.since) as f32;
         if self.on { self.a0 + (1.0 - self.a0) * (t / 30.0).clamp(0.0, 1.0) }
-        // (NXUX: on the slide back's OutQuint, so the glow drops off as the button settles)
-        else if crate::extras::nxux::on() { self.a0 * (1.0 - out_quint(t / 500.0)) } else { self.a0 * (1.0 - (t / 500.0).clamp(0.0, 1.0)) }
+        // (NXUI: on the slide back's OutQuint, so the glow drops off as the button settles)
+        else if crate::extras::nxui::on() { self.a0 * (1.0 - out_quint(t / 500.0)) } else { self.a0 * (1.0 - (t / 500.0).clamp(0.0, 1.0)) }
     }
     fn set(&mut self, on: bool, now: f64) { if on != self.on && self.frozen.is_none() { *self = Hover { on, since: now, x0: self.dx(now), a0: self.over_a(now), frozen: None } } }
 }
 
 /// Easing 7 (OutCubic) and 25 (OutElastic, period 0.3), t in 0..1.
 fn out_cubic(t: f32) -> f32 { let t = t.clamp(0.0, 1.0) - 1.0; t * t * t + 1.0 }
-/// OutQuint (osmium's NXUX: the cookie's slide and the buttons' hover-lost)
+/// OutQuint (osmium's NXUI: the cookie's slide and the buttons' hover-lost)
 fn out_quint(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(5) }
 fn out_elastic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -955,7 +955,7 @@ impl Menu {
         if on { a0 + (1.0 - a0) * f } else { a0 * (1.0 - f) }
     }
 
-    /// `keep_beat` (NXUX's switch back from song select, which kept it running): the cookie's beat/level state and shockwaves go on.
+    /// `keep_beat` (NXUI's switch back from song select, which kept it running): the cookie's beat/level state and shockwaves go on.
     pub fn reenter(&mut self, now: f64, keep_beat: bool) {
         // the background manager's darkness goes on from the screen before
         self.bg_dark = crate::bg_darkness();
@@ -992,8 +992,8 @@ impl Menu {
 
     fn logo_x_at(&self, now: f64) -> f32 {
         let (from, to, t0, dur) = self.logo_x;
-        // (NXUX: its own curves)
-        if crate::extras::nxux::on() && dur > 1.0 { return self.nxux_logo_x(from, to, t0, dur, now) }
+        // (NXUI: its own curves)
+        if crate::extras::nxui::on() && dur > 1.0 { return self.nxui_logo_x(from, to, t0, dur, now) }
         tw(from, to, t0, dur, now)
     }
 
@@ -1003,7 +1003,7 @@ impl Menu {
             let (a0, dx) = self.btn_vis(i, now);
             let on = self.sp.buttons[i].1 == self.tier;
             // the new tier snaps back and slides in; the others stop moving and fade out from where they are
-            if on && !self.idle { self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::extras::nxux::on() { 0.0 } else { 80.0 }, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0, elastic: crate::extras::nxux::on() } }
+            if on && !self.idle { self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::extras::nxui::on() { 0.0 } else { 80.0 }, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0, elastic: crate::extras::nxui::on() } }
             else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, lead, slide: 0.0, a0, dx0: dx, dx1: dx, elastic: false } }
         }
     }
@@ -1029,8 +1029,8 @@ impl Menu {
             for i in 0..self.btn.len() {
                 if self.sp.buttons[i].1 != self.tier { continue }
                 let a0 = self.btn_vis(i, now).0;
-                // (NXUX: no fade, the turn brings them in)
-                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::extras::nxux::on() { 0.0 } else { 350.0 }, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::extras::nxux::on() };
+                // (NXUI: no fade, the turn brings them in)
+                self.btn[i] = Btn { vis: true, since: self.appear_at(i, now), fade: if crate::extras::nxui::on() { 0.0 } else { 350.0 }, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0, elastic: crate::extras::nxui::on() };
             }
         }
     }
@@ -1444,8 +1444,8 @@ impl Menu {
         let bg = &self.sp.bg;
         // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered (before its gate: offset 0, scale 1)
         let (bpar, bs) = match self.bg_parallax(now, self.prev_mouse, (w, h)) { Some(p) => (p, 1.01), None => ((0.0, 0.0), 1.0) };
-        // (NXUX: enlarged a little more, see `nxux::bg_zoom`)
-        let bs = bs * crate::extras::nxux::bg_zoom(w as f32, h as f32);
+        // (NXUI: enlarged a little more, see `nxui::bg_zoom`)
+        let bs = bs * crate::extras::nxui::bg_zoom(w as f32, h as f32);
         // Triangles Reloaded: pinched (a reverse fisheye) as the logo hits
         let pinch = self.flash_ms(now).filter(|&t| self.reloaded() && crate::extras::intro_triangles::bg_pinch(t) > 0.0);
         // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
@@ -1601,8 +1601,8 @@ impl Menu {
         cv.ui = layer..layer;
         // WidthScaled × 54 white pixels (past the right edge by under a unit)
         let bw = crate::width_scaled(w as f32 / ratio) * ratio;
-        if crate::extras::nxux::on() {
-            self.nxux_bars(&mut cv, bw, h as f32, ratio, bar_a);
+        if crate::extras::nxui::on() {
+            self.nxui_bars(&mut cv, bw, h as f32, ratio, bar_a);
         } else {
             cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
             cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
@@ -1849,7 +1849,7 @@ impl Menu {
         }
         // logo (the shockwaves are in the back layer, see `draw`)
         let logo_a = self.logo_a.max(0.0);
-        let rot = self.rot + self.nxux_lean(now);
+        let rot = self.rot + self.nxui_lean(now);
         blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, rot, (255, 255, 255), logo_a);
         self.floating.draw(cv, &self.sp.face, lcx, lcy, ratio, 0.625 * logo_s, rot, logo_a);
         // ghost logo (second `menu-osu`, depth 0.981 above the logo): fades out and grows as the beat value v rises,

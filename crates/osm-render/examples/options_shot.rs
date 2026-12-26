@@ -1,6 +1,6 @@
 // dev aid: render the options panel headless in a language (downloads `Localisation/<lang>.txt` into the install if missing), 1 s after it opened.
 // usage: options_shot <install> <w> <h> <out.ppm> [lang]  (OSM_LOGIN_ONLY=1: the sign-in panel shown after the intro;
-// OSM_SEARCH=<text>: typed into the search box; OSM_NXUX=1: NXUX on, over stripes to show its blur; OSM_AT, OSM_WHEEL below)
+// OSM_SEARCH=<text>: typed into the search box; OSM_NXUI=1: NXUI on, over stripes to show its blur; OSM_AT, OSM_WHEEL below)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{draw::Canvas, options::{In, Options}};
 fn main() {
@@ -11,7 +11,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let mut o = Options::new(inst, &skin, &b);
-    if std::env::var_os("OSM_NXUX").is_some() { osm_render::extras::nxux::set(true) }
+    if std::env::var_os("OSM_NXUI").is_some() { osm_render::extras::nxui::set(true) }
     o.cfg.set("Language", a.get(4).cloned().unwrap_or("en".into()));
     let i = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false };
     // wait for a download
@@ -30,7 +30,7 @@ fn main() {
     let mut close: f64 = std::env::var("OSM_CLOSE").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
     while t <= at { if t >= close { o.set_open(false, t); close = f64::MAX } let mouse = if t >= collapse { (w as f32 * 0.9, h as f32 * 0.5) } else { mouse }; o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, mouse, wheel: if t == 400.0 { wheel } else { 0.0 }, ..i }, (w, h)); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
-    if std::env::var_os("OSM_NXUX").is_some() {
+    if std::env::var_os("OSM_NXUI").is_some() {
         o.cfg.set("VolumeMusic", "50".into());
         // the screen's background image: stripes; a white box is what the screen draws over it
         let rgba = (0..w * h).flat_map(|i| if i % w % 40 < 20 { [255, 200, 60, 255] } else { [64, 96, 128, 255] }).collect();

@@ -83,9 +83,9 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
-    // on to song select: faded to black (stable), or (NXUX) at once, song select animating in from what the menu shows now
-    let to_select = |m: &menu::Menu, now: f64, size: (usize, usize)| if osm_render::extras::nxux::on() {
-        *ctx.nxux_hand.borrow_mut() = Some(m.handoff(now, size, &ctx.sprites()));
+    // on to song select: faded to black (stable), or (NXUI) at once, song select animating in from what the menu shows now
+    let to_select = |m: &menu::Menu, now: f64, size: (usize, usize)| if osm_render::extras::nxui::on() {
+        *ctx.nxui_hand.borrow_mut() = Some(m.handoff(now, size, &ctx.sprites()));
         ctx.cut();
     } else { ctx.fade_out(false) };
     m.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
@@ -261,16 +261,16 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         // back from a play: straight on to song select (stable's Player changes to SelectPlay itself), the menu doesn't run
         if !std::mem::take(&mut straight_to_select) {
             let dropped = win.take_dropped();
-            // NXUX: song select loads now, so opening it doesn't hitch
-            if osm_render::extras::nxux::on() {
+            // NXUI: song select loads now, so opening it doesn't hitch
+            if osm_render::extras::nxui::on() {
                 ctx.preload_select_now();
                 // (and the playing map's background, so the switch slides straight into it)
                 if let Some((t, b)) = track.as_ref().and_then(|t| Some((t, t.bm.background.as_ref()?))) {
                     let dir = t.path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
                     let want = dir.join(b);
-                    if ctx.nxux_bg.borrow().as_ref().is_none_or(|l| l.0 != want) {
+                    if ctx.nxui_bg.borrow().as_ref().is_none_or(|l| l.0 != want) {
                         let p = want.clone();
-                        *ctx.nxux_bg.borrow_mut() = Some((want, std::thread::spawn(move || osm_render::select::load_background(Some(&dir), &p))));
+                        *ctx.nxui_bg.borrow_mut() = Some((want, std::thread::spawn(move || osm_render::select::load_background(Some(&dir), &p))));
                     }
                 }
             }
@@ -370,7 +370,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             use osm_render::music::Music;
             match action {
                 // Solo: song select once the screen faded to black
-                // (NXUX: at once, song select animating in over the menu instead)
+                // (NXUI: at once, song select animating in over the menu instead)
                 menu::Action::Solo => to_select(&m, now, win.get_size()),
                 // stable's SelectEdit: song select whose pick opens the editor
                 menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
@@ -578,14 +578,14 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                 }
                 // An empty library also goes through the import (it picks up finished downloads)
                 if ctx.import_pending.get() || ctx.import_job.borrow().is_some() || ctx.sets.borrow().iter().all(Vec::is_empty) { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
-                // NXUX: song select opened without the switch (after a play, a ranking, ...): it still goes back to this screen, which may
+                // NXUI: song select opened without the switch (after a play, a ranking, ...): it still goes back to this screen, which may
                 // not have run a frame yet
-                if osm_render::extras::nxux::on() && !ctx.edit_select.get() && ctx.nxux_hand.borrow().is_none() {
+                if osm_render::extras::nxui::on() && !ctx.edit_select.get() && ctx.nxui_hand.borrow().is_none() {
                     { let o = ctx.opts.borrow(); (m.parallax_on, m.snow_on) = (o.cfg.bool("MenuParallax", true), o.cfg.bool("MenuSnow", false)) }
                     m.connected = ctx.online.borrow().connected;
-                    *ctx.nxux_hand.borrow_mut() = Some(m.handoff(t0.elapsed().as_secs_f64() * 1000.0, win.get_size(), &ctx.sprites()));
+                    *ctx.nxui_hand.borrow_mut() = Some(m.handoff(t0.elapsed().as_secs_f64() * 1000.0, win.get_size(), &ctx.sprites()));
                 }
-                // NXUX: going back, song select shows this screen's cookie extras live: the menu runs on (as it will be when back, without
+                // NXUI: going back, song select shows this screen's cookie extras live: the menu runs on (as it will be when back, without
                 // input) and hands them over each frame
                 let mut back_started = false;
                 let mut live = |now: f64, size: (usize, usize), mouse: (f32, f32), audio: &menu::Audio| {
@@ -619,13 +619,13 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = ctx.menu_maps(); n_maps.set(count_maps()); set_info(&mut m) }
             reskin_stale(&mut m, &mut menu_skin);
             let seamless = ctx.seamless.get();
-            // (NXUX's switch back already did, and has run it since)
-            if seamless { m.nxux_resume() } else { m.reenter(t0.elapsed().as_secs_f64() * 1000.0, false) }
+            // (NXUI's switch back already did, and has run it since)
+            if seamless { m.nxui_resume() } else { m.reenter(t0.elapsed().as_secs_f64() * 1000.0, false) }
             banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
             if !seamless { next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0) }
             ctx.fade_in(win);
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
-            // (NXUX's switch back already started it)
+            // (NXUI's switch back already started it)
             if let (Some(t), false) = (&track, seamless) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
             // Back: the menu continues with whatever the song select left playing
             if let Some(t) = &track { idx = maps.iter().position(|e| e.path == t.path).unwrap_or(idx) }

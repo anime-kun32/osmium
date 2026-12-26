@@ -13,8 +13,8 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: h >= 800 };
     let sprites = Sprites::load(&skin).unwrap();
-    // OSM_NXUX=1: NXUX on
-    if std::env::var_os("OSM_NXUX").is_some() { osm_render::extras::nxux::set(true) }
+    // OSM_NXUI=1: NXUI on
+    if std::env::var_os("OSM_NXUI").is_some() { osm_render::extras::nxui::set(true) }
     let ms: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1000.0);
     // OSM_ME=name,pp,acc,rank,total score: a signed-in user for the panel (OSM_PRIVILEGES=<bits>: 2 the bat, 4 the supporter heart)
     if let Ok(v) = std::env::var("OSM_ME") {

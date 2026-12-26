@@ -85,8 +85,8 @@ pub(super) fn special_section(t: &mut Tree, cfg: &Cfg, skins: &[String]) {
     t.section("Special", 0xf005, "star");
     // (stable's section order: Graphics, Main menu, Gameplay, Skin)
     t.sub("Options_TabGraphics", &[], false);
-    // osmium's own: the NXUX interface refresh (`nxux`)
-    t.check_lit("NXUX", "Enables NXUX, osmium!'s refreshed interface.", "Nxux", false);
+    // osmium's own: the NXUI interface refresh (`nxui`)
+    t.check_lit("NXUI", "Enables NXUI, osmium!'s refreshed interface.", "Nxui", false);
     // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
     t.check_lit("HDR output", "Lets bright effects (hit lighting, flashes, glows) shine past SDR white on HDR screens.\nosmium! needs to restart in order for this change to take effect.", "HdrOutput", true);
     t.sub("Options_Graphics_Menu", &[], false);

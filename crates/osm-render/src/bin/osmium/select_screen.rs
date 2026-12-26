@@ -3,8 +3,8 @@ use super::*;
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osm_audio::Engine>, paused: &mut bool, loader: &mut Loader, random: bool,
-    // NXUX: the title screen's cookie extras as it draws them now (going back to it)
-    live: &mut dyn FnMut(f64, (usize, usize), (f32, f32), &menu::Audio) -> Option<osm_render::extras::nxux::Handoff>) -> Option<PathBuf> {
+    // NXUI: the title screen's cookie extras as it draws them now (going back to it)
+    live: &mut dyn FnMut(f64, (usize, usize), (f32, f32), &menu::Audio) -> Option<osm_render::extras::nxui::Handoff>) -> Option<PathBuf> {
     close_options(ctx);
     // (stable's mode change resets the window title)
     win.set_title("osu!");
@@ -84,13 +84,13 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     }
     // OSM_PROFILE=1 (or =<ms>): print the frames slower than 25 ms (or <ms>) with where the time went (stderr)
     let profile = std::env::var("OSM_PROFILE").ok().map(|v| Duration::from_secs_f64(v.parse::<f64>().ok().filter(|&ms| ms > 1.0).unwrap_or(25.0) / 1000.0));
-    // NXUX: straight from the title screen, song select animates in over what it showed; Back always animates out to it
-    if osm_render::extras::nxux::on() {
-        sel.nxux_intro = ctx.seamless.get();
-        sel.nxux_from = ctx.nxux_hand.take();
+    // NXUI: straight from the title screen, song select animates in over what it showed; Back always animates out to it
+    if osm_render::extras::nxui::on() {
+        sel.nxui_intro = ctx.seamless.get();
+        sel.nxui_from = ctx.nxui_hand.take();
         // the background the title screen loaded (kept for next time if it isn't done yet)
-        if ctx.nxux_bg.borrow().as_ref().is_some_and(|l| l.1.is_finished()) {
-            if let Some((p, l)) = ctx.nxux_bg.take() { if let Ok(img) = l.join() { sel.nxux_preloaded(p, img) } }
+        if ctx.nxui_bg.borrow().as_ref().is_some_and(|l| l.1.is_finished()) {
+            if let Some((p, l)) = ctx.nxui_bg.take() { if let Ok(img) = l.join() { sel.nxui_preloaded(p, img) } }
         }
     }
     ctx.fade_in(win);
@@ -222,12 +222,12 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
             }
         }
         sel.outside = !win.mouse_inside();
-        // NXUX: the bottom bar's buttons stay in use with the mods panel up; clicking one closes it (Back and Mods do only that)
+        // NXUI: the bottom bar's buttons stay in use with the mods panel up; clicking one closes it (Back and Mods do only that)
         let panel_now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-        sel.nxux_drop = ctx.mod_select.borrow().nxux_up(panel_now);
-        let on_bar = ctx.bar_free.get() && leaving.is_none() && sel.nxux_on_bar(win.get_mouse_pos(), (w, h));
-        let dismiss = on_bar && sel.nxux_pressed(win.mouse_buttons());
-        if dismiss { ctx.mod_select.borrow_mut().nxux_dismiss(panel_now) }
+        sel.nxui_drop = ctx.mod_select.borrow().nxui_up(panel_now);
+        let on_bar = ctx.bar_free.get() && leaving.is_none() && sel.nxui_on_bar(win.get_mouse_pos(), (w, h));
+        let dismiss = on_bar && sel.nxui_pressed(win.mouse_buttons());
+        if dismiss { ctx.mod_select.borrow_mut().nxui_dismiss(panel_now) }
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse && !on_bar || sel.no_maps);
         let action = if dismiss && matches!(action, Action::Back | Action::Mods) { Action::None } else { action };
         if let Some((token, query)) = sel.score_request.take() { ctx.send_scores_request(token, &query) }
@@ -409,7 +409,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
                 ctx.fade.set((v, Fade::Idle, ft));
                 sel.start_play(now); break Some(p)
             }
-            Action::Back => { ctx.edit_select.set(false); leaving = Some(None); if !sel.nxux_leave(now) { ctx.fade_out(false) } }
+            Action::Back => { ctx.edit_select.set(false); leaving = Some(None); if !sel.nxui_leave(now) { ctx.fade_out(false) } }
             Action::Score(k) if leaving.is_none() => { score_view = Some(k); leaving = Some(None); ctx.fade_out(false) }
             Action::ScoreMenu(k) => if let Some(sc) = sel.score(k).cloned() {
                 use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
@@ -424,7 +424,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
             if now - *t >= 2500.0 && !std::mem::replace(opened, true) { open_url(&format!("{}/?p=beatmaplist", osm_render::bancho::web("osu"))) }
             if now - *t >= 5000.0 && leaving.is_none() { leaving = Some(None); ctx.fade_out(false) }
         }
-        if sel.nxux_left(now) && !ctx.faded() { ctx.cut() }
+        if sel.nxui_left(now) && !ctx.faded() { ctx.cut() }
         if ctx.faded() {
             // the score's ranking; back from it, song select starts over (the caller runs it again)
             if let Some(k) = score_view.take() {
@@ -459,9 +459,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         { let b = ctx.builtin; if let Some(p) = ctx.reskin_bg(move |s| SongSelect::load_skin(s, b)) { sel.apply_skin(p) } }
         // ctx.t0 clock -> this screen's t0 clock (NaN stays NaN)
         sel.exit_at = ctx.exit_at.get() - t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
-        if sel.nxux_going_back() {
+        if sel.nxui_going_back() {
             let audio = menu::Audio { track: track.as_ref(), song_ms: engine.as_ref().map_or(0.0, |e| e.song_time()), playing: engine.is_some() && !*paused, level: (ctx.music_k.get() / 100.0) as f32 };
-            sel.nxux_live = live(now, (w, h), win.get_mouse_pos(), &audio);
+            sel.nxui_live = live(now, (w, h), win.get_mouse_pos(), &audio);
         }
         let cv = sel.draw(now, (w, h), &ctx.sprites());
         // missing panel thumbnails (stable's web sprite: b.ppy.sh/thumb/<set>l.jpg into Data/bt); renamed into place so a partial file is never read

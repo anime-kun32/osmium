@@ -168,7 +168,7 @@ impl Ctx<'_> {
             for (k, on) in ms.take_addon_toggles() { o.cfg.set(&k, if on { "1" } else { "0" }.into()); osm_render::extras::addons::set_mod_on(&k, on) }
             if let Some((dt, ht)) = ms.rates.filter(|_| ms.rates != before) { o.cfg.set("RateDoubleTime", format!("{dt:.2}")); o.cfg.set("RateHalfTime", format!("{ht:.2}")) }
         }
-        let mods_only = ms_open && osm_render::extras::nxux::on() && !(was_open || self.dialogs.borrow().active() || kb_open || ml_open || cd_open || ac_open || ip_open || o.is_open());
+        let mods_only = ms_open && osm_render::extras::nxui::on() && !(was_open || self.dialogs.borrow().active() || kb_open || ml_open || cd_open || ac_open || ip_open || o.is_open());
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open || ip_open;
         // the chat (its own input layer over the screens and the options panel; the channel list takes everything, like a dialog)
         let (chat_keys, chat_mouse, chat_wheel, chat_in_bounds, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, to_volume, &mut o, &pitched);
@@ -230,7 +230,7 @@ impl Ctx<'_> {
         // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): below 100 % the objects dimmed; past it, as far as gameplay
         // has the screen raised by now (`game`, eased by `brightness`), the frame drawn at 1/that of the light and the objects at full
         // osmium's instafade (off with LEGACY=1)
-        osm_render::extras::nxux::set(o.cfg.bool("Nxux", false));
+        osm_render::extras::nxui::set(o.cfg.bool("Nxui", false));
         osm_render::skinned::set_instafade(osm_render::extras::enabled() && o.cfg.bool("Instafade", false));
         let lift = osm_render::extras::brightness::lift();
         let k = self.object_k.get();
@@ -556,8 +556,8 @@ impl Ctx<'_> {
         drop(rs);
         // watching in Play (replay / Auto): stable draws the trail and cursor right after the screen, under every overlay below
         if play && watching { cv.cursor = None }
-        // (NXUX: the mods panel closing as its "+" opens Options slides down under it)
-        let mods_under = osm_render::extras::nxux::on() && o.is_open() && !self.mod_select.borrow().active();
+        // (NXUI: the mods panel closing as its "+" opens Options slides down under it)
+        let mods_under = osm_render::extras::nxui::on() && o.is_open() && !self.mod_select.borrow().active();
         if mods_under { self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get()) }
         o.draw(&mut cv, now);
         {

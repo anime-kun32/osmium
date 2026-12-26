@@ -30,7 +30,7 @@ impl ModSelect {
 
     /// The speed slider's line: (x, centre y, length) in virtual units, label and line centred together under the options.
     pub(super) fn speed_bar(&mut self, y0: f32, vw: f32, h: usize, label: &str) -> (f32, f32, f32) {
-        if let Some(b) = Self::nxux_speed_bar(y0, vw) { return b }
+        if let Some(b) = Self::nxui_speed_bar(y0, vw) { return b }
         let lw = self.img(label, 12.0, h, None).map_or(0.0, |t| t.w as f32 / (h as f32 / 480.0));
         // (with add-on rows: kept on screen, still under the options)
         let y = if self.addon.is_empty() { y0 + 305.0 } else { (y0 + 305.0 + self.addon_shift()).min(454.0).max(y0 + 284.0 + self.addon_shift()) };

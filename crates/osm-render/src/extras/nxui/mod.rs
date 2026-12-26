@@ -1,4 +1,4 @@
-//! NXUX, osmium's interface refresh (Options > Special > Graphics > "NXUX", cfg Nxux, off by default; never with `LEGACY=1`).
+//! NXUI, osmium's interface refresh (Options > Special > Graphics > "NXUI", cfg Nxui, off by default; never with `LEGACY=1`).
 //! So far: the chat and the Options header blur what's behind them (the Options column is see-through); Options' sliders and dropdowns get a reset button at their right end (`options.rs`). What's behind Options turns away a little as it opens.
 use crate::draw::{Canvas, Cmd};
 use osm_assets::Image;
@@ -17,7 +17,7 @@ pub struct Handoff { pub cookie: (f32, f32, f32), pub bg: Option<Arc<Image>>, pu
     pub items: Vec<crate::draw::Cmd> }
 
 /// How much the title screen's and song select's backgrounds are enlarged, always (as lazer's: 1 + 2 x 50 / width, 50 of a 768-high
-/// screen), so the switch's 50-unit slide never shows an edge and nothing changes size when it starts or ends. 1 without NXUX.
+/// screen), so the switch's 50-unit slide never shows an edge and nothing changes size when it starts or ends. 1 without NXUI.
 pub fn bg_zoom(w: f32, h: f32) -> f32 { if on() { 1.0 + 2.0 * 50.0 * h / 768.0 / w } else { 1.0 } }
 
 /// `t` (0..1) on OutQuint.

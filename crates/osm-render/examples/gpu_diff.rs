@@ -16,15 +16,15 @@ fn main() {
     if let Some((m, r)) = std::env::var("OSM_BLOOM").ok().and_then(|v| { let (m, r) = v.split_once(',')?; Some((m.parse().ok()?, r.parse().ok()?)) }) {
         cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: m, alpha: 1.0, redtint: r, additive: false });
     }
-    // OSM_BLUR=<sigma>: append a blur clipped to the frame's left third (NXUX's panel backdrop)
+    // OSM_BLUR=<sigma>: append a blur clipped to the frame's left third (NXUI's panel backdrop)
     if let Some(s) = std::env::var("OSM_BLUR").ok().and_then(|v| v.parse::<f32>().ok()) {
         use osm_render::draw::Cmd;
         cv.cmds.extend([Cmd::Clip(Some([0.0, 0.0, w as f32 / 3.0, h as f32])), Cmd::Blur(s, 1.0), Cmd::Clip(None)]);
     }
-    // OSM_PUSH=<open 0..1>: NXUX's screen behind Options, pushed aside and darkened
+    // OSM_PUSH=<open 0..1>: NXUI's screen behind Options, pushed aside and darkened
     if let Some(o) = std::env::var("OSM_PUSH").ok().and_then(|v| v.parse::<f32>().ok()) {
-        osm_render::extras::nxux::set(true);
-        osm_render::extras::nxux::push_behind(&mut cv, 20.0 * o, 0.5 * o);
+        osm_render::extras::nxui::set(true);
+        osm_render::extras::nxui::push_behind(&mut cv, 20.0 * o, 0.5 * o);
     }
     let mut win = Window::new("gpu_diff", w, h, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), std::env::var_os("OSM_HDR").is_some(), &builtin).expect("window");
     let (gw, gh) = win.get_size();

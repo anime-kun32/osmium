@@ -23,15 +23,15 @@ fn main() {
     // optional: press → (next set) at this ms (OSM_SEL_KEY=F2: Random instead)
     let next_at: f64 = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(-1.0);
     let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
-    // OSM_NXUX=1: NXUX, entered straight from the title screen (a striped background, the cookie in the middle); OSM_NXUX_LEAVE=<ms>:
+    // OSM_NXUI=1: NXUI, entered straight from the title screen (a striped background, the cookie in the middle); OSM_NXUI_LEAVE=<ms>:
     // shot that long into the switch back
-    if std::env::var_os("OSM_NXUX").is_some() {
-        osm_render::extras::nxux::set(true);
+    if std::env::var_os("OSM_NXUI").is_some() {
+        osm_render::extras::nxui::set(true);
         let px: Vec<u8> = (0..640 * 360).flat_map(|i| if (i % 640 / 40 + i / 640 / 40) % 2 == 0 { [200, 60, 120, 255] } else { [40, 40, 90, 255] }).collect();
         let img = std::sync::Arc::new(osm_assets::Image { w: 640, h: 360, rgba: px });
-        s.nxux_from = Some(osm_render::extras::nxux::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![], parallax: true, items: vec![] });
-        // (OSM_NXUX=play: song select opened after a play, not from the title screen)
-        s.nxux_intro = std::env::var("OSM_NXUX").is_ok_and(|v| v != "play");
+        s.nxui_from = Some(osm_render::extras::nxui::Handoff { cookie: (w as f32 / 2.0, h as f32 / 2.0, 1.05), bg: Some(img), under: vec![], over: vec![], parallax: true, items: vec![] });
+        // (OSM_NXUI=play: song select opened after a play, not from the title screen)
+        s.nxui_intro = std::env::var("OSM_NXUI").is_ok_and(|v| v != "play");
     }
     let mut t = 0.0;
     // draw every frame: thumbnails load after 500 ms on screen; the background decodes on a thread, so give it time before the shot
@@ -40,15 +40,15 @@ fn main() {
     s.draw(t, (w, h), &sprites);
     // OSM_OUTRO=<ms>: Play pressed, shot that long into the outro
     if let Some(d) = std::env::var("OSM_OUTRO").ok().and_then(|v| v.parse::<f64>().ok()) { s.start_play(t); t += d }
-    if let Some(d) = std::env::var("OSM_NXUX_LEAVE").ok().and_then(|v| v.parse::<f64>().ok()) {
-        s.nxux_leave(t);
+    if let Some(d) = std::env::var("OSM_NXUI_LEAVE").ok().and_then(|v| v.parse::<f64>().ok()) {
+        s.nxui_leave(t);
         t += d;
         // a stand-in for the title screen's interface: a white band across the middle (should sit under song select's panels)
         let mut items = osm_render::draw::Canvas::new(w, h, 0);
         items.rect(0.0, h as f32 * 0.45, w as f32, h as f32 * 0.55, [255.0; 3], 1.0, false);
-        s.nxux_live = s.nxux_from.clone().map(|f| osm_render::extras::nxux::Handoff { items: items.cmds, ..f });
+        s.nxui_live = s.nxui_from.clone().map(|f| osm_render::extras::nxui::Handoff { items: items.cmds, ..f });
     }
-    if std::env::var_os("OSM_MODSEL").is_some() { s.nxux_drop = 1.0 }
+    if std::env::var_os("OSM_MODSEL").is_some() { s.nxui_drop = 1.0 }
     let mut cv = s.draw(t, (w, h), &sprites);
     // OSM_MODSEL=<ms>: mod selection over it, that long after it opened
     if let Some(d) = std::env::var("OSM_MODSEL").ok().and_then(|v| v.parse::<f64>().ok()) {

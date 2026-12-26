@@ -1,35 +1,35 @@
-//! osmium's NXUX interface in song select: the switch with the title screen without a fade (the cookie flies between them, the
-//! bars slide, lazer's background move). A child of `select` (only NXUX's own code lives here;
-//! `select.rs` keeps stable's and calls in where NXUX changes it).
+//! osmium's NXUI interface in song select: the switch with the title screen without a fade (the cookie flies between them, the
+//! bars slide, lazer's background move). A child of `select` (only NXUI's own code lives here;
+//! `select.rs` keeps stable's and calls in where NXUI changes it).
 use super::*;
-use crate::extras::nxux::{out_quint, SWITCH_MS};
+use crate::extras::nxui::{out_quint, SWITCH_MS};
 
 /// The background's move during the switch, as lazer's: (x offset of this screen's background, how much it's enlarged: always,
-/// `nxux::bg_zoom`). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left.
+/// `nxui::bg_zoom`). This one comes in from 50 right (of a 768-high screen) as the title screen's slides 50 left.
 impl SongSelect {
     /// A map background the title screen loaded ahead (its key: the map's folder joined with the name it gives).
-    pub fn nxux_preloaded(&mut self, path: PathBuf, img: Option<Arc<Image>>) { self.images.entry(path).or_insert(img); }
+    pub fn nxui_preloaded(&mut self, path: PathBuf, img: Option<Arc<Image>>) { self.images.entry(path).or_insert(img); }
 }
 
 pub(super) fn bg_move(nx: Option<f32>, w: f32, h: f32) -> (f32, f32) {
-    (nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k)), crate::extras::nxux::bg_zoom(w, h))
+    (nx.map_or(0.0, |k| 50.0 * h / 768.0 * (1.0 - k)), crate::extras::nxui::bg_zoom(w, h))
 }
 
 impl SongSelect {
-    /// Back to the title screen, sliding out over `SWITCH_MS` (then `nxux_left`). False: no hand-over to go back to (the caller
+    /// Back to the title screen, sliding out over `SWITCH_MS` (then `nxui_left`). False: no hand-over to go back to (the caller
     /// fades out as stable does).
-    pub fn nxux_leave(&mut self, now: f64) -> bool {
-        if self.nxux_from.is_none() || !crate::extras::nxux::on() { return false }
-        self.nxux_leave.get_or_insert(now);
+    pub fn nxui_leave(&mut self, now: f64) -> bool {
+        if self.nxui_from.is_none() || !crate::extras::nxui::on() { return false }
+        self.nxui_leave.get_or_insert(now);
         true
     }
-    /// Going back to the title screen (the caller hands `nxux_live` over each frame).
-    pub fn nxux_going_back(&self) -> bool { self.nxux_leave.is_some() && self.nxux_from.is_some() && crate::extras::nxux::on() }
-    pub fn nxux_left(&self, now: f64) -> bool { self.nxux_leave.is_some_and(|t| now - t >= SWITCH_MS) }
+    /// Going back to the title screen (the caller hands `nxui_live` over each frame).
+    pub fn nxui_going_back(&self) -> bool { self.nxui_leave.is_some() && self.nxui_from.is_some() && crate::extras::nxui::on() }
+    pub fn nxui_left(&self, now: f64) -> bool { self.nxui_leave.is_some_and(|t| now - t >= SWITCH_MS) }
 
     /// The mouse (window px) is on one of the bottom bar's buttons, the cookie, back button and user panel included: what stays in use
     /// with the mods panel up.
-    pub fn nxux_on_bar(&self, mouse: (f32, f32), (w, h): (usize, usize)) -> bool {
+    pub fn nxui_on_bar(&self, mouse: (f32, f32), (w, h): (usize, usize)) -> bool {
         let r = h as f32 / 480.0;
         let m = (mouse.0 / r, mouse.1 / r);
         let vw = w as f32 / r;
@@ -38,38 +38,38 @@ impl SongSelect {
             || self.user.bounds().is_some_and(|(x, y, bw, bh)| m.0 >= x && m.0 < x + bw && m.1 >= y && m.1 < y + bh)
     }
     /// `buttons` has one not held last frame.
-    pub fn nxux_pressed(&self, buttons: i32) -> bool { buttons & !self.prev_buttons & 3 != 0 }
+    pub fn nxui_pressed(&self, buttons: i32) -> bool { buttons & !self.prev_buttons & 3 != 0 }
 
     /// How far the switch with the title screen is (0: the title screen, 1: song select), while it runs.
-    pub(super) fn nxux_progress(&self, now: f64) -> Option<f32> {
-        if self.nxux_from.is_none() || !crate::extras::nxux::on() { return None }
-        match self.nxux_leave {
+    pub(super) fn nxui_progress(&self, now: f64) -> Option<f32> {
+        if self.nxui_from.is_none() || !crate::extras::nxui::on() { return None }
+        match self.nxui_leave {
             Some(t) => Some(1.0 - out_quint((now - t) / SWITCH_MS)),
-            None if self.nxux_intro => Some(if self.entered.is_nan() { 0.0 } else { out_quint((now - self.entered) / SWITCH_MS) }),
+            None if self.nxui_intro => Some(if self.entered.is_nan() { 0.0 } else { out_quint((now - self.entered) / SWITCH_MS) }),
             None => None,
         }.filter(|&k| k < 1.0)
     }
 
     /// How much of this screen's background darkness is left: gone by the end of the switch back, as the title screen (idle then) has none.
-    pub(super) fn nxux_lit(&self, nx: Option<f32>) -> f32 { nx.filter(|_| self.nxux_leave.is_some()).unwrap_or(1.0) }
+    pub(super) fn nxui_lit(&self, nx: Option<f32>) -> f32 { nx.filter(|_| self.nxui_leave.is_some()).unwrap_or(1.0) }
 
     /// During the switch, the title screen's background (as it handed it over) under this one's, then a layer for this one to fade in on. True: the caller merges that layer at the progress.
     /// `(px, py, ps)`: the background's parallax (offset, zoom), as on both screens in stable; `tint`: its darkness, which both share (stable's background manager).
-    pub(super) fn nxux_under(&self, cv: &mut Canvas, nx: Option<f32>, w: f32, h: f32, (px, py, ps): (f32, f32, f32), tint: [f32; 3]) -> bool {
-        let (Some(k), Some(from)) = (nx, self.nxux_from.as_ref()) else { return false };
+    pub(super) fn nxui_under(&self, cv: &mut Canvas, nx: Option<f32>, w: f32, h: f32, (px, py, ps): (f32, f32, f32), tint: [f32; 3]) -> bool {
+        let (Some(k), Some(from)) = (nx, self.nxui_from.as_ref()) else { return false };
         // (going back: the one it picked as the switch started)
-        let live = self.nxux_live.as_ref().filter(|_| self.nxux_leave.is_some());
+        let live = self.nxui_live.as_ref().filter(|_| self.nxui_leave.is_some());
         let Some(img) = live.unwrap_or(from).bg.clone() else { return false };
         let d = 50.0 * h / 768.0 * k;
-        let s = (w / img.w as f32).max(h / img.h as f32) * ps * crate::extras::nxux::bg_zoom(w, h);
+        let s = (w / img.w as f32).max(h / img.h as f32) * ps * crate::extras::nxui::bg_zoom(w, h);
         cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w / 2.0 - px - d, cy: h / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0, additive: false });
         cv.cmds.push(Cmd::Hold { additive: false });
         true
     }
 
     /// Going back: the title screen's interface (running on behind), under everything here, fading in with the switch.
-    pub(super) fn nxux_items(&self, cv: &mut Canvas, nx: Option<f32>) {
-        let (Some(k), Some(live)) = (nx, self.nxux_live.as_ref().filter(|_| self.nxux_leave.is_some())) else { return };
+    pub(super) fn nxui_items(&self, cv: &mut Canvas, nx: Option<f32>) {
+        let (Some(k), Some(live)) = (nx, self.nxui_live.as_ref().filter(|_| self.nxui_leave.is_some())) else { return };
         cv.cmds.extend(live.items.iter().cloned().map(|mut c| {
             if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } = &mut c { *alpha *= 1.0 - k }
             c
@@ -78,8 +78,8 @@ impl SongSelect {
 
     /// The switch at progress `k`: the bars and everything on them slide in (out) as at play's outro, and the cookie (`cookie`, its
     /// commands) flies between its spot here and the title screen's.
-    pub(super) fn nxux_slide(&self, cv: &mut Canvas, sides: &mut Vec<(usize, f32)>, cookie: std::ops::Range<usize>, k: f32, (w, h): (f32, f32), vw: f32, r: f32) {
-        let Some(from) = self.nxux_from.as_ref() else { return };
+    pub(super) fn nxui_slide(&self, cv: &mut Canvas, sides: &mut Vec<(usize, f32)>, cookie: std::ops::Range<usize>, k: f32, (w, h): (f32, f32), vw: f32, r: f32) {
+        let Some(from) = self.nxui_from.as_ref() else { return };
         let d = 110.0 * (1.0 - k) * r;
         sides.push((cv.cmds.len(), UP));
         for i in 0..sides.len() - 1 {
@@ -91,9 +91,9 @@ impl SongSelect {
         slide(&mut cv.cmds[cookie.clone()], -d, DOWN);
         // going back: to where the title screen (running on behind) draws its cookie this frame, with its live extras; without it, its
         // middle less its parallax, (mouse - centre) / 60
-        let live = self.nxux_live.as_ref().filter(|_| self.nxux_leave.is_some());
+        let live = self.nxui_live.as_ref().filter(|_| self.nxui_leave.is_some());
         let par = self.inputs.last().filter(|_| from.parallax).map_or((0.0, 0.0), |i| ((i.x - w / 2.0) / 60.0, (i.y - h / 2.0) / 60.0));
-        let (tx, ty, ts) = match live { Some(l) => l.cookie, None if self.nxux_leave.is_some() => (w / 2.0 - par.0, h / 2.0 - par.1, 1.05), None => from.cookie };
+        let (tx, ty, ts) = match live { Some(l) => l.cookie, None if self.nxui_leave.is_some() => (w / 2.0 - par.0, h / 2.0 - par.1, 1.05), None => from.cookie };
         let from = live.unwrap_or(from);
         let (sx, sy) = ((vw - 40.0) * r, self.cookie_y() * r);
         let s = ts / 0.45 + (1.0 - ts / 0.45) * k;

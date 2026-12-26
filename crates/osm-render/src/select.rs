@@ -68,9 +68,9 @@ pub struct Diff {
 
 use osm_beatmap::bpm_range;
 
-// osmium's NXUX interface: its song select parts
-#[path = "extras/nxux/select.rs"]
-mod nxux;
+// osmium's NXUI interface: its song select parts
+#[path = "extras/nxui/select.rs"]
+mod nxui;
 
 /// Search terms: split at spaces; a quote right after '=' (or closing one) groups spaces, only while an even number
 /// of quotes is left to pair up; other quotes are kept as text.
@@ -900,13 +900,13 @@ pub struct SongSelect {
     user: crate::menu::UserPanel,
     /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
     started: Option<(f64, f32)>,
-    /// NXUX: what the title screen handed over (its background, for the switch back too); `nxux_intro`: this entry came straight
-    /// from it (the screen animates in over it); `nxux_leave`: going back to it since (wall ms)
-    pub nxux_from: Option<crate::extras::nxux::Handoff>, pub nxux_intro: bool, nxux_leave: Option<f64>,
-    /// NXUX: going back, the title screen as it is this frame (running on behind this screen): where its cookie is and its extras
-    pub nxux_live: Option<crate::extras::nxux::Handoff>,
-    /// NXUX: how far up the mods panel is (0 to 1): the cookie sinks with it
-    pub nxux_drop: f32,
+    /// NXUI: what the title screen handed over (its background, for the switch back too); `nxui_intro`: this entry came straight
+    /// from it (the screen animates in over it); `nxui_leave`: going back to it since (wall ms)
+    pub nxui_from: Option<crate::extras::nxui::Handoff>, pub nxui_intro: bool, nxui_leave: Option<f64>,
+    /// NXUI: going back, the title screen as it is this frame (running on behind this screen): where its cookie is and its extras
+    pub nxui_live: Option<crate::extras::nxui::Handoff>,
+    /// NXUI: how far up the mods panel is (0 to 1): the cookie sinks with it
+    pub nxui_drop: f32,
     /// ModManager's mods, set by the caller each frame; the mods text image (text, window height)
     pub mods: i32, mods_img: Option<(String, usize, Option<Arc<Image>>)>,
     /// the play mode (0 osu!, 1 taiko, 2 catch, 3 mania; set by the caller before `enter`), when it last changed (NaN: on entry),
@@ -1025,7 +1025,7 @@ impl SongSelect {
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
-            user, started: None, nxux_from: None, nxux_intro: false, nxux_leave: None, nxux_live: None, nxux_drop: 0.0, mods: 0, mods_img: None,
+            user, started: None, nxui_from: None, nxui_intro: false, nxui_leave: None, nxui_live: None, nxui_drop: 0.0, mods: 0, mods_img: None,
             play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), no_maps: false, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
             calc: crate::starcalc::StarCalc::new(), calc_next: 0, rated: Default::default(), calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);
@@ -1646,8 +1646,8 @@ impl SongSelect {
         [(vw - 258.0 - sort_w, 18.0, 118.0), (vw - 130.0, 18.0, 118.0), (5.0, 73.5, 190.0)]
     }
 
-    /// The cookie's centre (stable: 30 units over the bottom edge; NXUX: down to the edge itself while the mods panel is up).
-    fn cookie_y(&self) -> f32 { 450.0 + 30.0 * self.nxux_drop }
+    /// The cookie's centre (stable: 30 units over the bottom edge; NXUI: down to the edge itself while the mods panel is up).
+    fn cookie_y(&self) -> f32 { 450.0 + 30.0 * self.nxui_drop }
 
     /// The hover cookie's hit area: a circle of radius 0.55 · 250 / 2 units round its centre, whatever the texture's size.
     fn on_cookie(&self, vw: f32, m: (f32, f32)) -> bool {
@@ -1773,7 +1773,7 @@ impl SongSelect {
         }
         let cookie_hov = self.on_cookie(vw, m);
         if cookie_hov != self.hover_btn[5].0 { self.hover_btn[5] = (cookie_hov, now, self.over_alpha(5, now)) }
-        if let Some(c) = &self.tex.cookie { self.floating.hover(c, cookie_hov.then_some((m.0 - (vw - 40.0), m.1 - (450.0 + 30.0 * self.nxux_drop))), 0.625 * 0.55, 0.0, mouse) }
+        if let Some(c) = &self.tex.cookie { self.floating.hover(c, cookie_hov.then_some((m.0 - (vw - 40.0), m.1 - (450.0 + 30.0 * self.nxui_drop))), 0.625 * 0.55, 0.0, mouse) }
         chrome |= cookie_hov;
         // the top / bottom bars take input, so panels under them are neither hovered nor clicked; the top one only where
         // it is drawn: panels stay reachable through its transparent part, behind the search box (its last column stretches past 1366 px)
@@ -2199,9 +2199,9 @@ impl SongSelect {
         // darkness eases to 1 − brightness (0.6, reset on every mode change) by Δ·min(1, frame ratio)·0.04 a frame,
         // snapping within 0.001; sprites draw as colour·(1 − darkness)
         // (from the darkness the last screen left: the menu's, or the player's dim straight from gameplay)
-        // NXUX: the switch with the title screen while it runs (0: the title screen, 1: song select), and what it does to the background
-        let nx = self.nxux_progress(now);
-        let lit = self.nxux_lit(nx);
+        // NXUI: the switch with the title screen while it runs (0: the title screen, 1: song select), and what it does to the background
+        let nx = self.nxui_progress(now);
+        let lit = self.nxui_lit(nx);
         let (d, last) = &mut self.bg_dim;
         if last.is_nan() { *d = crate::bg_darkness() }
         let diff = 0.4 - *d;
@@ -2216,12 +2216,12 @@ impl SongSelect {
             Some(i) if self.parallax => ((i.x - w as f32 / 2.0) / 180.0, (i.y - h as f32 / 2.0) / 180.0, 1.01),
             _ => (0.0, 0.0, 1.0),
         };
-        let (dx, grow) = nxux::bg_move(nx, w as f32, h as f32);
+        let (dx, grow) = nxui::bg_move(nx, w as f32, h as f32);
         let cover = |cv: &mut Canvas, img: &Arc<Image>, alpha: f32| {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * ps * grow;
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0 - px + dx, cy: h as f32 / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
         };
-        let merge = self.nxux_under(&mut cv, nx, w as f32, h as f32, (px, py, ps), tint);
+        let merge = self.nxui_under(&mut cv, nx, w as f32, h as f32, (px, py, ps), tint);
         // the background is global in stable: during the outro the player's own one is underneath
         let out = self.started.map(|(s, a0)| ((now - s).max(0.0), a0));
         if out.is_none() {
@@ -2229,7 +2229,7 @@ impl SongSelect {
             if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
         }
         if let Some(k) = nx.filter(|_| merge) { cv.cmds.push(Cmd::Merge { alpha: k, additive: false }) }
-        self.nxux_items(&mut cv, nx);
+        self.nxui_items(&mut cv, nx);
         cv.backdrop = Some(bg.clone());
         if self.no_maps { self.draw_cursor(&mut cv, sprites, now, r); return cv }
         // the play mode's big icon in the middle (depth 0.12, additive, colour (255,255,255,70)): alpha (80 − 30·beat phase)/255
@@ -2267,8 +2267,8 @@ impl SongSelect {
         // outro: leaderboard FadeOut(500); the carousel (own sprite manager, not faded) slides right: its x offset
         // jumps to 500 and stable keeps updating the old screen until it is disposed, so every panel goes on easing from where
         // it is to its last target + 500 (x 0.95^frames, y 0.875^frames). The port runs no `update` then: ease here.
-        let nx_out = self.nxux_leave.filter(|_| nx.is_some()).map(|t| (now - t).max(0.0));
-        // (NXUX's switch back to the title screen: no fade, the leaderboard slides out to the left instead, below)
+        let nx_out = self.nxui_leave.filter(|_| nx.is_some()).map(|t| (now - t).max(0.0));
+        // (NXUI's switch back to the title screen: no fade, the leaderboard slides out to the left instead, below)
         let fade500 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 500.0).min(1.0) as f32);
         if out.is_some() {
             let frames = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
@@ -2286,7 +2286,7 @@ impl SongSelect {
             let pk = self.pk(k);
             // only the update window's panels are in the carousel's sprite list
             let Some(mut p) = self.panels.get(&pk).copied().filter(|p| p.live) else { continue };
-            // NXUX: going back, the list slides out to the right with the switch
+            // NXUI: going back, the list slides out to the right with the switch
             if nx_out.is_some() { p.x += vw * (1.0 - nx.unwrap_or(1.0)) }
             let sel = k.1.is_some_and(|d| (k.0, d) == self.sel);
             self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
@@ -2328,7 +2328,7 @@ impl SongSelect {
             let ang = (((now - self.entered) / 1500.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32;
             cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: 118.0 * r, cy: 200.0 * r, w, h, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: sa * fade500, additive: false });
         }
-        // (NXUX's switch back: the leaderboard, its status icon and spinner slide out to the left with the switch)
+        // (NXUI's switch back: the leaderboard, its status icon and spinner slide out to the left with the switch)
         if let (Some(_), Some(k)) = (nx_out, nx) { crate::draw::shift_from(&mut cv, lb_from, (-(1.0 - k) * 340.0 * r, 0.0)) }
         self.draw_picker(&mut cv, now, vw);
         let chrome = cv.cmds.len();
@@ -2370,10 +2370,10 @@ impl SongSelect {
         let f = if range > 0.0 { (self.scroll / range).clamp(0.0, 1.0) as f32 } else { 0.0 };
         // (outro: FadeOut(100))
         let fade100 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 100.0).min(1.0) as f32);
-        // (NXUX: fading in / out with the switch to the title screen)
+        // (NXUI: fading in / out with the switch to the title screen)
         let fade100 = fade100 * nx.unwrap_or(1.0);
         // stable applies a sprite colour's partial alpha twice: 128 draws at 64
-        // (NXUX's switch: it stays put, only fading)
+        // (NXUI's switch: it stays put, only fading)
         if nx.is_some() { sides.push((cv.cmds.len(), STAY)) }
         cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 64.0 / 255.0 * fade100, false);
         sides.push((cv.cmds.len(), if nx.is_some() { STAY } else if 73.0 + 310.0 * f > 240.0 { DOWN } else { UP }));
@@ -2383,7 +2383,7 @@ impl SongSelect {
         sides.push((cv.cmds.len(), DOWN)); // cookie, back button, user panel, buttons
         let cookie_from = cv.cmds.len();
         if let Some(c) = self.tex.cookie.clone() {
-            // (NXUX: no beat pulse at the title screen's end of the switch: it comes in (dies down) with it)
+            // (NXUI: no beat pulse at the title screen's end of the switch: it comes in (dies down) with it)
             let beat = beat * nx.unwrap_or(1.0);
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
             put(&mut cv, &c, vw - 40.0, self.cookie_y(), (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
@@ -2437,10 +2437,10 @@ impl SongSelect {
         sides.push((cv.cmds.len(), DOWN));
         let hover_from = cv.cmds.len();
         // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
-        // (NXUX: not while the cookie flies over from / back to the title screen)
+        // (NXUI: not while the cookie flies over from / back to the title screen)
         if let Some(c) = self.tex.cookie.clone().filter(|_| nx.is_none()) {
             put(&mut cv, &c, vw - 40.0, self.cookie_y(), (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r);
-            self.floating.draw(&mut cv, &self.tex.face, (vw - 40.0) * r, (450.0 + 30.0 * self.nxux_drop) * r, r, 0.625 * 0.55, 0.0, self.over_alpha(5, now));
+            self.floating.draw(&mut cv, &self.tex.face, (vw - 40.0) * r, (450.0 + 30.0 * self.nxui_drop) * r, r, 0.625 * 0.55, 0.0, self.over_alpha(5, now));
         }
         bar.push(hover_from..cv.cmds.len());
         sides.push((cv.cmds.len(), UP));
@@ -2456,9 +2456,9 @@ impl SongSelect {
         // the flash is the main manager's top sprite (depth 1), and that manager draws after the carousel and leaderboard
         let a = self.flash(now);
         if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
-        // NXUX: the switch with the title screen
+        // NXUI: the switch with the title screen
         let before = cv.cmds.len();
-        if let Some(k) = nx.filter(|_| out.is_none()) { self.nxux_slide(&mut cv, &mut sides, cookie_from..cookie_to, k, (w as f32, h as f32), vw, r) }
+        if let Some(k) = nx.filter(|_| out.is_none()) { self.nxui_slide(&mut cv, &mut sides, cookie_from..cookie_to, k, (w as f32, h as f32), vw, r) }
         // (the switch may have added commands around the cookie)
         let added = cv.cmds.len() - before;
         for b in &mut bar { if b.start > cookie_from { b.start += added } if b.end > cookie_from { b.end += added } }
@@ -4015,14 +4015,14 @@ mod tests {
         // the hit circle is 68.75 units round the centre, not the texture's 92.8-unit half size
         let vw = 1280.0 / r;
         assert!(s.on_cookie(vw, (vw - 40.0 - 68.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 70.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 50.0, 400.0)));
-        // NXUX: with the mods panel up the cookie is half under the screen's edge; the bar's buttons take the mouse, its empty parts don't
-        s.nxux_drop = 1.0;
+        // NXUI: with the mods panel up the cookie is half under the screen's edge; the bar's buttons take the mouse, its empty parts don't
+        s.nxui_drop = 1.0;
         assert!(s.on_cookie(vw, (vw - 40.0, 415.0)) && !s.on_cookie(vw, (vw - 40.0, 405.0)));
-        let on = |x: f32, y: f32| s.nxux_on_bar((x * r, y * r), (1280, 720));
+        let on = |x: f32, y: f32| s.nxui_on_bar((x * r, y * r), (1280, 720));
         let b = s.button_rects(vw);
         assert!(b.iter().all(|b| on((b[0] + b[2]) / 2.0, b[3] - 5.0)) && on(5.0, 475.0) && on(vw - 40.0, 470.0));
         assert!(!on(b[0][0] - 10.0, 470.0) && !on(vw - 120.0, 470.0) && !on(vw / 2.0, 300.0));
-        s.nxux_drop = 0.0;
+        s.nxui_drop = 0.0;
         // the pointer leaving the window (its last position still on the button) drops the hover
         s.update(200.0, at, 0, 0.0, &[], (1280, 720), false);
         assert!(s.hover_btn[5].0);

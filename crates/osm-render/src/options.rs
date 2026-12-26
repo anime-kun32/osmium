@@ -3,13 +3,13 @@
 //! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
 //! Buttons are reported by `take_clicked` (the game runs them). Changes are written back on exit (`Options::save`).
 //! shortcut: Run updater only flashes (there is no updater).
-// osmium's NXUX interface: its Options parts
+// osmium's NXUI interface: its Options parts
 #[path = "extras/options.rs"]
 mod extras;
 use extras::{accounts_on, ACCOUNT, SERVER_NOTICE};
-#[path = "extras/nxux/options.rs"]
-mod nxux;
-use nxux::{nxux_fade_top, nxux_pill, nxux_ramp_rev, nxux_ramp2, nxux_slide};
+#[path = "extras/nxui/options.rs"]
+mod nxui;
+use nxui::{nxui_fade_top, nxui_pill, nxui_ramp_rev, nxui_ramp2, nxui_slide};
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -32,7 +32,7 @@ const COL: f32 = 274.0;
 const ELEM: f32 = 244.0;
 /// width of an add-on row's settings button, at the row's right end (osmium's own)
 const GEAR_W: f32 = 20.0;
-/// width of NXUX's reset button at a slider's / dropdown's right end (osmium's own)
+/// width of NXUI's reset button at a slider's / dropdown's right end (osmium's own)
 const RESET_W: f32 = 16.0;
 
 /// Lighten a colour by `f`.
@@ -71,6 +71,8 @@ impl Cfg {
                 if let Some((k, v)) = line.split_once('=') { c.put(k.trim(), v.trim().to_string()) }
             }
         }
+        // (osmium's NXUI option under its earlier name)
+        if c.str("Nxui").is_none() { if let Some(v) = c.vals.remove("Nxux") { c.order.retain(|k| k != "Nxux"); c.put("Nxui", v) } }
         // stable reads it as an integer (only 1 is on)
         if c.str("MyPcSucks").is_some_and(|v| v.trim().parse::<i32>() == Ok(1)) { for k in MY_PC_SUCKS_OFF { c.session.insert(k.into(), "0".into()); } }
         c
@@ -425,8 +427,8 @@ pub struct Options {
     /// "Options", "Change the way osu! behaves", "Type to search!"
     title: [String; 3],
     open: bool, first: bool,
-    /// NXUX: when the panel last started opening / closing, and its width and alpha then
-    nxux_move: (f64, f32, f32),
+    /// NXUI: when the panel last started opening / closing, and its width and alpha then
+    nxui_move: (f64, f32, f32),
     /// scroll there on the next update
     jump: Option<Jump>,
     /// stable's login-only mode (the panel opened for signing in after the intro): only the General > Sign In section, no section tabs,
@@ -753,7 +755,7 @@ impl Options {
         let tex = Self::tex_of(skin);
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, nxux_move: (0.0, 0.0, 0.0), jump: None, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
+        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, nxui_move: (0.0, 0.0, 0.0), jump: None, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: DragPan::default(), back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
@@ -1013,9 +1015,9 @@ impl Options {
         if open == self.open { return }
         self.open = open;
         self.last_input = now;
-        self.nxux_move = (now, self.w, self.a);
-        // (stable's first open scrolls the list in from above; NXUX opens it where it rests like every other time)
-        if open && std::mem::take(&mut self.first) && !crate::extras::nxux::on() { self.scroll.go(-100.0, 0.5) }
+        self.nxui_move = (now, self.w, self.a);
+        // (stable's first open scrolls the list in from above; NXUI opens it where it rests like every other time)
+        if open && std::mem::take(&mut self.first) && !crate::extras::nxui::on() { self.scroll.go(-100.0, 0.5) }
         if !open { self.close_view(now); self.close_drop(now); self.drag = None; self.pan = DragPan::default(); self.pressed = None; self.focus_field(None, now, &mut vec![]) }
     }
 
@@ -1347,8 +1349,8 @@ impl Options {
         self.view_x = sw as f32 / r / 2.0 - 40.0 - COL / 2.0;
         // open / close slide: w → 275, alpha → 1, at 0.1 per 60 Hz frame
         let (tw, ta) = if self.open { (COL + 1.0, 1.0) } else { (0.0, 0.0) };
-        // (NXUX: its own timed curve; the screen behind turns with it)
-        if crate::extras::nxux::on() { self.nxux_open_step(now, tw, ta) }
+        // (NXUI: its own timed curve; the screen behind turns with it)
+        if crate::extras::nxui::on() { self.nxui_open_step(now, tw, ta) }
         else if fr < 4.0 && (self.w > 0.0 || self.w != tw) {
             let rate = 0.1;
             self.w -= (self.w - tw) * rate * fr;
@@ -1358,8 +1360,8 @@ impl Options {
         let press = i.left && !self.prev_left;
         let release = !i.left && self.prev_left;
         // the back button is above the panel: it takes hover and clicks first
-        // (NXUX: no back button)
-        let (back_hov, back_click) = if self.open && !crate::extras::nxux::on() {
+        // (NXUI: no back button)
+        let (back_hov, back_click) = if self.open && !crate::extras::nxui::on() {
             let mut bs = vec![];
             let hc = self.back.update(now, (i.mouse.0 / r, i.mouse.1 / r), press, self.beat, &mut bs);
             sounds.extend(bs.into_iter().map(|n| (n, 1.0)));
@@ -1379,14 +1381,14 @@ impl Options {
         if self.close_at.is_some_and(|t| now >= t) { self.close_at = None; self.set_open(false, now) }
         let (mx, my) = (i.mouse.0 / r, i.mouse.1 / r);
         // the overlay takes all of the input; a press outside its box (with no list open) closes it
-        // (NXUX: nearly all of its background is there from the start of the slide)
-        let inside = self.open && (mx < 40.0 + if crate::extras::nxux::on() { COL } else { self.w } || self.view.is_some());
+        // (NXUI: nearly all of its background is there from the start of the slide)
+        let inside = self.open && (mx < 40.0 + if crate::extras::nxui::on() { COL } else { self.w } || self.view.is_some());
         let (lo, hi) = self.pointer_area();
         let in_area = self.open && mx >= lo && mx < hi;
         if self.view.is_some() && press && !in_area && self.drop.is_none() { self.close_view(now); return (sounds, true) }
-        // NXUX: the darkened screen right of the panel takes the mouse
-        let nxux = crate::extras::nxux::on() && self.open;
-        if self.nxux_click_outside(press, inside, now) { return (sounds, true) }
+        // NXUI: the darkened screen right of the panel takes the mouse
+        let nxui = crate::extras::nxui::on() && self.open;
+        if self.nxui_click_outside(press, inside, now) { return (sounds, true) }
         // the Esc that closes the panel is still the panel's (else the menu behind sees it and exits)
         let was_open = self.open;
         // search box: typing goes there; Esc clears it first, then closes
@@ -1439,9 +1441,9 @@ impl Options {
         let mut goal = self.side;
         if self.side_t > 0.0 { if target != self.side && (target == 40.0 || now - self.last_move > 200.0) { self.side_t -= dt } } else { goal = target }
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
-        // (NXUX: lands on its target once within the 1 unit where stable stops easing it (stable then holds it there for 300 ms
+        // (NXUI: lands on its target once within the 1 unit where stable stops easing it (stable then holds it there for 300 ms
         // at a time and creeps on a frame per hold, so it rests a fraction off and the sidebar overlaps the column's background)
-        if crate::extras::nxux::on() && (self.side - target).abs() < 1.0 { self.side = target }
+        if crate::extras::nxui::on() && (self.side - target).abs() < 1.0 { self.side = target }
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
         // wheel: 100 per notch from where the scroll would come to rest; over the sidebar it's the sidebar's own scroll area's
         // (not while a press on something clickable is held, anywhere: stable's scroll areas ignore the wheel then)
@@ -1565,7 +1567,7 @@ impl Options {
             let d = (i.right_key as i32 - i.left_key as i32) as f64 * if int { 1.0 } else { 0.01 };
             if d != 0.0 { let v = self.value(j) + d; self.set_slider(j, v, true, true, &mut sounds) }
         } }
-        (sounds, inside || back_hov || nxux || (was_open && (i.escape || typing)))
+        (sounds, inside || back_hov || nxui || (was_open && (i.escape || typing)))
     }
 
     /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
@@ -1632,7 +1634,7 @@ impl Options {
             let img = Arc::new(Image { w: 6, h: 1, rgba: alphas.iter().flat_map(|&al| [255, 186, 0, al]).collect() });
             cv.cmds.push(Cmd::Sprite { img, cx: (x - 5.0 + 6.0) * r, cy: (y - 5.0 + (ih + 10.0) / 2.0) * r, w: 12.0 * r, h: (ih + 10.0) * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: true });
         }
-        self.nxux_reset_button(cv, j, now, (x, y, ih), a, h);
+        self.nxui_reset_button(cv, j, now, (x, y, ih), a, h);
         match &self.items[j].kind {
             Kind::Section { .. } => {
                 // uppercase 24 pt, right-aligned 10 from the column's right edge; blue α0.4, the active one α1 and lightened (100 ms)
@@ -1844,26 +1846,26 @@ impl Options {
         let h = cv.h as f32;
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
-        // NXUX: the panel slides in (instead of being revealed), its background with the sidebar, over the screen pushed aside, as lazer's
-        let slide = crate::extras::nxux::on().then(|| self.w / (COL + 1.0));
+        // NXUI: the panel slides in (instead of being revealed), its background with the sidebar, over the screen pushed aside, as lazer's
+        let slide = crate::extras::nxui::on().then(|| self.w / (COL + 1.0));
         let real_w = self.w;
-        if slide.is_some() { self.nxux_behind(cv, r, now); self.w = COL + 1.0 }
+        if slide.is_some() { self.nxui_behind(cv, r, now); self.w = COL + 1.0 }
         let slide_from = cv.cmds.len();
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
-        // (NXUX: with the sidebar, as it hardly moves while fading)
+        // (NXUI: with the sidebar, as it hardly moves while fading)
         let bg_a = if slide.is_some() { a } else { (a * 4.0).min(1.0) };
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
-        // (NXUX: what's behind it blurred too, under a 0.75 -> 0 gradient right of the sidebar (cut off where the sidebar is, so the
+        // (NXUI: what's behind it blurred too, under a 0.75 -> 0 gradient right of the sidebar (cut off where the sidebar is, so the
         // two never overlap), and a soft shadow off its right edge)
         if slide.is_some() {
-            crate::extras::nxux::blur_behind(cv, [0.0, 0.0, 314.0 * r, h], bg_a);
+            crate::extras::nxui::blur_behind(cv, [0.0, 0.0, 314.0 * r, h], bg_a);
             let left = self.side * r;
             cv.cmds.push(Cmd::Clip(Some([left, 0.0, 314.0 * r, h])));
-            nxux_ramp2(cv, [40.0 * r, 0.0, 314.0 * r, h], 0.75, 0.0, bg_a);
+            nxui_ramp2(cv, [40.0 * r, 0.0, 314.0 * r, h], 0.75, 0.0, bg_a);
             cv.cmds.push(Cmd::Clip(None));
-            nxux_ramp2(cv, [314.0 * r, 0.0, 334.0 * r, h], 0.4, 0.0, bg_a);
+            nxui_ramp2(cv, [314.0 * r, 0.0, 334.0 * r, h], 0.4, 0.0, bg_a);
         } else { cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false) }
         let clip_from = cv.cmds.len();
         // hover highlight bar: (8,8,8) α0.7, 274 × (h + 10), OutBack 140 ms to the row; fades in 100 / out 500
@@ -1872,15 +1874,15 @@ impl Options {
         let ba = if self.bar_fade.1 { fade } else { 1.0 - fade };
         if self.bar_fade.0 > f64::MIN && self.view.is_none() {
             let rect = [40.0 * r, (bar[0] - sy) * r, (40.0 + COL) * r, (bar[0] + bar[1] - sy) * r];
-            // (NXUX: fading in to the right)
-            if slide.is_some() { nxux_ramp_rev(cv, rect, 0.7 * ba * a) } else { cv.rect(rect[0], rect[1], rect[2], rect[3], DARK, 0.7 * ba * a, false) }
+            // (NXUI: fading in to the right)
+            if slide.is_some() { nxui_ramp_rev(cv, rect, 0.7 * ba * a) } else { cv.rect(rect[0], rect[1], rect[2], rect[3], DARK, 0.7 * ba * a, false) }
         }
         for j in 0..self.items.len() { if self.items[j].h >= 0.0 && !self.in_view(j) { self.draw_item(cv, j, now, sy, a, h) } }
         // sticky header: scrolls up to 90 then stays; the bar under it darkens with the scroll (α min(0.5, scroll/90))
         let stick = sy.clamp(0.0, 90.0);
         let cx = 40.0 + w / 2.0;
-        // (NXUX: no darkened bar; the rows fade out as they near it)
-        if slide.is_some() { nxux_fade_top(&mut cv.cmds[clip_from..], (130.0 - stick) * r, r) }
+        // (NXUI: no darkened bar; the rows fade out as they near it)
+        if slide.is_some() { nxui_fade_top(&mut cv.cmds[clip_from..], (130.0 - stick) * r, r) }
         else { cv.rect(40.0 * r, 0.0, (40.0 + COL) * r, (130.0 - stick) * r, DARK, (sy / 90.0).clamp(0.0, 0.5) * a, false) }
         let [t0, t1, t2] = self.title.clone();
         if let Some(t) = self.text(Face::Light, &t0, 20.0, h, None) { self.put(cv, t, cx, 40.0 - stick, 0.5, WHITE, a, r) }
@@ -1905,9 +1907,9 @@ impl Options {
         // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
         let side_from = cv.cmds.len();
         // login-only: the tabs' layer is at alpha 0, and their area (this background with it) isn't drawn at all
-        // (NXUX: a 1 -> 0.75 gradient to the right instead, over what's behind blurred as it widens to show the names)
-        if !self.login_only && slide.is_some() && self.side > 40.0 { crate::extras::nxux::blur_behind(cv, [0.0, 0.0, self.side * r, h], a * ((self.side - 40.0) / 100.0).clamp(0.0, 1.0)) }
-        if !self.login_only { if slide.is_some() { nxux_ramp2(cv, [0.0, 0.0, self.side * r, h], 1.0, 0.75, a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
+        // (NXUI: a 1 -> 0.75 gradient to the right instead, over what's behind blurred as it widens to show the names)
+        if !self.login_only && slide.is_some() && self.side > 40.0 { crate::extras::nxui::blur_behind(cv, [0.0, 0.0, self.side * r, h], a * ((self.side - 40.0) / 100.0).clamp(0.0, 1.0)) }
+        if !self.login_only { if slide.is_some() { nxui_ramp2(cv, [0.0, 0.0, self.side * r, h], 1.0, 0.75, a) } else { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) } }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
         let (top, pitch) = side_rows(secs.len());
@@ -1936,7 +1938,7 @@ impl Options {
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         if slide.is_none() { self.back.draw(cv, now, a) }
         if let Some(p) = slide {
-            nxux_slide(cv, [slide_from, clip_from, side_from], p, 314.0 * r, self.side * r);
+            nxui_slide(cv, [slide_from, clip_from, side_from], p, 314.0 * r, self.side * r);
             self.w = real_w;
         }
         self.draw_view(cv, now, a);
@@ -1954,7 +1956,7 @@ fn scrollbar(cv: &mut Canvas, right: f32, pos: f32, max: f32, a: f32, r: f32) {
     if max <= 0.0 { return }
     let bh = (480.0 / (max + 480.0) * 480.0 - 4.0).max(14.0);
     let by = 2.0 + (pos.clamp(0.0, max) / max) * (480.0 - bh - 4.0);
-    if crate::extras::nxux::on() { return nxux_pill(cv, right, by, bh, a, r) }
+    if crate::extras::nxui::on() { return nxui_pill(cv, right, by, bh, a, r) }
     Options::rect(cv, right - 8.0, by, right - 2.0, by + bh, WHITE, 0.5 * a, r);
 }
 
@@ -2051,6 +2053,18 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 
 #[cfg(test)]
 mod tests {
+    /// A cfg saved while the option was still called NXUX keeps its setting, and saves again.
+    #[test]
+    fn old_nxux_setting_carries_over() {
+        let dir = std::env::temp_dir().join(format!("osm-nxui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("osu!.cfg"), "Nxux = 1\r\n").unwrap();
+        let c = crate::options::Cfg::load(&dir);
+        assert!(c.bool("Nxui", false));
+        c.save(Default::default()).unwrap();
+        assert!(crate::options::Cfg::load(&dir).bool("Nxui", false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use super::{drop_row_motion, Canvas, Cmd, Face, Image, In, Kind, Options, Scroll, WHITE};
     use std::sync::Arc;
 

@@ -122,7 +122,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     mod_select: RefCell<osm_render::modselect::ModSelect>, dialog_pick: std::cell::Cell<Option<&'static str>>, dialog_buttons: std::cell::Cell<i32>,
     /// the panel took this frame's input (screens then ignore their keys too)
     opts_took: std::cell::Cell<bool>,
-    /// NXUX: the mods panel is all that has the mouse, so song select's bottom bar may still use it
+    /// NXUI: the mods panel is all that has the mouse, so song select's bottom bar may still use it
     bar_free: std::cell::Cell<bool>,
     /// cfg `Fullscreen` as last applied to the window (a command-line size stays independent: only a cfg *change* applies); `resizing`: the
     /// transition `present` runs to apply a change is in progress
@@ -187,10 +187,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     edit_next: std::cell::Cell<bool>,
     /// song select was opened by the menu's Edit button: picking a map edits it (until song select is left with Back)
     edit_select: std::cell::Cell<bool>,
-    /// NXUX: the title screen <-> song select switch without the black fade (`cut`), and what the title screen hands over for it
-    seamless: std::cell::Cell<bool>, nxux_hand: RefCell<Option<osm_render::extras::nxux::Handoff>>,
-    /// NXUX: the playing map's background, loading on the title screen for song select (its path and the load)
-    nxux_bg: RefCell<Option<(std::path::PathBuf, std::thread::JoinHandle<Option<std::sync::Arc<osm_assets::Image>>>)>>,
+    /// NXUI: the title screen <-> song select switch without the black fade (`cut`), and what the title screen hands over for it
+    seamless: std::cell::Cell<bool>, nxui_hand: RefCell<Option<osm_render::extras::nxui::Handoff>>,
+    /// NXUI: the playing map's background, loading on the title screen for song select (its path and the load)
+    nxui_bg: RefCell<Option<(std::path::PathBuf, std::thread::JoinHandle<Option<std::sync::Arc<osm_assets::Image>>>)>>,
     /// the editor's test play (F5): the song time it starts at (stable's TestMode / TestTime)
     test_time: std::cell::Cell<Option<i32>>,
     /// the last map an import added, selected when song select opens next
@@ -458,7 +458,7 @@ impl Ctx<'_> {
         *self.preload.borrow_mut() = Some(Preload { menu: Some(std::thread::spawn(move || menu::MenuSprites::load(&s1, b, bg))),
             select: Some(std::thread::spawn(move || osm_render::select::SongSelect::load(&s2, b))), skin: self.skin_key() });
     }
-    /// NXUX: song select opens at once from the title screen (no black fade to load it under), so what it loads is loaded on another
+    /// NXUI: song select opens at once from the title screen (no black fade to load it under), so what it loads is loaded on another
     /// thread while the title screen is up. Called every frame there; starts it again after a skin change.
     fn preload_select_now(&self) {
         let skin = self.skin_key();
@@ -496,7 +496,7 @@ impl Ctx<'_> {
         if self.seamless.take() { return self.fade.set((0.0, Fade::Idle, t)) }
         self.fade.set((if st != Fade::Idle { 140.0 } else { v }, Fade::In, t));
     }
-    /// NXUX: leave the screen at once, without the black fade (the screens animate the switch themselves); the next `fade_in` too.
+    /// NXUI: leave the screen at once, without the black fade (the screens animate the switch themselves); the next `fade_in` too.
     fn cut(&self) {
         let (_, _, t) = self.fade.get();
         self.fade.set((0.0, Fade::Done, t));
@@ -879,7 +879,7 @@ fn game_main() {
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx), addons_out: RefCell::new(addons_out), in_ruleset: Default::default(),
         multi: Default::default(), multi_goto: Default::default(), multi_join: Default::default(), multi_ask: Default::default(), multi_asked: Default::default(), multi_chat_open: Default::default(), multi_map: Default::default(),
         watch: osm_assets::import::Watch::start(osm_assets::songs_dir(&inst)), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), edit_next: Default::default(), edit_select: Default::default(), seamless: Default::default(), nxux_hand: Default::default(), nxux_bg: Default::default(), test_time: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_maps: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), edit_next: Default::default(), edit_select: Default::default(), seamless: Default::default(), nxui_hand: Default::default(), nxui_bg: Default::default(), test_time: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_maps: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), menu_dialog: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), open_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), watch_date: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), direct_next: Default::default(), bg_loading: Default::default(), np_path: Default::default(), folder_count: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), pickup: mpsc::channel(), lent_set_ids: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),

@@ -244,8 +244,8 @@ impl AddonSlot {
 }
 
 /// Add-on mod icons a row, their size against the slots' icons, the first row's offset under row 0 and the row spacing (units).
-/// The first column's centre x (NXUX: further left, with no row labels).
-fn icons_x() -> f32 { if crate::extras::nxux::on() { 40.0 } else { 240.0 } }
+/// The first column's centre x (NXUI: further left, with no row labels).
+fn icons_x() -> f32 { if crate::extras::nxui::on() { 40.0 } else { 240.0 } }
 const ADDON_COLS: usize = 8;
 const ADDON_SCALE: f32 = 0.75;
 const ADDON_Y: f32 = 165.0;
@@ -574,17 +574,17 @@ pub struct ModSelect {
     speed_drag: bool, speed_nub: (f32, f64), nub: Option<Sp>,
     /// the add-ons' mods (osmium's own), and the switches flipped here for the game to save (cfg key, on)
     addon: Vec<AddonSlot>, addon_toggles: Vec<(String, bool)>,
-    /// how high the bottom bar in front of NXUX's panel is (virtual units; 0: none)
-    nxux_bar: f32,
-    /// NXUX's "+" was clicked: the game opens Options at the add-ons
-    nxux_addons: bool,
+    /// how high the bottom bar in front of NXUI's panel is (virtual units; 0: none)
+    nxui_bar: f32,
+    /// NXUI's "+" was clicked: the game opens Options at the add-ons
+    nxui_addons: bool,
 }
 
 #[path = "extras/modselect.rs"]
 mod extras;
-#[path = "extras/nxux/modselect.rs"]
-mod nxux;
-use nxux::NXUX_MORE;
+#[path = "extras/nxui/modselect.rs"]
+mod nxui;
+use nxui::NXUI_MORE;
 use extras::speed_kind;
 pub(crate) use extras::addon_icon;
 /// the options panel's pink (stable's slider colour)
@@ -617,7 +617,7 @@ impl ModSelect {
             s.set(now, m.on);
             s
         }).collect();
-        if crate::extras::nxux::on() && crate::extras::addons::supported() { self.addon.push(Self::nxux_more()) }
+        if crate::extras::nxui::on() && crate::extras::addons::supported() { self.addon.push(Self::nxui_more()) }
     }
 
     /// The add-on mods switched here since the last call: (cfg key, on), for the game to save.
@@ -627,7 +627,7 @@ impl ModSelect {
     fn addon_shift(&self) -> f32 { match self.addon.len().div_ceil(ADDON_COLS) { 0 => 0.0, n => 25.0 + ADDON_ROW * (n - 1) as f32 } }
 
     /// The add-on rows' (icons a row, icon scale, first row's y under `y0`, row height).
-    fn addon_grid() -> (usize, f32, f32, f32) { if crate::extras::nxux::on() { Self::NXUX_ADDON_GRID } else { (ADDON_COLS, ADDON_SCALE, ADDON_Y, ADDON_ROW) } }
+    fn addon_grid() -> (usize, f32, f32, f32) { if crate::extras::nxui::on() { Self::NXUI_ADDON_GRID } else { (ADDON_COLS, ADDON_SCALE, ADDON_Y, ADDON_ROW) } }
 
     fn addon_centre(i: usize, y0: f32) -> (f32, f32) {
         let (cols, scale, y, row) = Self::addon_grid();
@@ -645,7 +645,7 @@ impl ModSelect {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let (icons, lighting, caps, nub) = Self::sprites(skin);
-        let mut s = Self { open: None, closed: None, nxux_bar: 0.0, nxux_addons: false, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
+        let mut s = Self { open: None, closed: None, nxui_bar: 0.0, nxui_addons: false, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"), text: HashMap::new(), title: String::new(), title_img: None,
             mode: -1, kind: 15, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub, addon: vec![], addon_toggles: vec![] };
         s.set_mode(0);
@@ -772,17 +772,17 @@ impl ModSelect {
         self.prev_buttons = i.buttons;
         if !self.active() { return sounds }
         let r = h as f32 / 480.0;
-        // (NXUX: the contents sit in a panel sliding up from the bottom)
-        let dy = self.nxux_dy(now, (w, h)).unwrap_or(0.0);
+        // (NXUI: the contents sit in a panel sliding up from the bottom)
+        let dy = self.nxui_dy(now, (w, h)).unwrap_or(0.0);
         let m = (i.mouse.0 / r, i.mouse.1 / r - dy);
         let (_, y0) = self.rows((w, h));
         let opt_y = y0 + 180.0 + self.addon_shift();
         let at = self.open.unwrap();
         let vw = w as f32 / r;
-        if crate::extras::nxux::on() && self.nxux_click_outside(press, m.1, now) { return sounds }
+        if crate::extras::nxui::on() && self.nxui_click_outside(press, m.1, now) { return sounds }
         let mut hit = None;
         for k in 0..2 {
-            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), opt_y + 50.0 * k as f32, 460.0, 40.0));
+            let (x, y, bw, bh) = self.nxui_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), opt_y + 50.0 * k as f32, 460.0, 40.0));
             let hov = m.0 >= x && m.0 < x + bw && m.1 >= y && m.1 < y + bh;
             if hov != self.hover[k].0 { self.hover[k] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(k) }
@@ -797,7 +797,7 @@ impl ModSelect {
         let pick = released.or(digit);
         if let Some(k) = pick {
             sounds.push("!click-short-confirm");
-            if k == NXUX_MORE { self.nxux_addons = true; self.close(now, None); return sounds }
+            if k == NXUI_MORE { self.nxui_addons = true; self.close(now, None); return sounds }
             self.flash[k] = now;
             if k == 0 {
                 *mods = 0;
@@ -808,8 +808,8 @@ impl ModSelect {
         }
         if let (Some(k), true) = (slot.filter(|&k| k >= self.slots.len()), press & 3 != 0) {
             let i = k - self.slots.len();
-            // (NXUX's "+" acts on release like the options, so Options doesn't open under a held button)
-            if self.addon[i].key.is_empty() { self.pressed = Some((NXUX_MORE, m)); crate::click::landed() } else { self.toggle_addon(now, i, !self.addon[i].on, &mut sounds) }
+            // (NXUI's "+" acts on release like the options, so Options doesn't open under a held button)
+            if self.addon[i].key.is_empty() { self.pressed = Some((NXUI_MORE, m)); crate::click::landed() } else { self.toggle_addon(now, i, !self.addon[i].on, &mut sounds) }
         } else if let (Some(k), true) = (slot, press & 3 != 0) {
             let s = &mut self.slots[k];
             // either button clicks (NOTES "Right mouse button clicks UI too"); backwards while the right one is held
@@ -874,10 +874,10 @@ impl ModSelect {
         Some(i)
     }
 
-    /// pDialog's title: 24 (NXUX: just "Mods", 20), wrapped to the width − 2 units
+    /// pDialog's title: 24 (NXUI: just "Mods", 20), wrapped to the width − 2 units
     fn title_image(&mut self, (w, h): (usize, usize)) -> Option<Arc<Image>> {
         if let Some((sz, i)) = &self.title_img { if *sz == (w, h) { return i.clone() } }
-        let i = if self.title.is_empty() { None } else if crate::extras::nxux::on() { self.img("Mods", 20.0, h, None) } else { self.img(&self.title.clone(), 24.0, h, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
+        let i = if self.title.is_empty() { None } else if crate::extras::nxui::on() { self.img("Mods", 20.0, h, None) } else { self.img(&self.title.clone(), 24.0, h, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
         self.title_img = Some(((w, h), i.clone()));
         i
     }
@@ -895,16 +895,16 @@ impl ModSelect {
         let quad = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, tint: [f32; 3], alpha: f32| {
             if alpha > 0.0 { cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x.round() + img.w as f32 / 2.0, cy: y.round() + img.h as f32 / 2.0, w: img.w as f32, h: img.h as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false }) }
         };
-        // (NXUX: a panel sliding up from the bottom instead of the screen darkened; the contents drawn into it, moved down below)
+        // (NXUI: a panel sliding up from the bottom instead of the screen darkened; the contents drawn into it, moved down below)
         // (song select's bottom bar goes back over it)
-        let bar = if crate::extras::nxux::on() { self.nxux_take_bar(cv) } else { vec![] };
-        let dy = self.nxux_dy(now, (cv.w, cv.h));
-        match dy { Some(top) => self.nxux_panel(cv, top, now), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
+        let bar = if crate::extras::nxui::on() { self.nxui_take_bar(cv) } else { vec![] };
+        let dy = self.nxui_dy(now, (cv.w, cv.h));
+        match dy { Some(top) => self.nxui_panel(cv, top, now), None => cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false) }
         let contents = cv.cmds.len();
         if let Some(t) = self.title_image((cv.w, cv.h)) { let (x, y) = if dy.is_some() { (17.5, 10.0) } else { (2.0, 2.0) }; quad(cv, &t, x * r, y * r, [1.0; 3], base) }
         let (top, y0) = self.rows((cv.w, cv.h));
         let mult = format!("Score Multiplier: {:.2}x", self.mode_multiplier(mods));
-        // (NXUX: the label small above the number)
+        // (NXUI: the label small above the number)
         let mult = match mult.split_once(": ").filter(|_| dy.is_some()) {
             Some((label, n)) => {
                 if let Some(t) = self.img(label, 14.0, cv.h, None) { quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (top - 41.0) * r - t.h as f32 / 2.0, [1.0; 3], base) }
@@ -917,7 +917,7 @@ impl ModSelect {
             quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (top - 20.0) * r - t.h as f32 / 2.0, c, base);
         }
         for (row, (k, c)) in [("ModSelection_Reduction", [50.0, 205.0, 50.0]), ("ModSelection_Increase", [255.0, 69.0, 0.0]), ("ModSelection_Special", [255.0; 3])].into_iter().enumerate() {
-            // (NXUX: no row labels)
+            // (NXUI: no row labels)
             if dy.is_some() { break }
             if let Some(t) = self.img(&l(k), 24.0, cv.h, None) { quad(cv, &t, 20.0 * r, (y0 + 60.0 * row as f32 - 13.0) * r, c.map(|v| v / 255.0), base) }
         }
@@ -928,14 +928,14 @@ impl ModSelect {
         for (k, (key, colour)) in OPTS.iter().enumerate() {
             let a = ease_out(prog(now, at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
             if a <= 0.0 { continue }
-            // (NXUX: small icon buttons on the score multiplier's line)
-            let (x, y, bw, bh) = self.nxux_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + shift + 50.0 * k as f32, 460.0, 40.0));
+            // (NXUI: small icon buttons on the score multiplier's line)
+            let (x, y, bw, bh) = self.nxui_option(k, y0).unwrap_or((crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + shift + 50.0 * k as f32, 460.0, 40.0));
             if let Some(caps) = &self.caps { draw_button_sized(cv, caps, x, y, bw, bh, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
-            let label = match dy { Some(_) => Self::NXUX_ICONS[k].to_string(), None => format!("{}. {}", k + 1, l(key)) };
+            let label = match dy { Some(_) => Self::NXUI_ICONS[k].to_string(), None => format!("{}. {}", k + 1, l(key)) };
             let size = if dy.is_some() { 24.0 } else { 14.0 * 40.0 / 18.0 };
             if let Some(t) = self.img_face(&label, size, cv.h, None, true) {
-                // (NXUX: the icon centred by its own ink, not the text line's box)
-                let (cx, cy) = if dy.is_some() { Self::nxux_ink_centre(&t) } else { (t.w as f32 / 2.0, t.h as f32 / 2.0) };
+                // (NXUI: the icon centred by its own ink, not the text line's box)
+                let (cx, cy) = if dy.is_some() { Self::nxui_ink_centre(&t) } else { (t.w as f32 / 2.0, t.h as f32 / 2.0) };
                 quad(cv, &t, (x + bw / 2.0) * r - cx, (y + bh / 2.0) * r - cy, [1.0; 3], a);
             }
         }
@@ -946,7 +946,7 @@ impl ModSelect {
             let (x, cy, bw) = self.speed_bar(y0, vw, cv.h, &label);
             let a = base;
             if let Some(t) = self.img(&label, 12.0, cv.h, None) { 
-                // (NXUX: over the line's left end)
+                // (NXUI: over the line's left end)
                 let (lx, ly) = if dy.is_some() { (x * r, cy - 16.0) } else { ((x - 5.0) * r - t.w as f32, cy) };
                 quad(cv, &t, lx, ly * r - t.h as f32 / 2.0, [1.0; 3], a)
             }
@@ -1048,7 +1048,7 @@ mod tests {
     fn bare() -> ModSelect {
         let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
-        ModSelect { kind: 15, open: None, closed: None, nxux_bar: 0.0, nxux_addons: false, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
+        ModSelect { kind: 15, open: None, closed: None, nxui_bar: 0.0, nxui_addons: false, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, awesome: None, text: HashMap::new(), title: String::new(), title_img: None,
             mode: 0, mania_map: None, icons: vec![], rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub: None, addon: vec![], addon_toggles: vec![] }
     }
@@ -1104,18 +1104,18 @@ mod tests {
         assert_eq!(mods, HT, "the press didn't reach the slots");
     }
 
-    /// NXUX: a press above the panel closes the mod selection, one inside it or just hovering doesn't.
+    /// NXUI: a press above the panel closes the mod selection, one inside it or just hovering doesn't.
     #[test]
-    fn nxux_click_outside_closes() {
+    fn nxui_click_outside_closes() {
         let mut s = bare();
         s.open = Some(0.0);
-        assert!(!s.nxux_click_outside(1, 5.0, 1000.0) && !s.nxux_click_outside(0, -5.0, 1000.0) && s.active());
-        assert!(s.nxux_click_outside(1, -5.0, 1000.0) && !s.active());
+        assert!(!s.nxui_click_outside(1, 5.0, 1000.0) && !s.nxui_click_outside(0, -5.0, 1000.0) && s.active());
+        assert!(s.nxui_click_outside(1, -5.0, 1000.0) && !s.active());
     }
 
-    /// NXUX: the bottom bar's commands move from under the panel to over it, the others staying where they are.
+    /// NXUI: the bottom bar's commands move from under the panel to over it, the others staying where they are.
     #[test]
-    fn nxux_takes_the_bar() {
+    fn nxui_takes_the_bar() {
         let mut cv = Canvas::new(640, 480, 0);
         let img = Arc::new(Image { w: 1, h: 4, rgba: [0u8, 255, 255, 255].into_iter().flat_map(|a| [0, 0, 0, a]).collect() });
         cv.rect(0.0, 0.0, 1.0, 1.0, [1.0; 3], 1.0, false);
@@ -1123,9 +1123,9 @@ mod tests {
         cv.rect(0.0, 0.0, 2.0, 2.0, [2.0; 3], 1.0, false);
         cv.bar = vec![1..2];
         let mut s = bare();
-        assert!(matches!(s.nxux_take_bar(&mut cv)[..], [Cmd::Sprite { .. }]) && s.nxux_bar == 45.0);
+        assert!(matches!(s.nxui_take_bar(&mut cv)[..], [Cmd::Sprite { .. }]) && s.nxui_bar == 45.0);
         assert!(cv.cmds.len() == 3 && matches!(cv.cmds[1], Cmd::Clip(None)));
-        assert!(s.nxux_take_bar(&mut cv).is_empty() && s.nxux_bar == 0.0, "no bar on this screen");
+        assert!(s.nxui_take_bar(&mut cv).is_empty() && s.nxui_bar == 0.0, "no bar on this screen");
     }
 
     #[test]

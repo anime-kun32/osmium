@@ -31,14 +31,14 @@ pub enum Cmd {
     /// Ends `Hold`'s group: the frame is what it was before the group, with the group over it at `alpha` (`additive`: plus the
     /// group's light x `alpha`).
     Merge { alpha: f32, additive: bool },
-    /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUX's panels; 0: none).
-    /// `.1`: its light × this (1: as it is; NXUX's darkened backdrop, at no extra cost on the GPU).
+    /// Everything drawn so far blurred in place, within the clip: a Gaussian of standard deviation σ px (osmium's video export intro card, NXUI's panels; 0: none).
+    /// `.1`: its light × this (1: as it is; NXUI's darkened backdrop, at no extra cost on the GPU).
     Blur(f32, f32),
-    /// Everything drawn so far set aside for `Warp` (`clear`: and the frame cleared to black) (NXUX's turned screen behind Options).
+    /// Everything drawn so far set aside for `Warp` (`clear`: and the frame cleared to black) (NXUI's turned screen behind Options).
     Keep { clear: bool },
     /// The frame `Keep` set aside, redrawn in perspective onto `quad`'s screen corners (top-left, top-right, bottom-right,
     /// bottom-left of the frame), over what's drawn since. `fade`: (alpha at the frame's bottom, share of its height it fades out over
-    /// going up; NXUX's reflection), else opaque.
+    /// going up; NXUI's reflection), else opaque.
     Warp { quad: [(f32, f32); 4], fade: Option<(f32, f32)> },
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
@@ -171,11 +171,11 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub bursts: std::ops::Range<usize>,
     /// the title screen's cookie (with its buttons), for what goes between it and the rest of the menu
     pub cookie: std::ops::Range<usize>,
-    /// the title screen's interface (its bars and what's on them, the music controls, user panel, tip), for NXUX's switch back to it
+    /// the title screen's interface (its bars and what's on them, the music controls, user panel, tip), for NXUI's switch back to it
     pub ui: std::ops::Range<usize>,
-    /// song select's bottom bar (first, if the skin has one) and all that's on it, for NXUX's mod selection to come from behind
+    /// song select's bottom bar (first, if the skin has one) and all that's on it, for NXUI's mod selection to come from behind
     pub bar: Vec<std::ops::Range<usize>>,
-    /// the screen's background image (menu, song select; None: not known), for NXUX's backdrop behind Options
+    /// the screen's background image (menu, song select; None: not known), for NXUI's backdrop behind Options
     pub backdrop: Option<Arc<Image>>,
     /// the Player's metadata layer darkness (title, epilepsy warning): the storyboard dim, max the spinner cover
     pub metadata_dark: f32,
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(c.raster()[0], 0);
     }
 
-    /// A clipped blur (NXUX's panels) leaves the frame outside the clip as it was.
+    /// A clipped blur (NXUI's panels) leaves the frame outside the clip as it was.
     #[test]
     fn blur_stays_inside_the_clip() {
         let mut c = Canvas::new(21, 21, 0);
