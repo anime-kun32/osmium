@@ -609,6 +609,10 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
                         next_bg(&mut m, now);
                         // (its "Now Playing" as the switch starts, not once it's over)
                         if let Some(t) = audio.track { m.now_playing(np(t), now) }
+                        // (and its new tip and online image: the old ones would show through the switch and be cut off at its end)
+                        m.set_tip(menu_tip(ctx), now);
+                        m.clear_banners();
+                        banners.reset(now);
                     }
                     m.update(now, mouse, 0, &[], size, audio, true);
                     let mut h = m.handoff(now, size, &ctx.sprites());
@@ -634,10 +638,10 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             let seamless = ctx.seamless.get();
             // (NXUI's switch back already did, and has run it since)
             if seamless { m.nxui_resume() } else { m.reenter(t0.elapsed().as_secs_f64() * 1000.0, false) }
-            banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
-            if !seamless { next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0) }
+            // (NXUI: the tip and online image too, or the screen never left: osu!direct's panel was over it)
+            if !seamless { banners.reset(t0.elapsed().as_secs_f64() * 1000.0); next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0) }
             ctx.fade_in(win);
-            m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
+            if !seamless { m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0) }
             // (NXUI's switch back already started it)
             if let (Some(t), false) = (&track, seamless) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
             // Back: the menu continues with whatever the song select left playing
