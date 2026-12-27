@@ -180,12 +180,12 @@ fn push_blur(ops: &mut Vec<Op>, verts: &mut Vec<f32>, s: f32, light: f32, w: usi
 }
 
 /// How much `Cmd::Blur` shrinks the frame before blurring: by 2 once σ is 4 px or more (the blur hides the lost detail), else not.
-/// Wider blurs shrink further, halving until σ is at most 6 px at the blur's resolution, so its taps (σ/4 apart) never skip pixels
-/// (they'd alias into a checkered pattern).
+/// Wider blurs shrink further, halving until σ is at most 4 px at the blur's resolution, so its taps (σ/4 apart) are never more than
+/// a pixel apart there: wider apart they skip pixels, and fine regular detail (a halftone, thin stripes) comes through as a grid.
 fn blur_scale(sigma: f32) -> usize {
     if sigma < 4.0 { return 1 }
     let mut k = 2;
-    while sigma / k as f32 > 6.0 && k < 32 { k *= 2 }
+    while sigma / k as f32 > 4.0 && k < 32 { k *= 2 }
     k
 }
 
