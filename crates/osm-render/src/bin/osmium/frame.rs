@@ -678,7 +678,7 @@ impl Ctx<'_> {
             Some(upload) => { let rgb = win.present_captured(&cv); self.save_screenshot(&rgb, cv.w, cv.h, upload, now) }
             None => win.present(cv),
         }
-        // OSM_FRAME_STATS=1: every 2 s, the average frame time split into the screen's own work (and the limiter's sleep), the overlays
+        // OSM_FRAME_STATS=1: on Linux each freeze as it happens (FREEZE lines, see `wayland::report_freeze`), and every 2 s, the average frame time split into the screen's own work (and the limiter's sleep), the overlays
         // added here, the GL submit and the swap. The Wii U has no environment: a `frame-stats.txt` in its app folder turns them on, and
         // they are added to that file.
         static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

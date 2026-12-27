@@ -42,7 +42,8 @@ struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option
     /// the buttons that pen holds down
     held: Vec<MouseButton>,
     /// the compositor's presentation clock is the monotonic one (what `mono_ns` reads), and the frames shown since `Wl::presented`
-    mono: bool, shown: Shown,
+    mono: bool, shown: Shown, /// when the last tracked frame reached the screen (monotonic ns; 0: none yet)
+    last_shown: u64,
     /// the drag over our surface (an offer with a file list), the clipboard's offer (replaced as it changes), files dropped since `drops`
     drag: Option<WlDataOffer>, selection: Option<WlDataOffer>, drops: Vec<std::path::PathBuf>,
     /// the colour manager's supported features and rendering intents, and whether the last image description asked for is ready
@@ -54,6 +55,15 @@ struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option
 /// worst), how many of those were shown at a vblank / scanned out without a compositor copy, and how many were replaced before being shown.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Shown { pub frames: u32, pub delay: f64, pub worst: f64, pub vsync: u32, pub direct: u32, pub dropped: u32 }
+
+/// With frames tracked, a wait this long (ms) is reported as a freeze.
+pub const FREEZE_MS: f64 = 50.0;
+
+/// Prints a freeze with the time of day, to match it with the compositor's and driver's logs.
+pub fn report_freeze(what: &str) {
+    let t = osm_assets::local_now();
+    eprintln!("FREEZE {:02}:{:02}:{:02} {what}", t.hour, t.minute, t.second);
+}
 
 fn mono_ns() -> u64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -86,7 +96,7 @@ impl Wl {
         let qh = queue.handle();
         let warp: Option<WpPointerWarpV1> = globals.bind(&qh, 1..=1, ()).ok();
         let constraints: Option<ZwpPointerConstraintsV1> = globals.bind(&qh, 1..=1, ()).ok();
-        let mut data = Data { surface, warp, pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), held: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None, pref_dirty: false, pref_lum: (0, 0) };
+        let mut data = Data { surface, warp, pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), held: Vec::new(), mono: false, shown: Shown::default(), last_shown: 0, drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None, pref_dirty: false, pref_lum: (0, 0) };
         let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
         // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
@@ -353,6 +363,8 @@ impl Dispatch<WpPresentationFeedback, u64> for Data {
             wp_presentation_feedback::Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, flags, .. } => {
                 let at = ((tv_sec_hi as u64) << 32 | tv_sec_lo as u64) * 1_000_000_000 + tv_nsec as u64;
                 let (ms, flags) = ((at as f64 - *swapped as f64) / 1e6, flags.into_result().unwrap_or(Kind::empty()));
+                let gap = at.saturating_sub(std::mem::replace(&mut d.last_shown, at)) as f64 / 1e6;
+                if gap >= FREEZE_MS && gap < at as f64 / 1e6 { report_freeze(&format!("screen: no new frame shown for {gap:.0} ms (this one waited {ms:.0} ms after its swap)")) }
                 let s = &mut d.shown;
                 (s.frames, s.delay, s.worst) = (s.frames + 1, s.delay + ms, s.worst.max(ms));
                 (s.vsync, s.direct) = (s.vsync + flags.contains(Kind::Vsync) as u32, s.direct + flags.contains(Kind::ZeroCopy) as u32);

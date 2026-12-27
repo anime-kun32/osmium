@@ -892,6 +892,8 @@ impl GlSide {
         #[cfg(target_os = "android")]
         if self.vsync { self.pace() }
         let prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
+        #[cfg(target_os = "linux")]
+        if s.track && prof.0 + prof.1 >= crate::wayland::FREEZE_MS { crate::wayland::report_freeze(&format!("draw: GL submit {:.0} ms, swap {:.0} ms", prof.0, prof.1)) }
         // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap
         if s.flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
         (prof, px)
