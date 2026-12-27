@@ -1854,8 +1854,7 @@ impl Options {
         let (w, a) = (self.w, self.a);
         // under the overlay the panel stays where it was scrolled
         let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
-        // (NXUI: with the sidebar, as it hardly moves while fading)
-        let bg_a = if slide.is_some() { a } else { (a * 4.0).min(1.0) };
+        let bg_a = (a * 4.0).min(1.0);
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
         // (NXUI: what's behind it blurred too, under a 0.75 -> 0 gradient right of the sidebar (cut off where the sidebar is, so the
         // two never overlap), and a soft shadow off its right edge)

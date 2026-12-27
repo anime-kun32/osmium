@@ -56,12 +56,11 @@ impl Options {
 }
 
 /// After the panel (its background drawn from `bg`, the column's contents from `rows`, its sidebar from `side_from`) at `p` slid in:
-/// the contents moved in from the left by the whole panel's width, as lazer's, the background and the sidebar by the sidebar's (`side` px).
-pub(super) fn nxui_slide(cv: &mut Canvas, [bg, rows, side_from]: [usize; 3], p: f32, width: f32, side: f32) {
-    let more = (1.0 - p) * (width - side);
-    crate::draw::shift_from(cv, bg, (-(1.0 - p) * side, 0.0));
-    crate::draw::shift_from(cv, rows, (-more, 0.0));
-    crate::draw::shift_from(cv, side_from, (more, 0.0));
+/// the background (its blur, gradient and shadow) and the contents moved in from the left together by the whole panel's width, as
+/// lazer's, the sidebar by its own (`side` px).
+pub(super) fn nxui_slide(cv: &mut Canvas, [bg, _rows, side_from]: [usize; 3], p: f32, width: f32, side: f32) {
+    crate::draw::shift_from(cv, bg, (-(1.0 - p) * width, 0.0));
+    crate::draw::shift_from(cv, side_from, ((1.0 - p) * (width - side), 0.0));
 }
 
 /// The column's rows fading out over the 25 units before `top` px (the header's bottom), by each one's centre.
