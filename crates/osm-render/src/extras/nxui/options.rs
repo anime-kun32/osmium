@@ -83,16 +83,8 @@ pub(super) fn nxui_ramp2(cv: &mut Canvas, rect: [f32; 4], a: f32, to: f32, fade:
 }
 
 /// Black over `[x0, y0, x1, y1]` px, `a` at the left edge to 0 at the right (`rev`: 0 at the left to `a` at the right).
-pub(super) fn nxui_ramp(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], a: f32) { ramp(cv, [x0, y0, x1, y1], a, false) }
-pub(super) fn nxui_ramp_rev(cv: &mut Canvas, rect: [f32; 4], a: f32) { ramp(cv, rect, a, true) }
-fn ramp(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], a: f32, rev: bool) {
-    static RAMPS: [std::sync::OnceLock<Arc<osm_assets::Image>>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    let img = RAMPS[rev as usize].get_or_init(|| Arc::new(osm_assets::Image { w: 64, h: 1, rgba: (0..64).flat_map(|x| {
-        let t = (x as f32 + 0.5) / 64.0;
-        [0, 0, 0, (255.0 * if rev { t } else { 1.0 - t }).round() as u8]
-    }).collect() }));
-    cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x0 + x1) / 2.0, cy: (y0 + y1) / 2.0, w: x1 - x0, h: y1 - y0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
-}
+pub(super) fn nxui_ramp(cv: &mut Canvas, rect: [f32; 4], a: f32) { crate::extras::nxui::ramp(cv, rect, a, false) }
+pub(super) fn nxui_ramp_rev(cv: &mut Canvas, rect: [f32; 4], a: f32) { crate::extras::nxui::ramp(cv, rect, a, true) }
 
 /// The scrollbar thumb as a pill: 4 wide, 6 in from the column's right edge `right` and 4 in at the ends (virtual units), white α0.5.
 pub(super) fn nxui_pill(cv: &mut Canvas, right: f32, y: f32, len: f32, a: f32, r: f32) {

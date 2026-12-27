@@ -10,6 +10,8 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let mut p = Panel::new(&skin, &b);
+    // OSM_NXUI=1: NXUI on (the panel's gradient background)
+    if std::env::var_os("OSM_NXUI").is_some() { osm_render::extras::nxui::set(true) }
     let dialog = a.get(3).is_some_and(|x| x == "dialog");
     let items = [Item { id: 1, title: "- new beginnings".into(), status: Status::Downloading, progress: Some(0.453) },
         Item { id: 2, title: "- My Love".into(), status: Status::Starting, progress: None }, Item { id: 3, title: "- Emerald Galaxy".into(), status: Status::Waiting, progress: None }];

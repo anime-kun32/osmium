@@ -521,7 +521,12 @@ impl Panel {
         // FlashColour(Gray, 500): from grey back to black
         let g = if self.flash_at == f64::MIN { 0.0 } else { 128.0 * (1.0 - prog(now, self.flash_at, 500.0)) };
         if !self.blank {
-            cv.rect((w - x * r).floor(), 50.0 * r, w - x * r + 120.0 * r, (50.0 + self.list_h + 20.0) * r, [g; 3], 180.0 / 255.0, false);
+            let bg = [(w - x * r).floor(), 50.0 * r, w - x * r + 120.0 * r, (50.0 + self.list_h + 20.0) * r];
+            // (NXUI: a gradient, clear at its left edge to black 0.75 at the right, the grey flash over it)
+            if crate::extras::nxui::on() {
+                crate::extras::nxui::ramp(cv, bg, 0.75, true);
+                cv.rect(bg[0], bg[1], bg[2], bg[3], [128.0; 3], 180.0 / 255.0 * g / 128.0, false);
+            } else { cv.rect(bg[0], bg[1], bg[2], bg[3], [g; 3], 180.0 / 255.0, false) }
             self.text(cv, "osu!direct", 14.0, true, (vw - x, 50.0), [154, 205, 50], 1.0);
             self.text(cv, "panel", 12.0, true, (vw - (x - 40.0), 58.0), [255; 3], 1.0);
         }
