@@ -225,7 +225,7 @@ pub struct Direct {
     btn_hov: [(bool, f64); 3], flash: [f64; 3], press: Option<(usize, (f32, f32))>,
     since: f64, prev_t: f64,
     /// the search box has the focus (not while the chat is open), and when it last lost it
-    focused: bool, unfocused_at: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
+    focused: bool, unfocused_at: f64, prev_buttons: i32, overlay_buttons: i32, inputs: Vec<Input>, vw: f32,
     /// the installs maps can be imported from (the tabs show when there is one), the tabs' hovers, the pressed tab, the Import tab
     /// (made on its first visit, kept after) and whether it is the one shown
     sources: Vec<Source>, tab_hov: [bool; 2], tab_press: Option<usize>, import: Option<Box<import::ImportTab>>, on_import: bool,
@@ -265,7 +265,7 @@ impl Direct {
             // the status list starts on All, then the screen's start selects Ranked (searching)
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
-            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
+            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, overlay_buttons: 0, inputs: vec![], vw: 640.0,
             sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false, online: available(), nxui_behind: None, nxui_out: None, nxui_at: now, nxui_tab: get("menu-osudirect") }
     }
 
@@ -441,7 +441,9 @@ impl Direct {
         self.dark = if d.abs() > 0.001 { self.dark + d * dtf.min(1.0) * 0.04 } else { 0.4 };
         // a press that began here keeps the mouse until its release, also over an overlay (the downloads list): a drag-scroll goes on
         let taken = i.taken && self.prev_buttons == 0;
-        let buttons = if taken || i.leaving { 0 } else { i.buttons };
+        // and one an overlay took stays the overlay's until its release: Options closing on its back button's press isn't a press on ours
+        self.overlay_buttons = i.buttons & if taken { !0 } else { self.overlay_buttons };
+        let buttons = if i.leaving { 0 } else { i.buttons & !self.overlay_buttons };
         let (pressed, released) = (buttons & !self.prev_buttons & 3, self.prev_buttons & !buttons & 3);
         self.prev_buttons = buttons;
         let m = if taken { (-1e4, -1e4) } else { (i.mouse.0 / r, i.mouse.1 / r) };
@@ -969,6 +971,17 @@ mod tests {
         let mut esc = frame(&[], false);
         esc.escape = true;
         assert_eq!(d.update(700.0, &esc, (640, 480)).1, Action::Back);
+    }
+
+    /// Options' back button lies over osu!direct's: the press that closes Options, still held once it's gone, doesn't leave.
+    #[test]
+    fn a_press_an_overlay_took_does_not_go_back() {
+        let mut d = direct();
+        let at = |buttons: i32, taken: bool| In { mouse: (20.0, 470.0), buttons, taken, ..frame(&[], false) };
+        for (t, b, taken) in [(0.0, 0, true), (16.0, 1, true), (32.0, 1, false), (48.0, 0, false)] {
+            assert_eq!(d.update(t, &at(b, taken), (640, 480)).1, Action::None);
+        }
+        assert_eq!(d.update(64.0, &at(1, false), (640, 480)).1, Action::Back);
     }
 
     #[test]
