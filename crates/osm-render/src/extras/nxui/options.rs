@@ -89,16 +89,6 @@ pub(super) fn nxui_ramp_rev(cv: &mut Canvas, rect: [f32; 4], a: f32) { crate::ex
 /// The scrollbar thumb as a pill: 4 wide, 6 in from the column's right edge `right` and 4 in at the ends (virtual units), white α0.5.
 pub(super) fn nxui_pill(cv: &mut Canvas, right: f32, y: f32, len: f32, a: f32, r: f32) {
     let (x0, x1, y0, y1) = ((right - 10.0) * r, (right - 6.0) * r, (y + 4.0) * r, (y + len - 4.0) * r);
-    let rad = (x1 - x0) / 2.0;
-    let (cx, top, bottom) = (x0 + rad, y0 + rad, (y1 - rad).max(y0 + rad));
-    let mut pts = vec![(x0, top), (x1, top), (x1, bottom), (x0, top), (x1, bottom), (x0, bottom)];
-    // the ends: half circles of 8 segments
-    for (cy, s) in [(top, -1.0f32), (bottom, 1.0)] {
-        for i in 0..8 {
-            let ang = |i: f32| std::f32::consts::PI * i / 8.0;
-            let p = |t: f32| (cx - rad * t.cos(), cy + s * rad * t.sin());
-            pts.extend([(cx, cy), p(ang(i as f32)), p(ang(i as f32 + 1.0))]);
-        }
-    }
+    let pts = crate::extras::nxui::pill_pts([x0, y0, x1, y1]);
     cv.cmds.push(Cmd::Tris { pts, rgb: WHITE.map(|v| v as f32), alpha: 0.5 * a, additive: false });
 }

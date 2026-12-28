@@ -987,7 +987,7 @@ impl Ranking {
             let by = 62.0 + sy / self.scroll.max * (VIEW - THUMB - 4.0);
             if ba > 0.001 { self.bar_drawn = Some([vw - 8.0, by, 6.0, THUMB]) }
             let rgb = if self.bar_hov { YELLOW_GREEN } else { [255.0; 3] };
-            out.push((1.1, Cmd::Tris { pts: vec![((vw - 8.0) * r, by * r), ((vw - 2.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, (by + THUMB) * r)], rgb, alpha: ba, additive: false }));
+            out.push((1.1, crate::extras::nxui::thumb([(vw - 8.0) * r, by * r, (vw - 2.0) * r, (by + THUMB) * r], r, rgb, ba)));
         }
         // the manager's blackness: every colour towards black, 0.018 a 60 Hz frame towards its target
         let (b, target, last) = &mut self.black;

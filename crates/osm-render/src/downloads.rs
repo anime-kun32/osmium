@@ -586,7 +586,7 @@ impl Panel {
         }
         // the column's scrollbar thumb over all of it (the dialogs' images and buttons included)
         let ta = self.thumb_alpha(now);
-        if let (Some(_), Some((tx, ty, th)), true) = (column, list_thumb(&self.scroll, [px, 70.0 + pin, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
+        if let (Some(_), Some((tx, ty, th)), true) = (column, list_thumb(&self.scroll, [px, 70.0 + pin, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.cmds.push(crate::extras::nxui::thumb([tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r], r, [255.0; 3], ta)) }
         if column.is_some() { cv.cmds.push(Cmd::Clip(None)) }
         // the pinned Import, over the column's top (sliding there / back); no fade in when the replaced dialog's already was
         if let Some(rsp) = self.response.take() {
@@ -605,7 +605,7 @@ impl Panel {
         for (it, y, bg) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll.pos), bg, 1.0, false, now, clip) }
         // the scrollbar thumb (pScrollableArea's): white, 6 wide
         let ta = self.thumb_alpha(now);
-        if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
+        if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.cmds.push(crate::extras::nxui::thumb([tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r], r, [255.0; 3], ta)) }
         cv.cmds.push(Cmd::Clip(None));
     }
 }

@@ -41,6 +41,29 @@ pub fn blur_behind(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], alpha: f32) {
     if fade { cv.cmds.push(Cmd::Merge { alpha, additive: false }) }
 }
 
+/// A pill over `[x0, y0, x1, y1]` px, upright: the rectangle with half-circle ends (8 segments each), as triangles.
+pub fn pill_pts([x0, y0, x1, y1]: [f32; 4]) -> Vec<(f32, f32)> {
+    let rad = (x1 - x0) / 2.0;
+    let (cx, top, bottom) = (x0 + rad, y0 + rad, (y1 - rad).max(y0 + rad));
+    let mut pts = vec![(x0, top), (x1, top), (x1, bottom), (x0, top), (x1, bottom), (x0, bottom)];
+    for (cy, s) in [(top, -1.0f32), (bottom, 1.0)] {
+        for i in 0..8 {
+            let p = |i: f32| { let t = std::f32::consts::PI * i / 8.0; (cx - rad * t.cos(), cy + s * rad * t.sin()) };
+            pts.extend([(cx, cy), p(i as f32), p(i as f32 + 1.0)]);
+        }
+    }
+    pts
+}
+
+/// A scroll area's thumb over `[x0, y0, x1, y1]` px (`r` px a unit, `rgb` 0..255): stable's rectangle, or with NXUI on a pill like
+/// Options': 4 units wide at most, about its centre line, and 4 units in at each end where it's long enough for that.
+pub fn thumb([x0, y0, x1, y1]: [f32; 4], r: f32, rgb: [f32; 3], alpha: f32) -> Cmd {
+    if !on() { return Cmd::Tris { pts: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)], rgb, alpha, additive: false } }
+    let dx = ((x1 - x0 - 4.0 * r) / 2.0).max(0.0);
+    let dy = if y1 - y0 - 8.0 * r >= x1 - x0 - 2.0 * dx { 4.0 * r } else { 0.0 };
+    Cmd::Tris { pts: pill_pts([x0 + dx, y0 + dy, x1 - dx, y1 - dy]), rgb, alpha, additive: false }
+}
+
 /// Black over `[x0, y0, x1, y1]` px, `a` at the left edge to 0 at the right (`rev`: 0 at the left to `a` at the right): a panel's
 /// gradient background.
 pub fn ramp(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], a: f32, rev: bool) {
@@ -59,4 +82,17 @@ pub fn push_behind(cv: &mut Canvas, dx: f32, dim: f32) {
     let (w, h) = (cv.w as f32, cv.h as f32);
     if dx.abs() >= 0.2 { cv.cmds.extend([Cmd::Keep { clear: true }, Cmd::Warp { quad: [(dx, 0.0), (w + dx, 0.0), (w + dx, h), (dx, h)], fade: None }]) }
     if dim > 0.0 { cv.rect(0.0, 0.0, w, h, [0.0; 3], dim, false) }
+}
+
+#[cfg(test)]
+mod pill_tests {
+    /// The pill's triangles never leave the box they round off, and reach all four of its sides.
+    #[test]
+    fn pill_stays_inside_its_box() {
+        let b = [10.0, 20.0, 14.0, 60.0];
+        let pts = super::pill_pts(b);
+        assert!(pts.len() % 3 == 0 && pts.iter().all(|p| p.0 >= b[0] - 1e-3 && p.0 <= b[2] + 1e-3 && p.1 >= b[1] - 1e-3 && p.1 <= b[3] + 1e-3));
+        let ext = |f: fn(f32, f32) -> f32, k: usize| pts.iter().map(|p| [p.0, p.1][k]).reduce(f).unwrap();
+        assert!((ext(f32::min, 1) - b[1]).abs() < 1e-3 && (ext(f32::max, 1) - b[3]).abs() < 1e-3 && ext(f32::min, 0) == b[0] && ext(f32::max, 0) == b[2]);
+    }
 }

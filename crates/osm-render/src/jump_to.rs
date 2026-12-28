@@ -329,7 +329,7 @@ impl JumpTo {
             crate::keybinds::clip_y(&mut cv.cmds[from..], TOP * r, (TOP + VIEW) * r);
             if let (Some((x, y, th)), ta) = (self.thumb_rect(), self.thumb_alpha(now)) {
                 let c = if self.thumb_hov { YELLOW_GREEN } else { [255; 3] };
-                cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, c.map(f32::from), ta, false);
+                cv.cmds.push(crate::extras::nxui::thumb([x * r, y * r, (x + 6.0) * r, (y + th) * r], r, c.map(f32::from), ta));
             }
             if let (true, Some(caps)) = (self.picker, self.caps.clone()) {
                 draw_button_sized(cv, &caps, RESET[0], RESET[1], RESET[2], RESET[3], button_tint(RESET_COLOUR, self.reset.0, self.reset.1, now), a, r);

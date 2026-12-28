@@ -445,7 +445,7 @@ impl CollectionDialog {
             crate::keybinds::clip_y(&mut cv.cmds[from..], AREA[1] * r, AREA[3] * r);
             if let (Some((x, y, th)), ta) = (self.thumb_rect(ox), self.thumb_alpha(now)) {
                 let c = if self.thumb_hov { YELLOW_GREEN } else { [255; 3] };
-                cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, c.map(f32::from), ta, false);
+                cv.cmds.push(crate::extras::nxui::thumb([x * r, y * r, (x + 6.0) * r, (y + th) * r], r, c.map(f32::from), ta));
             }
         }
         cv.cursor = Some(cv.cmds.len());

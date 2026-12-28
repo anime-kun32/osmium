@@ -690,7 +690,7 @@ impl Direct {
     /// The scrollbar thumb: white, YellowGreen while hovered.
     fn draw_scrollbar(&self, cv: &mut Canvas, bar: Option<(f32, f32, f32)>, a: f32, hov: bool) {
         let r = cv.h as f32 / 480.0;
-        if let (Some((x, y, th)), true) = (bar, a > 0.0) { cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, if hov { [154.0, 205.0, 50.0] } else { [255.0; 3] }, a, false) }
+        if let (Some((x, y, th)), true) = (bar, a > 0.0) { cv.cmds.push(crate::extras::nxui::thumb([x * r, y * r, (x + 6.0) * r, (y + th) * r], r, if hov { [154.0, 205.0, 50.0] } else { [255.0; 3] }, a)) }
     }
 
     /// One result row at (x, y), alpha `a`: its background `bg`, download `progress`, thumbnail, status icon, title + `suffix`, creator,

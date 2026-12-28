@@ -2377,7 +2377,7 @@ impl SongSelect {
         if nx.is_some() { sides.push((cv.cmds.len(), STAY)) }
         cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 64.0 / 255.0 * fade100, false);
         sides.push((cv.cmds.len(), if nx.is_some() { STAY } else if 73.0 + 310.0 * f > 240.0 { DOWN } else { UP }));
-        cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], fade100, false);
+        cv.cmds.push(crate::extras::nxui::thumb([(vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r], r, [255.0; 3], fade100));
         // osu! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
         // shrinks 0.45 → 0.4, a copy grows 0.45 → 0.49 fading 0.7 → 0; the hover one at 0.55 (fade 0.01 → 1, 100 ms)
         sides.push((cv.cmds.len(), DOWN)); // cookie, back button, user panel, buttons

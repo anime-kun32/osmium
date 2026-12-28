@@ -2286,7 +2286,7 @@ impl Chat {
             let th = (disp / self.content * disp - 4.0).max(14.0);
             let ty = ay + 2.0 + top / (self.content - disp) * (disp - th - 4.0);
             // (YellowGreen while hovered, as every scroll area's thumb)
-            rect(cv, (vw - 8.0, ty, 6.0, th), if self.thumb_hov.1 { YELLOW_GREEN } else { WHITE }, ta);
+            { let r = cv.h as f32 / 480.0; cv.cmds.push(crate::extras::nxui::thumb([(vw - 8.0) * r, ty * r, (vw - 2.0) * r, (ty + th) * r], r, (if self.thumb_hov.1 { YELLOW_GREEN } else { WHITE }).map(f32::from), ta)) }
             if ta > 0.001 { self.thumb_drawn = Some([vw - 8.0, ty, 6.0, th]) }
         }
     }
@@ -2429,7 +2429,7 @@ impl Chat {
         self.users_thumb_drawn = None;
         if let Some((_, [x, y, w, th])) = self.users_thumb(vw) {
             let ta = self.users_thumb_vis.get(now) * a;
-            rect(cv, (x, y, w, th), if self.users_thumb_hov.1 { YELLOW_GREEN } else { WHITE }, ta);
+            { let r = cv.h as f32 / 480.0; cv.cmds.push(crate::extras::nxui::thumb([x * r, y * r, (x + w) * r, (y + th) * r], r, (if self.users_thumb_hov.1 { YELLOW_GREEN } else { WHITE }).map(f32::from), ta)) }
             if ta > 0.001 { self.users_thumb_drawn = Some([x, y, w, th]) }
         }
     }
