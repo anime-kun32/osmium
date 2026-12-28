@@ -65,6 +65,7 @@ const BUTTONS_Y: f32 = 50.0 + 24.0 + 12.0 + 12.0 + 14.0 + 100.0;
 mod extras;
 #[cfg(test)]
 use extras::marquee_offset;
+pub(crate) use extras::marquee_image;
 /// A stacked set's y now: from → to since t0 over `STACK_MOVE` ms, ease out.
 fn move_y((from, to, t0): (f32, f32, f64), now: f64) -> f32 { from + (to - from) * ease_out(prog(now, t0, STACK_MOVE)) }
 /// The width the dialog's text lines get before they scroll: the panel's 120 less a margin, or what is left before the screen edge

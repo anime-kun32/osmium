@@ -707,7 +707,14 @@ impl Direct {
         let icon = match map.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
         if let Some(s) = self.status_icons[icon].clone() { Self::sprite(cv, &s, ((x + rw - 12.0) * r, (y + 19.0) * r), 0.8, WHITE, a) }
         let title = if map.artist.is_empty() { map.title.clone() } else { format!("{} - {}", map.artist, map.title) } + suffix;
-        self.text(cv, &title, 12.0, Face::Bold, (x + 32.0, y), (0.0, 0.0), WHITE, a, false);
+        // (osmium's: a title too long for the room before the creator's name scrolls there, its ends fading, as the downloads panel's
+        // names do; stable lets it run under the name)
+        let hf = cv.h as f32;
+        let room = rw - 32.0 - self.text_w(&map.creator, 12.0, Face::Bold, hf) - 6.0;
+        match self.text_img(&title, 12.0, Face::Bold, hf, false).filter(|i| crate::extras::enabled() && room > 0.0 && i.w as f32 / r > room) {
+            Some(img) => crate::downloads::marquee_image(cv, img, (x + 32.0, y), room, WHITE, a, (now, born), None),
+            None => self.text(cv, &title, 12.0, Face::Bold, (x + 32.0, y), (0.0, 0.0), WHITE, a, false),
+        }
         self.text(cv, &map.creator, 12.0, Face::Bold, (x + rw, y), (1.0, 0.0), WHITE, a, false);
         self.text(cv, sub, 10.0, Face::Regular, (x + 32.0, y + 11.0), (0.0, 0.0), WHITE, a, false);
         // difficulty icons from the right (Width − 60, 20 apart, at most 13): the mode after '@' (none: taiko's, as stable starts it)
