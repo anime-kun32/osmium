@@ -514,6 +514,24 @@ impl Ctx<'_> {
         self.leaving_play.set(from_play);
         self.notice.borrow_mut().clear(self.t0.elapsed().as_secs_f64() * 1000.0);
     }
+    /// A frame of the quick retry hold (`last`: the ms of the one before, NaN at first): holding QuickRetry (or Ctrl+R) raises the
+    /// transition overlay +10 per 60 fps frame, releasing (or not `listen`) lowers it -3; true at 100, the screen then being `faded`.
+    /// Not while a screen transition runs.
+    fn retry_hold(&self, win: &Window, listen: bool, now: f64, last: &mut f64) -> bool {
+        let f = if last.is_nan() { 0.0 } else { (now - *last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
+        *last = now;
+        let (v, st, t) = self.fade.get();
+        if st != Fade::Idle { return false }
+        let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+        if listen && (win.is_xna_down(self.opts.borrow().binds.key(QUICK_RETRY)) || ctrl && win.is_key_down(Key::KeyR)) {
+            let v = (v.max(0.0) + 10.0 * f).min(100.0);
+            let done = v >= 100.0;
+            self.fade.set((v, if done { Fade::Done } else { st }, t));
+            return done
+        }
+        if v > 0.0 { self.fade.set(((v - 3.0 * f).max(0.0), st, t)) }
+        false
+    }
     /// The screen darkens to `level` (percent) at once and fades back in (the intro skip's flash).
     fn flash(&self, level: f64) { let (_, _, t) = self.fade.get(); self.fade.set((level, Fade::In, t)) }
     /// The Exit transition over the current screen: the overlay rises 0.6 per 60 fps frame, music volume

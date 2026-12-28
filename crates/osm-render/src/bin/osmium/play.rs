@@ -1564,20 +1564,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             }
             track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: buttons | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
         }
-        // quick retry (also while paused / failed): holding QuickRetry (or Ctrl+R) raises the transition overlay
-        // +10 per 60 fps frame, releasing lowers it −3; at 100: `pause-retry-click` and the map restarts. Not with Cinema, nor
-        // while a screen transition runs (== 2)
-        let (v, st, ft) = ctx.fade.get();
-        if mods & osm_render::modselect::CINEMA == 0 && st == Fade::Idle {
-            let f = if retry_last.is_nan() { 0.0 } else { (now - retry_last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
-            let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-            // (a visible chat has the keyboard: the key reads as released)
-            if !ctx.chat.borrow().visible() && (win.is_xna_down(ctx.opts.borrow().binds.key(QUICK_RETRY)) || ctrl && win.is_key_down(Key::KeyR)) {
-                let v = (v.max(0.0) + 10.0 * f).min(100.0);
-                if v >= 100.0 { play_ui(&["pause-retry-click"]); retry = true; ctx.fade.set((100.0, Fade::Done, ft)) } else { ctx.fade.set((v, st, ft)) }
-            } else if v > 0.0 { ctx.fade.set(((v - 3.0 * f).max(0.0), st, ft)) }
-        }
-        retry_last = now;
+        // quick retry (also while paused / failed; not with Cinema): `pause-retry-click` and the map restarts
+        // (a visible chat has the keyboard: the key reads as released)
+        if mods & osm_render::modselect::CINEMA == 0 && ctx.retry_hold(win, !ctx.chat.borrow().visible(), now, &mut retry_last) { play_ui(&["pause-retry-click"]); retry = true }
         if let Some((v, last)) = pause_loop.as_mut() {
             let f = ((now - *last) / (1000.0 / 60.0)) as f32;
             let nv = (*v + (if win.focused() { 0.05 } else { -0.05 }) * f).clamp(0.0, 1.0);

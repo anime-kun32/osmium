@@ -1,4 +1,4 @@
-//! osmium's own on the ranking screen (a child module of `ranking.rs`): the play's pp, worked out locally.
+//! osmium's own on the ranking screen (a child module of `ranking.rs`): the play's pp, worked out locally, and when Quick Retry works there.
 use super::*;
 
 impl Score {
@@ -15,6 +15,9 @@ impl Score {
 }
 
 impl Ranking {
+    /// Whether Quick Retry works here: the Retry button is there and could be clicked (no medal still to be shown, which takes the screen).
+    pub fn can_retry(&self) -> bool { !self.replay_view && !self.loading && self.medals_seen() }
+
     /// The play's pp (osmium's own; stable shows none offline): the number in the skin's score font at the counts' size (0.625 · 1.12),
     /// "pp" after it in the screen's text face at the digits' height (score fonts have no letters). Right of the score bar on the score's
     /// line (y 94), 12 after the panel, when it fits before the grade (8 to spare); else (4:3) in the free space left of the HP graph,

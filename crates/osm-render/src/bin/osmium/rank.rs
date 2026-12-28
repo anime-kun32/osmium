@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "extras/rank.rs"]
+mod extras;
+
 /// The ranking screen after a completed play (`replaying`: of a watched replay; `auto`: an Auto play). Returns how it was left.
 /// `rec`: the play's recorder, `skip_boundary` its skip point (the saved replay).
 #[allow(clippy::too_many_arguments)]
@@ -229,6 +232,7 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
     ctx.fade_in(win);
     ctx.music_cap.set(50.0);
     let (mut hist, mut leaving): (Vec<Input>, Option<Action>) = (vec![], None);
+    let mut retry_last = f64::NAN;
     // an online replay: its download (the result comes back on the channel) and the frames once they arrived
     let (dl_tx, dl_rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
     let mut fetched: Option<(Vec<osm_db::Frame>, i32)> = None;
@@ -270,6 +274,8 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
         if !taken.keys && leaving.is_none() && win.is_key_pressed(Key::F2) { export(h as f32) }
         // F3 renders it to a video (osmium's own)
         if osm_render::extras::enabled() && !taken.keys && leaving.is_none() && win.is_key_pressed(Key::F3) { render(h as f32) }
+        // holding Quick Retry restarts the map, as in play (osmium's own)
+        if osm_render::extras::enabled() && leaving.is_none() && extras::quick_retry(win, ctx, &rk, !taken.keys && !typing, now, &mut retry_last) { leaving = Some(Action::Retry) }
         if ctx.opts_took.get() { keys.clear() }
         if !taken.keys && !ctx.opts_took.get() {
             let ts = rk.type_name(win.edits());

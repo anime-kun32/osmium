@@ -1363,6 +1363,14 @@ mod tests {
         assert_eq!(r.black.0, 0.0);
     }
 
+    #[test]
+    fn quick_retry_only_with_the_retry_button() {
+        let mut r = bare(0.0);
+        assert!(r.can_retry());
+        r.replay_view = true;
+        assert!(!r.can_retry());
+    }
+
     fn bare(now: f64) -> Ranking {
         let s = Score { n300: 10, score: 1234, ..Default::default() };
         Ranking { replay_view: false, no_back: false, leaving: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
