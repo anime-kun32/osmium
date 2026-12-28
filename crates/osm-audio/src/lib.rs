@@ -21,8 +21,12 @@ pub const MASTER: usize = 0;
 pub const EFFECT: usize = 1;
 pub const MUSIC: usize = 2;
 
-/// Linear gain of channel `EFFECT` or `MUSIC`: channel × master / 100 as a 0..1 BASS volume.
-pub fn gain(ch: usize) -> f32 { use std::sync::atomic::Ordering::Relaxed; (VOLUME[ch].load(Relaxed) * VOLUME[MASTER].load(Relaxed)) as f32 / 10000.0 }
+/// osmium's own: a factor over every channel (f32 bits), below 1 while the window is inactive (cfg VolumeInactive).
+static FADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1f32.to_bits());
+pub fn set_fade(k: f32) { FADE.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed) }
+
+/// Linear gain of channel `EFFECT` or `MUSIC`: channel × master / 100 as a 0..1 BASS volume (× osmium's `set_fade`).
+pub fn gain(ch: usize) -> f32 { use std::sync::atomic::Ordering::Relaxed; (VOLUME[ch].load(Relaxed) * VOLUME[MASTER].load(Relaxed)) as f32 / 10000.0 * f32::from_bits(FADE.load(Relaxed)) }
 
 /// Stereo PCM at 44.1 kHz.
 pub struct Sample { pub l: Vec<f32>, pub r: Vec<f32>, /// sample rate of the source file (spinner frequency modulation is relative to it)

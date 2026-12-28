@@ -14,6 +14,11 @@ impl Ctx<'_> {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         self.mode.set(mode);
         osm_render::set_window_active(win.focused());
+        if osm_render::extras::enabled() {
+            let mut fade = self.inactive_vol.get();
+            osm_audio::set_fade(fade.update(win.focused(), self.opts.borrow().cfg.num("VolumeInactive", 25.0).clamp(0.0, 100.0) as f32 / 100.0, now));
+            self.inactive_vol.set(fade);
+        }
         self.pickups(win, now);
         // a press held on something clickable keeps every scroll area off the wheel (stable's handled click)
         let mbits = |f: &dyn Fn(MouseButton) -> bool| [MouseButton::Left, MouseButton::Right, MouseButton::Middle].iter().enumerate().fold(0u8, |m, (k, &b)| m | (f(b) as u8) << k);

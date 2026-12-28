@@ -666,6 +666,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.check_lit("Audio compatibility mode", "Use legacy audio engine (higher latency but more compatible)", "AudioCompatibility", false);
     t.sub("Options_Audio_Volume", &[], false);
     t.slider("Options_Audio_Master", "VolumeUniversal", 100.0, 0.0, 100.0, true, true, "%");
+    // osmium's own (osu!(lazer)'s option): the volume while the window is inactive
+    if crate::extras::enabled() { t.slider("Master (window inactive):", "VolumeInactive", 25.0, 0.0, 100.0, true, true, "%"); t.star() }
     t.slider("Options_Audio_Music", "VolumeMusic", 80.0, 0.0, 100.0, true, true, "%");
     t.slider("Options_Audio_Effect", "VolumeEffect", 80.0, 0.0, 100.0, true, true, "%");
     t.check("FunSpoiler_Hitsounds", "IgnoreBeatmapSamples", false);
@@ -2198,6 +2200,7 @@ mod tests {
         let starred = |key: &str| o.items.iter().any(|i| i.special && matches!(&i.kind, Kind::Check { key: k, .. } | Kind::Slider { key: k, .. } | Kind::Drop { key: k, .. } if *k == key));
         assert!(!starred("SnakingSliders") && !starred("RenderFps"));
         assert_eq!(starred("SnakingOutSliders"), crate::extras::enabled());
+        assert_eq!(starred("VolumeInactive"), crate::extras::enabled());
         assert!(!starred("Instafade"));
     }
 
