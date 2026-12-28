@@ -34,6 +34,8 @@ impl Direct {
         let from = cv.cmds.len();
         crate::extras::nxui::blur_behind(cv, [0.0, 0.0, width, h], 1.0);
         cv.rect(0.0, 0.0, width, h, [0.0; 3], 0.4, false);
+        // a soft shadow off its left edge, as Options' has off its right
+        crate::extras::nxui::ramp(cv, [-20.0 * h / 480.0, 0.0, 0.0, h], 0.4, true);
         // the title screen's osu!direct tab, where that screen has it when the panel is in: it comes out with the panel, on its edge
         if let Some(t) = &self.nxui_tab { Self::sprite(cv, t, (-(t.img.w as f32 / t.scale as f32 * 0.625 * h / 480.0) / 2.0, h / 2.0), 1.0, WHITE, 1.0) }
         Some(from)
