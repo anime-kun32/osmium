@@ -85,6 +85,13 @@ impl SongSelect {
         for i in 0..sides.len() - 1 {
             let ((a, side), b) = (sides[i], sides[i + 1].0);
             slide(&mut cv.cmds[a..b], d, side * r);
+            // (they fade as they go, all but the cookie: a skin's bar art can be far taller than the 110 units it slides, and what
+            // was left of it stayed on screen until the switch ended)
+            if side.is_nan() { continue }
+            for (j, c) in cv.cmds[a..b].iter_mut().enumerate() {
+                if cookie.contains(&(a + j)) { continue }
+                if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } = c { *alpha *= k }
+            }
         }
         sides.pop();
         // (the cookie, in a sliding group, back where it was; then moved: in from the title screen's, out to its middle)
