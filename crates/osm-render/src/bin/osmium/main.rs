@@ -989,7 +989,8 @@ fn game_main() {
     run(win)
 }
 
-/// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
+/// A start-up error: printed, and also shown in the system's message window (a double-clicked osmium has no console to read it in;
+/// Linux without kdialog / zenity: printed only).
 fn fatal(msg: &str) -> ! {
     eprintln!("osmium: {msg}");
     // stderr has nowhere to go when double-clicked
@@ -1000,6 +1001,19 @@ fn fatal(msg: &str) -> ! {
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         // MB_ICONERROR
         unsafe { MessageBoxW(std::ptr::null_mut(), wide(msg).as_ptr(), wide("osmium!").as_ptr(), 0x10) };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!("display dialog \"{}\" with title \"osmium!\" buttons {{\"OK\"}} default button 1 with icon stop", msg.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"));
+        let _ = std::process::Command::new("osascript").args(["-e", &script]).output();
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "wasi", target_os = "cafe", target_os = "android")))]
+    {
+        use std::process::{Command, Stdio};
+        let (kdialog, zenity) = (["--title", "osmium!", "--error", msg], ["--error", "--no-markup", "--title", "osmium!", "--text", msg]);
+        // the desktop's own first, the other one only when that isn't installed
+        let tools = if platform::portal_is_kde() { [("kdialog", &kdialog[..]), ("zenity", &zenity[..])] } else { [("zenity", &zenity[..]), ("kdialog", &kdialog[..])] };
+        let _ = tools.iter().find_map(|(cmd, args)| Command::new(cmd).args(*args).stderr(Stdio::null()).status().ok());
     }
     #[cfg(target_os = "cafe")]
     osm_render::cafe::exit(1);
