@@ -317,6 +317,9 @@ struct Layout { name: Vec<String>, text: Vec<String>, text_x: f32, height: f32, 
 /// A tab: its channel, place, colour, hover and the close button's hover.
 struct Tab { name: String, pos: Mover, colour: Fader, label: Fader, hov: (bool, f64), close_hov: bool, alert: bool }
 
+/// What a press landed on that clicks on its release: a link in a message, a sender's name, a user's panel.
+enum Pressed { Link(String), Name(i32), Panel(i32) }
+
 pub struct Chat {
     tex: Tex, texts: Texts, skin_emoji: SkinLookup<'static>, emoji: HashMap<u32, Option<Sp>>,
     /// 0 hidden, 1 chat, 2 chat + users; the state before; when it last toggled
@@ -358,7 +361,7 @@ pub struct Chat {
     /// mark-as-read: (channel, due)
     mark: Option<(String, f64)>, marked: Option<(String, usize)>,
     /// a press inside the chat or users panel waiting for its release
-    press: Option<(f32, f32)>, prev_buttons: i32, last: f64, me: String,
+    press: Option<((f32, f32), Pressed)>, prev_buttons: i32, last: f64, me: String,
     /// the hovered message line link or name: (message index, link or usize::MAX for the name)
     hov_line: Option<(usize, usize)>,
     l: HashMap<String, String>, inst: std::path::PathBuf,
@@ -1556,6 +1559,16 @@ impl Chat {
 
     #[allow(clippy::too_many_arguments)]
     fn mouse(&mut self, now: f64, i: &In, m: (f32, f32), vw: f32, press: bool, release: bool, cfg: &mut Cfg, f: &mut Frame) {
+        // a link, name or panel clicks on the release, if that is within 10 units of the press (dragged or not)
+        if i.buttons & 1 == 0 {
+            if let Some((_, on)) = self.press.take().filter(|(p, _)| release && (p.0 - m.0).hypot(p.1 - m.1) < 10.0) {
+                match on {
+                    Pressed::Link(url) => self.handle_link(&url, cfg, now, f),
+                    Pressed::Name(id) => self.open_profile(id, true, f),
+                    Pressed::Panel(id) => { f.sounds.push("click-short-confirm"); self.open_profile(id, false, f) }
+                }
+            }
+        }
         // buttons (over everything of the chat)
         let mut on_button = false;
         for k in 0..4 {
@@ -1585,9 +1598,7 @@ impl Chat {
         let in_users = self.vis == 2 && m.1 < 320.0;
         if in_chat || in_users { f.mouse_taken = true }
         // (the chat's background takes clicks: a press on it is a handled click)
-        if press { self.press = Some(m); crate::click::landed(); if !(in_users && self.search_hit(m)) { self.search_focus = false } }
-        let clicked = release && self.press.take().is_some_and(|p| (p.0 - m.0).abs() < 4.0 && (p.1 - m.1).abs() < 4.0);
-        if !release && i.buttons & 1 == 0 { self.press = None }
+        if press { crate::click::landed(); if !(in_users && self.search_hit(m)) { self.search_focus = false } }
         // tabs: the add tab, then the channel tabs (selected one on top, then the first)
         self.tabs_mouse(now, m, press, release, vw, cfg, f);
         // messages
@@ -1605,14 +1616,11 @@ impl Chat {
         if let Some((mi, l)) = hov {
             let msg = &self.channels[self.active].buffer[mi];
             if l != usize::MAX { f.tooltip = Some(format!("link: {}", msg.links[l].url)) }
-            if clicked {
-                if l == usize::MAX { if let Some(u) = msg.user { self.open_profile(u, true, f) } }
-                else { let url = msg.links[l].url.clone(); self.handle_link(&url, cfg, now, f) }
-            }
+            if press { self.press = if l == usize::MAX { msg.user.map(Pressed::Name) } else { Some(Pressed::Link(msg.links[l].url.clone())) }.map(|on| (m, on)) }
         }
-        // a press inside on the thumb or off the lines may become a drag
-        if press { self.chat_drag.arm(m, inside && (self.thumb_hov.0 || hov.is_none())) }
-        if self.vis == 2 && in_users { self.users_mouse(now, i, m, vw, press, clicked, cfg, f) }
+        // a press anywhere inside may become a drag, on a link or a name too
+        if press { self.chat_drag.arm(m, inside) }
+        if self.vis == 2 && in_users { self.users_mouse(now, i, m, vw, press, cfg, f) }
     }
 
     /// The message area at `m`: inside it, and its scrollbar thumb's height.
@@ -1954,7 +1962,7 @@ impl Chat {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn users_mouse(&mut self, now: f64, i: &In, m: (f32, f32), vw: f32, press: bool, clicked: bool, cfg: &mut Cfg, f: &mut Frame) {
+    fn users_mouse(&mut self, now: f64, i: &In, m: (f32, f32), vw: f32, press: bool, cfg: &mut Cfg, f: &mut Frame) {
         // the filter dropdown is above everything there
         let mut sounds = vec![];
         let (picked, took) = self.filter.update(now, m, press, &mut sounds);
@@ -2027,7 +2035,7 @@ impl Chat {
             let on = hovered == Some(*id);
             if on != u.hov.0 { u.hov = (on, now); if on { f.sounds.push("click-short") } }
         }
-        if let (Some(id), true) = (hovered, clicked) { f.sounds.push("click-short-confirm"); self.open_profile(id, false, f) }
+        if let (Some(id), true) = (hovered, press) { self.press = Some((m, Pressed::Panel(id))) }
     }
 }
 
@@ -2798,6 +2806,31 @@ mod tests {
         frame(&mut c, &mut cfg, (m.0, m.1 + 21.0), 1);
         let want = (p0 + 20.0 * (content - ah) / (ah - th - 4.0)).min(c.users_scroll.max);
         assert!((c.users_scroll.pos - want).abs() < 1e-2, "thumb drag: {} -> {}, want {want}", p0, c.users_scroll.pos);
+    }
+
+    /// A press on a link drags the messages; the link opens only if the release is within 10 units of the press.
+    #[test]
+    fn dragging_on_a_link_scrolls() {
+        let (mut c, mut cfg) = chat();
+        c.incoming(Incoming::ChannelJoined("#osu".into()), 0.0, 0.0);
+        c.update(0.0, &input(Keys::default()), &mut cfg);
+        for _ in 0..40 { c.incoming(msg("bob", "see https://osu.ppy.sh/ now", "#osu", 5), 0.0, 100.0) }
+        c.update(1600.0, &input(Keys { toggle: true, ..Default::default() }), &mut cfg);
+        let mut t = 3000.0;
+        let mut frame = |c: &mut Chat, cfg: &mut Cfg, m: (f32, f32), buttons: i32| { t += 16.0; c.update(t, &In { mouse: (m.0 * 1.5, m.1 * 1.5), buttons, ..input(Keys::default()) }, cfg) };
+        for _ in 0..60 { frame(&mut c, &mut cfg, (-1.0, -1.0), 0); }
+        assert!(c.scroll.max > 100.0, "nothing to scroll: {}", c.scroll.max);
+        let ay = c.area_y(4000.0);
+        let m = (0..600).map(|x| (x as f32, ay + 40.0)).find(|&m| c.line_at(m, ay).is_some_and(|(_, l)| l != usize::MAX)).expect("a link on screen");
+        let opened = |f: &Frame| !f.out.is_empty();
+        let p0 = c.scroll.pos;
+        for (dy, b) in [(0.0, 0), (0.0, 1), (1.0, 1), (31.0, 1)] { assert!(!opened(&frame(&mut c, &mut cfg, (m.0, m.1 + dy), b))) }
+        assert!((c.scroll.pos - (p0 - 30.0)).abs() < 1e-2, "{p0} -> {}", c.scroll.pos);
+        assert!(!opened(&frame(&mut c, &mut cfg, (m.0, m.1 + 31.0), 0)), "a drag opened the link");
+        for _ in 0..200 { frame(&mut c, &mut cfg, (-1.0, -1.0), 0); }
+        let m = (0..60).map(|y| (m.0, ay + 30.0 + y as f32)).find(|&m| c.line_at(m, ay).is_some_and(|(_, l)| l != usize::MAX)).expect("a link on screen");
+        frame(&mut c, &mut cfg, m, 1);
+        assert!(opened(&frame(&mut c, &mut cfg, (m.0, m.1 + 6.0), 0)), "a click didn't open the link");
     }
 
     #[test]
