@@ -142,23 +142,27 @@ const FAN_DISC: f32 = 27.0;
 /// how long the picked mode's icon takes to zoom out
 const BURST_MS: f64 = 500.0;
 const FAN_PILL: f32 = 11.0;
-/// from a disc's centre to its pill's right end, and how far left of the centre still hits the row
+/// the arc's radius, and how far along it the first disc and each one after are
+const BEND: f32 = 620.0;
+const FAN_FIRST: f32 = 45.0;
+const FAN_STEP: f32 = 61.0;
+/// from a disc's centre to its pill's right end, and to the longest pill's left end
 const FAN_GAP: f32 = FAN_DISC + 5.0;
 const FAN_LEFT: f32 = FAN_GAP + 78.0;
 
 /// Mode `i`'s disc centre and tilt, `u` of the way out (0: behind the button, over 1: overshooting), for a button at `x0`.
 fn fan_at(i: usize, x0: f32, u: f32) -> (f32, f32, f32) {
-    const BEND: f32 = 620.0;
-    let ang = (45.0 + 61.0 * i as f32) * u / BEND;
+    let ang = (FAN_FIRST + FAN_STEP * i as f32) * u / BEND;
     (x0 + 28.8 + BEND * (1.0 - ang.cos()), 430.0 - BEND * ang.sin(), ang)
 }
 
-/// The mouse `m` is on mode `i`'s row of the open fan: its disc, its pill or between them.
+/// The mouse `m` is on mode `i`'s row of the open fan: its slice of the arc, halfway to the next ones (no gaps between them), from a
+/// little left of the names to a little right of the discs.
 pub(super) fn on_fan(i: usize, x0: f32, m: (f32, f32)) -> bool {
-    let (cx, cy, ang) = fan_at(i, x0, 1.0);
-    let (dx, dy, (sn, cs)) = (m.0 - cx, m.1 - cy, ang.sin_cos());
-    let (x, y) = (dx * cs + dy * sn, dy * cs - dx * sn);
-    x.hypot(y) <= FAN_DISC || (-FAN_LEFT..=0.0).contains(&x) && y.abs() <= FAN_PILL
+    // from the arc's centre
+    let (dx, dy) = (x0 + 28.8 + BEND - m.0, 430.0 - m.1);
+    let along = dy.atan2(dx) * BEND - FAN_FIRST - FAN_STEP * i as f32;
+    (-FAN_STEP / 2.0..FAN_STEP / 2.0).contains(&along) && (-FAN_DISC - 16.0..=FAN_LEFT + 14.0).contains(&(dx.hypot(dy) - BEND))
 }
 
 /// A white pill (a disc when square) `w` x `h` px, with soft edges.
@@ -263,6 +267,14 @@ mod tests {
             for m in [(x, y), label] { for j in 0..4 { assert_eq!(on_fan(j, 140.0, m), i == j) } }
         }
         assert!(!on_fan(0, 140.0, (168.8, 440.0)), "the Mode button");
+        // no gaps: between two names, between two discs
+        for back in [0.0, 80.0] {
+            let p = |i: usize| (at[i].0 - back * at[i].2.cos(), at[i].1 - back * at[i].2.sin());
+            for i in 0..3 {
+                let (a, b) = (p(i), p(i + 1));
+                for k in 0..=20 { let k = k as f32 / 20.0; assert_eq!((0..4).filter(|&j| on_fan(j, 140.0, (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))).count(), 1) }
+            }
+        }
     }
 
     #[test]
