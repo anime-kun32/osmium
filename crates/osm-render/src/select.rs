@@ -2432,7 +2432,8 @@ impl SongSelect {
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
         if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first().filter(|_| self.button_shown(0))) {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
-            put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - since) / 1000.0) as f32), WHITE, 1.0, r)
+            let pop = if self.nxui_landed() { 1.0 } else { crate::back::out_elastic(((now - since) / 1000.0) as f32) };
+            if !self.nxui_fly(&mut cv, now, b[0]) { put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), pop, WHITE, 1.0, r) }
         }
         bar.push(buttons_from..cv.cmds.len());
         sides.push((cv.cmds.len(), UP));

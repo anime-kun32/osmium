@@ -141,6 +141,10 @@ fn zoom(cmds: &mut [Cmd], from: (f32, f32), to: (f32, f32), s: f32) {
 const FAN_DISC: f32 = 27.0;
 /// how long the picked mode's icon takes to zoom out
 const BURST_MS: f64 = 500.0;
+/// and its row to turn into the Mode button's icon
+const FLY_MS: f64 = 400.0;
+/// an icon's longer side on its disc
+const FAN_ICON: f32 = FAN_DISC * 1.3;
 const FAN_PILL: f32 = 11.0;
 /// the arc's radius, and how far along it the first disc and each one after are
 const BEND: f32 = 620.0;
@@ -194,10 +198,33 @@ impl SongSelect {
     /// The mode menu's fan (in `draw_picker`'s place): the modes come out from behind the bar one after another.
     pub(super) fn nxui_fan(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let out: [f32; 4] = std::array::from_fn(|i| self.picker.fan_out(i, now));
-        self.picker.burst = self.picker.burst.filter(|b| now - b.1 < BURST_MS);
-        if out.iter().all(|&u| u <= 0.0) && self.picker.burst.is_none() { return }
+        let burst = self.picker.burst.filter(|b| now - b.1 < BURST_MS);
         let r = cv.h as f32 / 480.0;
         let x0 = self.button_rects(vw).first().map_or(140.0, |b| b[0]);
+        // (the furthest first, so they come out from under the nearer ones; the picked one is on its way to the button instead)
+        for i in (0..4).rev() {
+            let u = out[i];
+            if u <= 0.0 || !self.picker.open && burst.is_some_and(|b| b.0 == i) { continue }
+            let a = (u * 2.0).min(1.0);
+            self.nxui_row(cv, i, fan_at(i, x0, u), 0.4 + 0.6 * u, (a, a), now)
+        }
+        // the picked mode's icon zooms out of its place while the fan folds, as the big one in the middle does on Play (additive,
+        // turning sky blue, scale 1 -> 2, a slight turn), but quicker and from full brightness
+        if let Some((at, i, (sp, _))) = burst.and_then(|(i, at)| Some((at, i, self.tex.mode_med[i].as_ref()?))) {
+            let p = ((now - at) / BURST_MS) as f32;
+            let (cx, cy, ang) = fan_at(i, x0, 1.0);
+            let (w, h) = (sp.img.w as f32, sp.img.h as f32);
+            let k = FAN_ICON * r / w.max(h) * (1.0 + crate::skinned::ease_out(p));
+            let tint = lerp_c(WHITE, [135.0, 206.0, 235.0], p).map(|c| c / 255.0);
+            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: cx * r, cy: cy * r, w: w * k, h: h * k, ang: ang + 0.06 * p * p,
+                uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0 - p, additive: true })
+        }
+    }
+
+    /// Mode `i`'s row at its disc's centre and tilt (units), scaled by `size`: the disc, its icon, the name in its pill. Alphas: the
+    /// icon's, the rest's.
+    fn nxui_row(&mut self, cv: &mut Canvas, i: usize, (cx, cy, ang): (f32, f32, f32), size: f32, (icon_a, a): (f32, f32), now: f64) {
+        let r = cv.h as f32 / 480.0;
         let px = 13.0 * r;
         let mut img = |key: usize, make: &dyn Fn() -> Option<Image>| {
             let key = (key, px.to_bits());
@@ -206,51 +233,63 @@ impl SongSelect {
         };
         let font = self.fonts.get(&Face::Bold);
         let disc = img(8, &|| { let d = (FAN_DISC * 2.0 * r) as u32 + 2; Some(pill_img(d, d)) });
-        let rows: [_; 4] = std::array::from_fn(|i| {
-            let name = img(i, &|| gdi_text(font?, MODE_NAMES[i], px, true));
-            let pill = name.as_ref().and_then(|n| img(4 + i, &|| Some(pill_img(n.w + (14.0 * r) as u32, (FAN_PILL * 2.0 * r) as u32))));
-            (name, pill)
-        });
-        // (the furthest first, so they come out from under the nearer ones)
-        for i in (0..4).rev() {
-            let u = out[i];
-            if u <= 0.0 { continue }
-            let (cx, cy, ang) = fan_at(i, x0, u);
-            let (size, a) = (0.4 + 0.6 * u, (u * 2.0).min(1.0));
-            let c = self.picker.colour(i, now);
-            let (sc, dx) = self.picker.hover_anim(i, now);
-            let (sn, cs) = ang.sin_cos();
-            // `x`: along the row from the disc's centre, in units
-            let mut put = |img: Arc<Image>, x: f32, w: f32, h: f32, tint: [f32; 3], alpha: f32| cv.cmds.push(Cmd::Sprite {
-                img, cx: (cx + x * size * cs) * r, cy: (cy + x * size * sn) * r, w: w * size, h: h * size, ang,
-                uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
-            let (back, ba) = ([c[0] / 255.0, c[1] / 255.0, c[2] / 255.0], a * (c[3] / 255.0).max(0.75));
-            if let Some(d) = disc.clone() { let w = d.w as f32; put(d, 0.0, w, w, back, ba) }
-            if let Some((sp, _)) = &self.tex.mode_med[i] {
-                // (fitted to the disc: a skin's can be any size)
-                let (w, h) = (sp.img.w as f32, sp.img.h as f32);
-                let k = FAN_DISC * 1.3 * r / w.max(h) * sc;
-                put(sp.img.clone(), 0.0, w * k, h * k, [1.0; 3], a)
-            }
-            if let (Some(name), Some(pill)) = rows[i].clone() {
-                let (pw, ph) = (pill.w as f32, pill.h as f32);
-                let x = -FAN_GAP - dx * 0.4 - pw / 2.0 / r;
-                put(pill, x, pw, ph, back, ba);
-                let (nw, nh) = (name.w as f32, name.h as f32);
-                put(name, x, nw, nh, [1.0; 3], a)
-            }
-        }
-        // the picked mode's icon zooms out of its place while the fan folds, as the big one in the middle does on Play (additive,
-        // turning sky blue, scale 1 -> 2, a slight turn), but quicker and from full brightness
-        if let Some((at, i, (sp, _))) = self.picker.burst.and_then(|(i, at)| Some((at, i, self.tex.mode_med[i].as_ref()?))) {
-            let p = ((now - at) / BURST_MS) as f32;
-            let (cx, cy, ang) = fan_at(i, x0, 1.0);
+        let name = img(i, &|| gdi_text(font?, MODE_NAMES[i], px, true));
+        let pill = name.as_ref().and_then(|n| img(4 + i, &|| Some(pill_img(n.w + (14.0 * r) as u32, (FAN_PILL * 2.0 * r) as u32))));
+        let c = self.picker.colour(i, now);
+        let (sc, dx) = self.picker.hover_anim(i, now);
+        let (sn, cs) = ang.sin_cos();
+        // `x`: along the row from the disc's centre, in units
+        let mut put = |img: Arc<Image>, x: f32, w: f32, h: f32, tint: [f32; 3], alpha: f32| cv.cmds.push(Cmd::Sprite {
+            img, cx: (cx + x * size * cs) * r, cy: (cy + x * size * sn) * r, w: w * size, h: h * size, ang,
+            uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
+        let (back, ba) = ([c[0] / 255.0, c[1] / 255.0, c[2] / 255.0], a * (c[3] / 255.0).max(0.75));
+        if let Some(d) = disc { let w = d.w as f32; put(d, 0.0, w, w, back, ba) }
+        if let Some((sp, _)) = &self.tex.mode_med[i] {
+            // (fitted to the disc: a skin's can be any size)
             let (w, h) = (sp.img.w as f32, sp.img.h as f32);
-            let k = FAN_DISC * 1.3 * r / w.max(h) * (1.0 + crate::skinned::ease_out(p));
-            let tint = lerp_c(WHITE, [135.0, 206.0, 235.0], p).map(|c| c / 255.0);
-            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: cx * r, cy: cy * r, w: w * k, h: h * k, ang: ang + 0.06 * p * p,
-                uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0 - p, additive: true })
+            let k = FAN_ICON * r / w.max(h) * sc;
+            put(sp.img.clone(), 0.0, w * k, h * k, [1.0; 3], icon_a)
         }
+        if let (Some(name), Some(pill)) = (name, pill) {
+            let (pw, ph) = (pill.w as f32, pill.h as f32);
+            let x = -FAN_GAP - dx * 0.4 - pw / 2.0 / r;
+            put(pill, x, pw, ph, back, ba);
+            let (nw, nh) = (name.w as f32, name.h as f32);
+            put(name, x, nw, nh, [1.0; 3], a)
+        }
+    }
+
+    /// The Mode button's icon popped in with a pick from the fan: it doesn't bounce in, the picked row turned into it.
+    pub(super) fn nxui_landed(&self) -> bool { crate::extras::nxui::on() && self.picker.burst.is_some_and(|b| b.1 == self.mode_at) }
+
+    /// The row picked from the fan on its way to the Mode button (its left end at `x0`), over the bar: turning upright and shrinking to
+    /// the button's icon as it goes, its disc and name fading, then its icon fading into the button's. True: the button's own icon is
+    /// drawn here meanwhile.
+    pub(super) fn nxui_fly(&mut self, cv: &mut Canvas, now: f64, x0: f32) -> bool {
+        let Some((i, at)) = self.picker.burst.filter(|b| crate::extras::nxui::on() && now - b.1 < FLY_MS) else { return false };
+        let r = cv.h as f32 / 480.0;
+        let t = ((now - at) / FLY_MS) as f32;
+        let p = t * t * (3.0 - 2.0 * t);
+        let units = |sp: &Sp| (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
+        let btn = self.tex.mode_btn[i].clone();
+        // (a skin can blank the button's icon: then it only shrinks away there)
+        let end = btn.as_ref().map(|b| { let (w, h) = units(b); w.max(h) }).filter(|&s| s > 4.0).unwrap_or(20.0);
+        let from = fan_at(i, x0, 1.0);
+        let pos = (from.0 + (x0 + 28.8 - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
+        let size = 1.0 + (end / FAN_ICON - 1.0) * p;
+        let mix = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+        let new = self.nxui_landed();
+        // the old mode's icon makes room
+        if let Some(old) = self.big_old.filter(|_| new).and_then(|o| self.tex.mode_btn[o.0].clone()) {
+            put_add(cv, &old, x0 + 28.8, 445.0, (0.5, 0.5), 1.0, WHITE, (1.0 - t * 2.0).max(0.0), r)
+        }
+        self.nxui_row(cv, i, pos, size, (1.0 - mix, (1.0 - t * 1.6).max(0.0)), now);
+        if let Some(b) = btn.filter(|_| new) {
+            let ((w, h), k) = (units(&b), size * FAN_ICON / end * r);
+            cv.cmds.push(Cmd::Sprite { img: b.img, cx: pos.0 * r, cy: pos.1 * r, w: w * k, h: h * k, ang: pos.2,
+                uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: mix, additive: true })
+        }
+        new
     }
 }
 
