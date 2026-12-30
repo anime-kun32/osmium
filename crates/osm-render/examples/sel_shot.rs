@@ -17,6 +17,8 @@ fn main() {
     s.loc = osm_assets::loc::english().into_iter().collect();
     if let Ok(g) = std::env::var("OSM_GROUP") { s.group = g; s.enter(0.0, None, false) }
     let mouse = std::env::var("OSM_MOUSE").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).unwrap_or((w as f32 / 2.0, h as f32 / 2.0));
+    // OSM_THEN=x,y,ms: the mouse then moves there and presses again at ms (a multiple of 16)
+    let then = std::env::var("OSM_THEN").ok().and_then(|v| { let v: Vec<f64> = v.split(',').filter_map(|n| n.parse().ok()).collect(); Some(((*v.first()? as f32, *v.get(1)? as f32), *v.get(2)?)) });
     let click = std::env::var("OSM_SEL_KEY").as_deref() == Ok("click");
     // optional search text typed at 500 ms
     let search = a.get(6).cloned().unwrap_or_default();
@@ -35,7 +37,7 @@ fn main() {
     }
     let mut t = 0.0;
     // draw every frame: thumbnails load after 500 ms on screen; the background decodes on a thread, so give it time before the shot
-    while t < ms { if t == 496.0 { s.search_input(t, &[osm_render::text_edit::Edit::typed(&search)]); } s.update(t, mouse, if click && t == next_at { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
+    while t < ms { if t == 496.0 { s.search_input(t, &[osm_render::text_edit::Edit::typed(&search)]); } let (mouse, second) = match then { Some((m, at)) if t > next_at + 100.0 => (m, t == at), _ => (mouse, false) }; s.update(t, mouse, if click && t == next_at || second { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
     std::thread::sleep(std::time::Duration::from_millis(500));
     s.draw(t, (w, h), &sprites);
     // OSM_OUTRO=<ms>: Play pressed, shot that long into the outro

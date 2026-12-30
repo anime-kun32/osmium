@@ -139,6 +139,8 @@ fn zoom(cmds: &mut [Cmd], from: (f32, f32), to: (f32, f32), s: f32) {
 /// The mode menu as a fan out of the Mode button, like a stack in the Mac's Dock: discs with the mode's icon along an arc bending
 /// right, each more tilted than the one under it, the name in a pill left of it. All in units.
 const FAN_DISC: f32 = 27.0;
+/// how long the picked mode's icon takes to zoom out
+const BURST_MS: f64 = 500.0;
 const FAN_PILL: f32 = 11.0;
 /// from a disc's centre to its pill's right end, and how far left of the centre still hits the row
 const FAN_GAP: f32 = FAN_DISC + 5.0;
@@ -180,10 +182,16 @@ impl Picker {
 }
 
 impl SongSelect {
+    /// How far the new mode's big background icon has faded in (as the old one fades out; stable's is there at once).
+    pub(super) fn nxui_big_in(&self, now: f64) -> f32 {
+        if crate::extras::nxui::on() && !self.mode_at.is_nan() { ((now - self.mode_at) / 300.0).clamp(0.0, 1.0) as f32 } else { 1.0 }
+    }
+
     /// The mode menu's fan (in `draw_picker`'s place): the modes come out from behind the bar one after another.
     pub(super) fn nxui_fan(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let out: [f32; 4] = std::array::from_fn(|i| self.picker.fan_out(i, now));
-        if out.iter().all(|&u| u <= 0.0) { return }
+        self.picker.burst = self.picker.burst.filter(|b| now - b.1 < BURST_MS);
+        if out.iter().all(|&u| u <= 0.0) && self.picker.burst.is_none() { return }
         let r = cv.h as f32 / 480.0;
         let x0 = self.button_rects(vw).first().map_or(140.0, |b| b[0]);
         let px = 13.0 * r;
@@ -227,6 +235,17 @@ impl SongSelect {
                 let (nw, nh) = (name.w as f32, name.h as f32);
                 put(name, x, nw, nh, [1.0; 3], a)
             }
+        }
+        // the picked mode's icon zooms out of its place while the fan folds, as the big one in the middle does on Play (additive,
+        // turning sky blue, scale 1 -> 2, a slight turn), but quicker and from full brightness
+        if let Some((at, i, (sp, _))) = self.picker.burst.and_then(|(i, at)| Some((at, i, self.tex.mode_med[i].as_ref()?))) {
+            let p = ((now - at) / BURST_MS) as f32;
+            let (cx, cy, ang) = fan_at(i, x0, 1.0);
+            let (w, h) = (sp.img.w as f32, sp.img.h as f32);
+            let k = FAN_DISC * 1.3 * r / w.max(h) * (1.0 + crate::skinned::ease_out(p));
+            let tint = lerp_c(WHITE, [135.0, 206.0, 235.0], p).map(|c| c / 255.0);
+            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: cx * r, cy: cy * r, w: w * k, h: h * k, ang: ang + 0.06 * p * p,
+                uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0 - p, additive: true })
         }
     }
 }

@@ -932,7 +932,8 @@ pub struct SongSelect {
 #[derive(Default)]
 struct Picker { open: bool, at: f64, /// background / sprite alpha per row when it last opened or closed
     from: [(f32, f32); 4], /// NXUI's fan: how far out each was then
-    fan: [f32; 4], /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
+    fan: [f32; 4], /// NXUI: the mode picked from the fan and when, its icon zooming out
+    burst: Option<(usize, f64)>, /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
     hov: [(bool, f64, f32, f32); 4], col: [(bool, f64); 4], labels: HashMap<(usize, u32), Arc<Image>> }
 
 const ROW_BG: [f32; 4] = [0.0, 0.0, 0.0, 160.0];
@@ -1303,7 +1304,7 @@ impl SongSelect {
     /// again, every map's stars / grade follow the new mode and the carousel is rebuilt (difficulties sort by their mode).
     fn change_mode(&mut self, now: f64, m: i32) {
         if m == self.play_mode { return }
-        self.big_old = Some((self.play_mode.clamp(0, 3) as usize, now, self.mode_alpha(now) * 70.0 / 255.0));
+        self.big_old = Some((self.play_mode.clamp(0, 3) as usize, now, self.mode_alpha(now) * 70.0 / 255.0 * self.nxui_big_in(now)));
         (self.play_mode, self.mode_at) = (m, now);
         self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
         self.rebuild(now);
@@ -1813,7 +1814,7 @@ impl SongSelect {
         chrome |= row.is_some();
         let swallow = pressed & 3 != 0 && !took && self.picker.open && !on_mode_btn;
         if swallow {
-            if let Some(i) = row { sounds.push("click-short-confirm"); if i as i32 != self.play_mode { self.change_mode(now, i as i32); action = Action::ModeChanged } }
+            if let Some(i) = row { self.picker.burst = Some((i, now)); sounds.push("click-short-confirm"); if i as i32 != self.play_mode { self.change_mode(now, i as i32); action = Action::ModeChanged } }
             self.picker.set_open(now, false);
             for i in 0..4 { self.picker.hover(i, false, now, &mut sounds) }
         }
@@ -2245,7 +2246,7 @@ impl SongSelect {
         }
         if let Some(m) = self.tex.mode_big[self.play_mode.clamp(0, 3) as usize].clone() {
             let (rgb, alpha, scale, ang) = match out {
-                None => (WHITE, self.mode_alpha(now) * 70.0 / 255.0, 1.0, 0.0),
+                None => (WHITE, self.mode_alpha(now) * 70.0 / 255.0 * self.nxui_big_in(now), 1.0, 0.0),
                 Some((dt, a0)) => {
                     let (p, q) = ((dt / 1000.0).min(1.0) as f32, (dt / 4000.0).min(1.0) as f32);
                     let a = 70.0 + 185.0 * p;
