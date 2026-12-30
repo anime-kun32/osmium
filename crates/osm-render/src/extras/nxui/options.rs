@@ -16,7 +16,8 @@ impl Options {
 
     /// NXUI's reset button: on sliders and dropdowns that can be reset (not checkboxes, which have only the two values)
     pub(super) fn has_reset(&self, j: usize) -> bool { crate::extras::nxui::on() && matches!(&self.items[j].kind, Kind::Slider { .. } | Kind::Drop { reset: true, .. }) && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. }) }
-    pub(super) fn reset_w(&self, j: usize) -> f32 { if self.has_reset(j) { RESET_W } else { 0.0 } }
+    /// What the button takes off its control's width: itself and a gap.
+    pub(super) fn reset_w(&self, j: usize) -> f32 { if self.has_reset(j) { RESET_W + 6.0 } else { 0.0 } }
     pub(super) fn on_reset(&self, j: usize, mx: f32) -> bool { self.has_reset(j) && mx >= 40.0 + self.items[j].x + ELEM - RESET_W }
 
     /// The reset button: an undo arrow at the row's right end (row `j` at `x`, `y`, `ih` high), dim while the value is the default,
