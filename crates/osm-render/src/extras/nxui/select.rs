@@ -142,7 +142,7 @@ const FAN_DISC: f32 = 27.0;
 /// how long the picked mode's icon takes to zoom out
 const BURST_MS: f64 = 500.0;
 /// and its row to turn into the Mode button's icon
-const FLY_MS: f64 = 240.0;
+const FLY_MS: f64 = 200.0;
 /// an icon's longer side on its disc
 const FAN_ICON: f32 = FAN_DISC * 1.3;
 const FAN_PILL: f32 = 11.0;
@@ -276,9 +276,8 @@ impl SongSelect {
     pub(super) fn nxui_fly(&mut self, cv: &mut Canvas, now: f64, x0: f32) -> bool {
         let Some((i, at)) = self.picker.burst.filter(|b| crate::extras::nxui::on() && now - b.1 < FLY_MS) else { return false };
         let r = cv.h as f32 / 480.0;
-        let t = ((now - at) / FLY_MS) as f32;
-        // lazer's curve for a new screen's background sliding in (InOutQuart)
-        let p = if t < 0.5 { 8.0 * t.powi(4) } else { 1.0 - 8.0 * (1.0 - t).powi(4) };
+        // off at once, then a long soft landing; the fades go by it too
+        let p = crate::extras::nxui::out_quint((now - at) / FLY_MS);
         let units = |sp: &Sp| (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
         let btn = self.tex.mode_btn[i].clone();
         // (a skin can blank the button's icon: then it only shrinks away there)
@@ -286,13 +285,13 @@ impl SongSelect {
         let from = fan_at(i, x0, 1.0);
         let pos = (from.0 + (x0 + 28.8 - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
         let size = 1.0 + (end / FAN_ICON - 1.0) * p;
-        let mix = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+        let mix = ((p - 0.55) / 0.45).clamp(0.0, 1.0);
         let new = at == self.mode_at;
         // the old mode's icon makes room
         if let Some(old) = self.big_old.filter(|_| new).and_then(|o| self.tex.mode_btn[o.0].clone()) {
-            put_add(cv, &old, x0 + 28.8, 445.0, (0.5, 0.5), 1.0, WHITE, (1.0 - t * 2.0).max(0.0), r)
+            put_add(cv, &old, x0 + 28.8, 445.0, (0.5, 0.5), 1.0, WHITE, (1.0 - p * 2.0).max(0.0), r)
         }
-        self.nxui_row(cv, i, pos, size, (1.0 - mix, (1.0 - t * 1.6).max(0.0)), now);
+        self.nxui_row(cv, i, pos, size, (1.0 - mix, (1.0 - p * 1.3).max(0.0)), now);
         if let Some(b) = btn.filter(|_| new) {
             let ((w, h), k) = (units(&b), size * FAN_ICON / end * r);
             cv.cmds.push(Cmd::Sprite { img: b.img, cx: pos.0 * r, cy: pos.1 * r, w: w * k, h: h * k, ang: pos.2,
