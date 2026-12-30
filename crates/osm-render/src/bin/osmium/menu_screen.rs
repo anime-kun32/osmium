@@ -665,6 +665,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             e.music_volume((ctx.music_k.get() / 100.0 * k) as f32);
             if k >= 1.0 { song_fade = None }
         }
+        // (song select's and match setup's speed mod preview ends here)
+        if let Some(e) = engine.as_mut() { e.set_speed(1.0, 1.0) }
         ctx.preview_hold(engine.as_ref());
         // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)
         if let Some(p) = m.exit_progress(now) {

@@ -90,7 +90,10 @@ pub(crate) fn run_multi(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
     let mut next = if ctx.multi.borrow().status == Status::Setup { MultiGoto::Setup } else { MultiGoto::Lobby };
     while win.is_open() && !ctx.exiting.get() {
         next = match next {
-            MultiGoto::Lobby => run_lobby(win, ctx, play, sfx, bank, bg.clone()),
+            MultiGoto::Lobby => {
+                if let Some(e) = engine.as_mut() { e.set_speed(1.0, 1.0) }
+                run_lobby(win, ctx, play, sfx, bank, bg.clone())
+            }
             MultiGoto::Setup => run_setup(win, ctx, play, sfx, bank, bg.clone(), track, engine),
             MultiGoto::Play => run_match_play(win, ctx, engine),
             MultiGoto::Menu => break,
@@ -354,6 +357,8 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
             *engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
             music_paused = false;
         }
+        // osmium's own: at the speed mods' speed
+        if let Some(e) = engine.as_mut() { let (tempo, freq) = preview_speed(&ctx.opts.borrow().cfg, ctx.mods.get()); e.set_speed(tempo, freq) }
         // the own mods changed in the mod select: the server hears of it as it closes
         if mods_before.is_some() && !ctx.mod_select.borrow().active() && mods_before.take() != Some(ctx.mods.get()) {
             let fx = ctx.multi.borrow().mods_changed(ctx.mods.get());

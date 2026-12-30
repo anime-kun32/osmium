@@ -49,9 +49,16 @@ impl Mixer {
 
     /// `tempo`: speed without pitch change (BASS_FX tempo: DT 1.5, HT 0.75); `freq`: speed with pitch (the channel frequency: NC 1.5).
     pub fn with_speed(music: Option<Arc<Music>>, song_ms0: f64, tempo: f64, freq: f64) -> Self {
-        let first = (song_ms0 * RATE as f64 / 1000.0).floor();
-        let stretch = (tempo != 1.0).then(|| Stretch::new(tempo, first as i64));
-        Self { music, music_vol: 1.0, mpos: if stretch.is_some() { 0.0 } else { first }, rate: freq, stretch, voices: vec![], events: vec![], loops: HashMap::new() }
+        let mut m = Self { music, music_vol: 1.0, mpos: 0.0, rate: 1.0, stretch: None, voices: vec![], events: vec![], loops: HashMap::new() };
+        m.set_speed(song_ms0, tempo, freq);
+        m
+    }
+
+    /// The music goes on from `song_ms` at another tempo / frequency (`with_speed`'s).
+    fn set_speed(&mut self, song_ms: f64, tempo: f64, freq: f64) {
+        let first = (song_ms * RATE as f64 / 1000.0).floor();
+        self.stretch = (tempo != 1.0).then(|| Stretch::new(tempo, first as i64));
+        (self.mpos, self.rate) = (if self.stretch.is_some() { 0.0 } else { first }, freq);
     }
 
     /// Starts at the next rendered frame.
@@ -146,7 +153,8 @@ fn mix_voices(voices: &mut Vec<Voice>, out: &mut [f32], eg: f32) {
     voices.retain(|v| v.pos < v.s.l.len() as f64);
 }
 
-enum Cmd { Hits(Vec<Hit>), Events(Vec<Hit>), StopEvents, Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Pause(bool), Stop }
+enum Cmd { Hits(Vec<Hit>), Events(Vec<Hit>), StopEvents, Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), /// song ms at the mixer's frame 0 (as if it had always run at this speed), tempo, frequency
+    Speed(f64, f64, f64), Pause(bool), Stop }
 
 pub struct Engine {
     tx: mpsc::Sender<Cmd>,
@@ -154,8 +162,8 @@ pub struct Engine {
     keep: Option<mpsc::Sender<()>>,
     t0: Instant,
     song_start: f64,
-    /// song ms per output ms (tempo × frequency)
-    speed: f64,
+    /// tempo and frequency: their product is the song ms per output ms
+    speed: (f64, f64),
     /// f64 bits: ms the audible output trails the wall clock (set by the device callback; NaN until its first measurement)
     lag_ms: Arc<AtomicU64>,
     /// f64 bits: the last `song_time` handed out (it never goes back)
@@ -195,7 +203,9 @@ impl Feed {
 
     fn apply(&mut self, c: Cmd) {
         let m = &mut self.mixer;
-        match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Events(h) => h.iter().for_each(|h| { m.play(h); m.events.extend(m.voices.pop()) }), Cmd::StopEvents => m.events.clear(), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Pause(p) => self.paused = p, Cmd::Stop => self.stopped = true }
+        match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Events(h) => h.iter().for_each(|h| { m.play(h); m.events.extend(m.voices.pop()) }), Cmd::StopEvents => m.events.clear(), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r,
+            Cmd::Speed(start, tempo, freq) => m.set_speed(start + (self.base as f64 + (self.src.len() / 2) as f64) * 1000.0 / RATE as f64 * tempo * freq, tempo, freq),
+            Cmd::Pause(p) => self.paused = p, Cmd::Stop => self.stopped = true }
     }
 
     /// The browser build's hit sounds: started inside audio already queued for the player instead of after it. The ring's frames
@@ -763,7 +773,7 @@ impl Engine {
                 }
             }
         });
-        Self { tx, keep: Some(keep), t0, song_start, speed: tempo * freq, lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()), music: track }
+        Self { tx, keep: Some(keep), t0, song_start, speed: (tempo, freq), lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()), music: track }
     }
 
     /// The music played to its end (the song clock runs on past it, where stable's stops with the track).
@@ -774,7 +784,7 @@ impl Engine {
     /// below the wall clock by the output delay), and never going back, so a (re)start holds the clock instead of rewinding it.
     pub fn song_time(&self) -> f64 {
         let lag = f64::from_bits(self.lag_ms.load(Ordering::Relaxed));
-        let raw = if lag.is_nan() { self.song_start } else { self.song_start + (self.t0.elapsed().as_secs_f64() * 1000.0 - lag) * self.speed };
+        let raw = if lag.is_nan() { self.song_start } else { self.song_start + (self.t0.elapsed().as_secs_f64() * 1000.0 - lag) * self.speed.0 * self.speed.1 };
         let t = raw.max(f64::from_bits(self.last.load(Ordering::Relaxed)));
         self.last.store(t.to_bits(), Ordering::Relaxed);
         t
@@ -796,6 +806,15 @@ impl Engine {
     /// Music playback speed (and pitch) relative to the file's, like setting BASS's channel frequency (it replaces the start's `freq`, the
     /// tempo stays); `song_time` does not follow it (the caller keeps its own clock).
     pub fn music_rate(&self, r: f64) { let _ = self.tx.send(Cmd::MusicRate(r)); }
+    /// Changes the music's speed while it plays (`start_with_speed`'s `tempo` / `freq`), without a gap; `song_time` runs on from where it is.
+    pub fn set_speed(&mut self, tempo: f64, freq: f64) {
+        if self.speed == (tempo, freq) { return }
+        let lag = f64::from_bits(self.lag_ms.load(Ordering::Relaxed));
+        let played = if lag.is_nan() { 0.0 } else { self.t0.elapsed().as_secs_f64() * 1000.0 - lag };
+        self.song_start += played * (self.speed.0 * self.speed.1 - tempo * freq);
+        self.speed = (tempo, freq);
+        let _ = self.tx.send(Cmd::Speed(self.song_start, tempo, freq));
+    }
     /// Pauses / resumes everything (music, sounds, loops) in place, like pausing the BASS channel: `song_time` stands still meanwhile.
     pub fn pause(&self, paused: bool) { let _ = self.tx.send(Cmd::Pause(paused)); }
     /// Silences the engine at once and closes the stream on its own thread (closing can block for a while, which stalled song select).
@@ -895,6 +914,33 @@ mod tests {
             assert!(t >= prev, "{t} < {prev}");
             prev = t;
         }
+    }
+
+    #[test]
+    fn speed_changes_while_playing() {
+        // the left channel holds its own frame number: what plays after the change is where the song clock puts it
+        let music = Arc::new(Music::from_pcm((0..RATE * 4).flat_map(|i| [i as f32, 0.0]).collect()));
+        let (tx, rx) = mpsc::channel();
+        let mut f = Feed::new(Mixer::new(Some(music), 0.0), rx);
+        let mut out = vec![0.0f32; RATE * 2];
+        f.fill(&mut out);
+        // 1 s played: at 1.5x from there, the song would have started 500 ms earlier
+        for (tempo, freq) in [(1.0, 1.5), (1.5, 1.0)] {
+            tx.send(Cmd::Speed(-500.0, tempo, freq)).unwrap();
+            f.commands();
+            let rendered = f.base as usize + f.src.len() / 2;
+            let mut next = vec![0.0f32; 2];
+            f.mixer.music_vol = 1.0 / gain(MUSIC);
+            f.mixer.render(&mut next);
+            let want = rendered as f32 * 1.5 - RATE as f32 / 2.0;
+            assert!((next[0] - want).abs() < 2.0, "{} {want}", next[0]);
+        }
+        let mut e = Engine::start(None, 1000.0);
+        e.set_speed(1.5, 1.0);
+        let t = e.song_time();
+        assert!((1000.0..1100.0).contains(&t), "{t}");
+        e.set_speed(1.0, 1.0);
+        assert!((e.song_time() - t).abs() < 100.0);
     }
 
     #[test]

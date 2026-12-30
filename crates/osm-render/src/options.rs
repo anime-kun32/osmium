@@ -659,6 +659,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
     t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false, &stars);
     t.slider("Options_Gameplay_MaximumStars", "DisplayStarsMaximum", 10.0, 0.0, 10.0, false, false, "");
+    // osmium's own: osu!(lazer)'s song select plays the song at the speed mods' speed
+    if crate::extras::enabled() { t.check_lit("Preview speed mods", "Plays the song at the speed of Half Time, Double Time or Nightcore when you select them.", "PreviewSpeedMods", true); t.star() }
 
     t.section("Options_TabAudio", 0xf026, "volume_off");
     t.sub("Options_Audio_Device", &[], false);
@@ -2201,6 +2203,7 @@ mod tests {
         assert!(!starred("SnakingSliders") && !starred("RenderFps"));
         assert_eq!(starred("SnakingOutSliders"), crate::extras::enabled());
         assert_eq!(starred("VolumeInactive"), crate::extras::enabled());
+        assert_eq!(starred("PreviewSpeedMods"), crate::extras::enabled());
         assert!(!starred("Instafade"));
     }
 

@@ -453,6 +453,8 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         if let Some(d) = sel.selected() {
             ctx.np_listening(&d.path, || osm_render::chat::NowPlaying::listening(&d.artist, &d.title, &d.path.file_name().unwrap_or_default().to_string_lossy(), (d.ids[0], d.ids[1])));
         }
+        // osmium's own: at the speed mods' speed (not for the editor's pick)
+        if let Some(e) = engine.as_mut() { let (tempo, freq) = preview_speed(&ctx.opts.borrow().cfg, if ctx.edit_select.get() { 0 } else { ctx.mods.get() }); e.set_speed(tempo, freq) }
         ctx.music_level(engine.as_ref());
         ctx.preview_hold(engine.as_ref());
         lap.push(("audio", f0.elapsed()));

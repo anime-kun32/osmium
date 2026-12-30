@@ -25,6 +25,16 @@ pub fn user_rates(cfg: &options::Cfg) -> (f64, f64) {
     (r("RateDoubleTime", 1.5, 1.01, 2.0), r("RateHalfTime", 0.75, 0.5, 0.99))
 }
 
+/// osu!(lazer)'s preview of the speed mods (Options > Gameplay > Song Select, default on; `LEGACY=1`: off): the (tempo, frequency) the
+/// song plays at in song select and match setup with `mods`, as in play: DT / HT change the tempo, NC the frequency (its pitch too).
+pub fn preview_speed(cfg: &options::Cfg, mods: i32) -> (f64, f64) {
+    use osm_beatmap::score::Mods;
+    if !osm_render::extras::enabled() || !cfg.bool("PreviewSpeedMods", true) { return (1.0, 1.0) }
+    let (dt, ht) = user_rates(cfg);
+    let rate = if mods & Mods::DOUBLE_TIME != 0 { dt } else if mods & Mods::HALF_TIME != 0 { ht } else { 1.0 };
+    if mods & osm_render::modselect::NC != 0 { (1.0, rate) } else { (rate, 1.0) }
+}
+
 /// osmium's HDR output option (Options > Graphics, default on; read at start: the window's buffers depend on it).
 pub fn hdr_output(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.bool("HdrOutput", true) }
 

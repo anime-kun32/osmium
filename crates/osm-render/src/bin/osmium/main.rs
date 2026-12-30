@@ -42,7 +42,7 @@ use select_screen::*;
 use play::*;
 use rank::*;
 mod extras;
-use extras::{addons, export, hdr_output, lazer_intro, multi_threaded, object_target, user_rates};
+use extras::{addons, export, hdr_output, lazer_intro, multi_threaded, object_target, preview_speed, user_rates};
 use addons::*;
 
 use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
