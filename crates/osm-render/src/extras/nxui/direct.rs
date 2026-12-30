@@ -35,11 +35,12 @@ impl Direct {
         crate::extras::nxui::blur_behind(cv, [0.0, 0.0, width, h], 1.0);
         cv.rect(0.0, 0.0, width, h, [0.0; 3], 0.4, false);
         // a soft shadow off its left edge, as Options' has off its right; not behind the title screen's osu!direct tab, which comes
-        // out with the panel on that edge (where that screen has it when the panel is in)
+        // out with the panel on that edge (where that screen has it when the panel is in). It fades with the slide: with the panel off
+        // the screen it would still show at the edge
         let r = h / 480.0;
         let tab = self.nxui_tab.as_ref().map(|t| (t, t.img.w as f32 / t.scale as f32 * 0.625 * r, t.img.h as f32 / t.scale as f32 * 0.625 * r));
         let gap = tab.as_ref().map_or(0.0, |t| t.2 / 2.0);
-        for (y0, y1) in [(0.0, h / 2.0 - gap), (h / 2.0 + gap, h)] { crate::extras::nxui::ramp(cv, [-20.0 * r, y0, 0.0, y1], 0.4, true) }
+        for (y0, y1) in [(0.0, h / 2.0 - gap), (h / 2.0 + gap, h)] { crate::extras::nxui::ramp(cv, [-20.0 * r, y0, 0.0, y1], 0.4 * self.nxui_in(now), true) }
         if let Some((t, tw, _)) = tab { Self::sprite(cv, t, (-tw / 2.0, h / 2.0), 1.0, WHITE, 1.0) }
         Some(from)
     }
