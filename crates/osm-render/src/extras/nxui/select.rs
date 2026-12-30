@@ -142,7 +142,7 @@ const FAN_DISC: f32 = 27.0;
 /// how long the picked mode's icon takes to zoom out
 const BURST_MS: f64 = 500.0;
 /// and its row to turn into the Mode button's icon
-const FLY_MS: f64 = 400.0;
+const FLY_MS: f64 = 240.0;
 /// an icon's longer side on its disc
 const FAN_ICON: f32 = FAN_DISC * 1.3;
 const FAN_PILL: f32 = 11.0;
@@ -263,8 +263,12 @@ impl SongSelect {
         }
     }
 
-    /// The Mode button's icon popped in with a pick from the fan: it doesn't bounce in, the picked row turned into it.
-    pub(super) fn nxui_landed(&self) -> bool { crate::extras::nxui::on() && self.picker.burst.is_some_and(|b| b.1 == self.mode_at) }
+    /// The Mode button's icon's scale after a pick from the fan (None: the mode was changed some other way since): stable's elastic pop,
+    /// from where it first reaches full size, once the picked row lands on it.
+    pub(super) fn nxui_pop(&self, now: f64) -> Option<f32> {
+        let at = self.picker.burst.filter(|b| crate::extras::nxui::on() && !(b.1 < self.mode_at))?.1 + FLY_MS;
+        Some(if now < at { 1.0 } else { crate::back::out_elastic(0.075 + ((now - at) / 1000.0) as f32) })
+    }
 
     /// The row picked from the fan on its way to the Mode button (its left end at `x0`), over the bar: turning upright and shrinking to
     /// the button's icon as it goes, its disc and name fading, then its icon fading into the button's. True: the button's own icon is
@@ -282,7 +286,7 @@ impl SongSelect {
         let pos = (from.0 + (x0 + 28.8 - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
         let size = 1.0 + (end / FAN_ICON - 1.0) * p;
         let mix = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
-        let new = self.nxui_landed();
+        let new = at == self.mode_at;
         // the old mode's icon makes room
         if let Some(old) = self.big_old.filter(|_| new).and_then(|o| self.tex.mode_btn[o.0].clone()) {
             put_add(cv, &old, x0 + 28.8, 445.0, (0.5, 0.5), 1.0, WHITE, (1.0 - t * 2.0).max(0.0), r)
@@ -318,6 +322,12 @@ mod tests {
                 for k in 0..=20 { let k = k as f32 / 20.0; assert_eq!((0..4).filter(|&j| on_fan(j, 140.0, (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))).count(), 1) }
             }
         }
+    }
+
+    #[test]
+    fn the_buttons_pop_starts_at_full_size_and_grows() {
+        let e = crate::back::out_elastic;
+        assert!((e(0.075) - 1.0).abs() < 0.02 && e(0.12) > 1.1 && (e(1.0) - 1.0).abs() < 0.01);
     }
 
     #[test]
