@@ -4,7 +4,8 @@ name: Build Osmium Android
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - "android/**"
       - "crates/**"
@@ -19,23 +20,25 @@ jobs:
     env:
       XDG_DATA_HOME: ${{ github.workspace }}/winello-data
       OSU_PATH: ${{ github.workspace }}/osu-stable
-      WINEVERSION: "12.0-2"
+      WINEVERSION: "12.0-1"
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             curl \
+            wget \
             tar \
             xz-utils \
             unzip \
             zip \
             build-essential \
-            pkg-config
+            pkg-config \
+            xvfb
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -43,13 +46,15 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # v4 no longer requests Google's removed "tools" package.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       - name: Install Android SDK components
         run: |
-          sdkmanager \
-            "platform-tools" \
+          sdkmanager --install \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;27.2.12479018"
@@ -64,22 +69,23 @@ jobs:
             thumbv7neon-linux-androideabi
             x86_64-linux-android
 
-      - name: Install Winello Wine build
+      - name: Prepare Winello directories
         run: |
           mkdir -p "$XDG_DATA_HOME/osuconfig/wine-osu"
+          mkdir -p "$XDG_DATA_HOME/wineprefixes"
+          mkdir -p "$OSU_PATH"
 
+      - name: Download Winello Wine
+        run: |
           WINE_URL="https://github.com/NelloKudo/WineBuilder/releases/download/wine-osu-staging-${WINEVERSION}/wine-osu-winello-fonts-wow64-${WINEVERSION}-x86_64.tar.xz"
 
           curl -fL "$WINE_URL" -o /tmp/wine-osu.tar.xz
 
           tar -xf /tmp/wine-osu.tar.xz \
-            -C "$XDG_DATA_HOME/osuconfig/wine-osu" \
-            --strip-components=1
+            -C "$XDG_DATA_HOME/osuconfig/wine-osu"
 
-      - name: Install Winello Wine prefix
+      - name: Download Winello prefix
         run: |
-          mkdir -p "$XDG_DATA_HOME/wineprefixes"
-
           PREFIX_URL="https://github.com/NelloKudo/osu-winello/releases/download/winello-bins/osu-winello-prefix.tar.xz"
 
           curl -fL "$PREFIX_URL" -o /tmp/osu-winello-prefix.tar.xz
@@ -90,10 +96,8 @@ jobs:
           mv "$XDG_DATA_HOME/wineprefixes/osu-prefix" \
             "$XDG_DATA_HOME/wineprefixes/osu-wineprefix"
 
-      - name: Configure osu! Stable directory
+      - name: Prepare osu! Stable files
         run: |
-          mkdir -p "$OSU_PATH"
-
           curl -fL "https://m1.ppy.sh/r/osu!install.exe" \
             -o "$OSU_PATH/osu!.exe"
 
