@@ -277,7 +277,8 @@ impl SongSelect {
         let Some((i, at)) = self.picker.burst.filter(|b| crate::extras::nxui::on() && now - b.1 < FLY_MS) else { return false };
         let r = cv.h as f32 / 480.0;
         let t = ((now - at) / FLY_MS) as f32;
-        let p = t * t * (3.0 - 2.0 * t);
+        // lazer's curve for a new screen's background sliding in (InOutQuart)
+        let p = if t < 0.5 { 8.0 * t.powi(4) } else { 1.0 - 8.0 * (1.0 - t).powi(4) };
         let units = |sp: &Sp| (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
         let btn = self.tex.mode_btn[i].clone();
         // (a skin can blank the button's icon: then it only shrinks away there)
