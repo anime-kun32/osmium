@@ -357,7 +357,8 @@ pub(crate) fn run_setup(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx
             *engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
             music_paused = false;
         }
-        // osmium's own: at the speed mods' speed
+        // osmium's own: the map info and the song at the player's speeds
+        { let (dt, ht) = user_rates(&ctx.opts.borrow().cfg); osm_beatmap::score::set_rates(dt, ht) }
         if let Some(e) = engine.as_mut() { let (tempo, freq) = preview_speed(&ctx.opts.borrow().cfg, ctx.mods.get()); e.set_speed(tempo, freq) }
         // the own mods changed in the mod select: the server hears of it as it closes
         if mods_before.is_some() && !ctx.mod_select.borrow().active() && mods_before.take() != Some(ctx.mods.get()) {

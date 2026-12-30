@@ -41,10 +41,25 @@ pub fn osu_all(text: &str, window_height: u32) -> Vec<(i32, f32)> {
 
 /// osu! star rating of a map read with Hard Rock's flip exactly when `mods` has Hard Rock.
 pub fn osu(bm: &Beatmap, mods: i32, window_height: u32) -> f64 {
+    // (osu!.db's ratings: stable's rates whatever the custom speed)
+    osu_at(bm, mods, window_height, crate::score::stable_rate(mods))
+}
+
+/// Star rating of `.osu` text in play mode `mode` (0 osu!, 1 taiko, 2 catch, 3 mania) with `mods`, played at `rate` instead of stable's
+/// 1.5 / 0.75 (osmium's custom speeds).
+pub fn at_rate(text: &str, mode: i32, mods: i32, rate: f64, window_height: u32, combo_colours: usize) -> f64 {
+    let bm = crate::parse_mods(text, mode != 1 && mods & HARD_ROCK != 0);
+    match mode {
+        1 => crate::taiko::stars::stars_at(&bm, mods, rate),
+        2 => catch_at(&bm, mods, window_height, combo_colours, rate),
+        3 => mania_at(&bm, mods, rate),
+        _ => osu_at(&bm, mods, window_height, rate),
+    }
+}
+
+fn osu_at(bm: &Beatmap, mods: i32, window_height: u32, clock: f64) -> f64 {
     let map = prepare(bm, mods, window_height);
     if map.objects.is_empty() { return 0.0; }
-    // (osu!.db's ratings: stable's rates whatever the custom speed)
-    let clock = crate::score::stable_rate(mods);
     let mut d: Vec<DiffObject> = Vec::with_capacity(map.objects.len());
     for i in 1..map.objects.len() {
         let o = DiffObject::new(&map.objects, i, &d, clock, map.hit_window, map.radius, map.preempt);
@@ -881,9 +896,10 @@ pub const MANIA_MODS: i32 = EASY | HARD_ROCK | DOUBLE_TIME | HALF_TIME | crate::
 /// osu!mania star rating of `bm` (read with Hard Rock's flip when `mods` has it) for `mods`: one strain per note (each column's own,
 /// decaying 0.125 per second, and an overall one, 0.3 per second, both raised by holds overlapping the note), 400 ms section peaks
 /// weighted 0.9ⁿ, × 0.018. Notes come from the converter on the plain stage (no split, no special column).
-pub fn mania(bm: &Beatmap, mods: i32) -> f64 {
+pub fn mania(bm: &Beatmap, mods: i32) -> f64 { mania_at(bm, mods, crate::score::stable_rate(mods)) }
+
+fn mania_at(bm: &Beatmap, mods: i32, rate: f64) -> f64 {
     use crate::mania::{keys, notes, SpecialStyle, Stage};
-    let rate = crate::score::stable_rate(mods);
     let n = keys(bm, mods);
     let stage = Stage::new(n, false, SpecialStyle::None);
     let Ok(notes) = notes(bm, &stage, &(0..n).collect::<Vec<_>>()) else { return 0.0 };
@@ -971,8 +987,11 @@ pub fn catch_mod_combinations() -> Vec<i32> { mania_mod_combinations(true) }
 /// and near-hyperdashes, decaying 0.2 per second, in 750 ms section peaks weighted 0.94ⁿ; √ × 4.59. `combo_colours`: how many the
 /// calculator's load had (bananas draw one more random number with any).
 pub fn catch(bm: &Beatmap, mods: i32, window_height: u32, combo_colours: usize) -> f64 {
+    catch_at(bm, mods, window_height, combo_colours, crate::score::stable_rate(mods))
+}
+
+fn catch_at(bm: &Beatmap, mods: i32, window_height: u32, combo_colours: usize, rate: f64) -> f64 {
     use crate::catch::{self as c, CatchKind};
-    let rate = crate::score::stable_rate(mods);
     let width = c::catcher_width(bm, mods, window_height);
     let Ok(objs) = c::objects(bm, mods, width, combo_colours) else { return 0.0 };
     let cs = bm.difficulty.get("CircleSize").map_or(5.0, |&v| v as f32);

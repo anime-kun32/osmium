@@ -505,7 +505,7 @@ impl Diff {
     pub fn mania_keys_with(&self, mods: i32) -> usize { osm_beatmap::mania::keys_with(self.mode == 3, self.mania_keys(), mods) }
     /// The mods its rating table is keyed by (stable's `MaskRelevantMods`): mania adds the key mod of the key count played (none at the map's
     /// own count; Co-op only shows as the doubled count's key mod, K1-K3 and Co-op are masked away).
-    fn rating_mods(&self, mods: i32) -> i32 {
+    pub(crate) fn rating_mods(&self, mods: i32) -> i32 {
         if self.app_mode != 3 { return diff_mods(mods, self.app_mode) }
         use osm_beatmap::mania::mods::*;
         use crate::modselect::{DT, EZ, HR, HT};
@@ -3491,7 +3491,8 @@ pub(crate) fn info_text(d: &Diff, mods: i32) -> String {
     let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.mania_keys_with(mods)) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
     l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
     // the rating (its absolute value, 0 without one: always shown) floored to 2 decimals (stable's FloorToDecimalPlaces), then "0.##"
-    let s = mod_stars(d, mods);
+    // (osmium's custom speeds: rated at that speed)
+    let s = crate::extras::speed_stars::get(d, mods).unwrap_or_else(|| mod_stars(d, mods));
     l5 + &format!("Star Rating: {}★", f((s * 100.0).floor() / 100.0))
 }
 

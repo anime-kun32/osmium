@@ -9,7 +9,7 @@
 //! `LEGACY=1` turns them all off and the game behaves as stable does there:
 //! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
 //! - HDR output and its option (half-float frame shown as scRGB, additive light past SDR white): 8-bit SDR output (`window`, `gpu`, `hdr_output`)
-//! - custom Double Time / Nightcore / Half Time speeds and their options (such plays unsubmitted, unsaved): stable's 1.5x / 0.75x (`user_rates`, `score::rate`)
+//! - custom Double Time / Nightcore / Half Time speeds and their options (such plays unsubmitted, unsaved), the map info's star rating at that speed: stable's 1.5x / 0.75x (`user_rates`, `score::rate`, `speed_stars`)
 //! - the hit object brightness option (below 100 %: objects dimmed; past it the screen's brightness raised during gameplay and the frame drawn darker
 //!   by as much, so only the hit objects and the cursor get brighter): stable's colours, the screen untouched (`skinned`, `gpu::set_frame_dim`, `brightness`)
 //! - instafade (hit circles / slider heads / ends vanish when hit) and its option: stable's 240 ms hit animation (`skinned::set_instafade`)
@@ -94,6 +94,7 @@ pub mod intro_welcome;
 pub mod nxui;
 pub mod source_ratings;
 pub mod source_thumbs;
+pub mod speed_stars;
 
 /// Stable's supporter-only skin parts (the skin's `menu-background.jpg`, `welcome_text`, "welcome" / "seeya" voices, menu visualiser
 /// `MenuGlow`): osmium gives them to everyone; with `extras` off only a signed-in supporter gets them, as in stable (permission 4).

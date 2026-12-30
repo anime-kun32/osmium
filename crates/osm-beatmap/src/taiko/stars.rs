@@ -337,22 +337,21 @@ fn weighted(mut v: Vec<f64>) -> f64 {
 }
 
 /// osu!taiko star rating of `bm` with `mods` (EZ / HR / DT / HT matter).
-pub fn stars(bm: &Beatmap, mods: i32) -> f64 {
-    let objs = objects(bm, mods, false);
-    rating(bm, mods, &objs, &mut None)
-}
+pub fn stars(bm: &Beatmap, mods: i32) -> f64 { stars_at(bm, mods, crate::score::stable_rate(mods)) }
+
+/// `stars` at another speed than stable's.
+pub(crate) fn stars_at(bm: &Beatmap, mods: i32, rate: f64) -> f64 { rating(bm, mods, rate, &objects(bm, mods, false), &mut None) }
 
 /// The skills' strains per difficulty object (rhythm, reading, colour, stamina), for checking against stable's.
 #[doc(hidden)]
 pub fn strains(bm: &Beatmap, mods: i32) -> Vec<[f64; 4]> {
     let mut out = Some(vec![]);
-    rating(bm, mods, &objects(bm, mods, false), &mut out);
+    rating(bm, mods, crate::score::stable_rate(mods), &objects(bm, mods, false), &mut out);
     out.unwrap()
 }
 
-fn rating(bm: &Beatmap, mods: i32, objs: &[TaikoObject], dump: &mut Option<Vec<[f64; 4]>>) -> f64 {
+fn rating(bm: &Beatmap, mods: i32, rate: f64, objs: &[TaikoObject], dump: &mut Option<Vec<[f64; 4]>>) -> f64 {
     if objs.is_empty() { return 0.0 }
-    let rate = crate::score::stable_rate(mods);
     let tps = &bm.timing_points;
     let convert = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0) == 0;
     let relax = mods & crate::score::Mods::RELAX != 0;

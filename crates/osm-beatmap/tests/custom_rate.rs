@@ -16,3 +16,19 @@ fn custom_rates_scale_timing_and_mark_the_play() {
     score::set_rates(score::STABLE_RATES.0, score::STABLE_RATES.1);
     assert!(!score::custom_rate(Mods::DOUBLE_TIME));
 }
+
+/// A map rated at a custom speed: stable's own rating at 1.5x, and harder the faster it plays, in every play mode.
+#[test]
+fn star_ratings_follow_the_speed() {
+    use osm_beatmap::stars;
+    let objs: String = (0..200).map(|i| format!("{},192,{},1,{}\n", 64 + i * 97 % 384, 1000 + i * 170, i % 3 * 2)).collect();
+    let text = format!("osu file format v14\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\n[TimingPoints]\n0,340,4,1,0,100,1,0\n[HitObjects]\n{objs}");
+    for (mode, all) in [stars::osu_all(&text, 768), stars::taiko_all(&text), stars::catch_all(&text, 768, 4), stars::mania_all(&text)].iter().enumerate() {
+        let at = |mods: i32, r: f64| stars::at_rate(&text, mode as i32, mods, r, 768, 4);
+        for (mods, r) in [(Mods::DOUBLE_TIME, 1.5), (Mods::DOUBLE_TIME | Mods::HARD_ROCK, 1.5), (Mods::HALF_TIME, 0.75)] {
+            assert_eq!(at(mods, r) as f32, all.iter().find(|s| s.0 == mods).unwrap().1, "mode {mode} mods {mods}");
+        }
+        let v = [at(Mods::HALF_TIME, 0.6), at(Mods::HALF_TIME, 0.75), at(Mods::DOUBLE_TIME, 1.2), at(Mods::DOUBLE_TIME, 1.5), at(Mods::DOUBLE_TIME, 1.8)];
+        assert!(v[0] > 0.0 && v.windows(2).all(|w| w[0] < w[1]), "mode {mode}: {v:?}");
+    }
+}
