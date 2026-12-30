@@ -1,0 +1,77 @@
+
+name: Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,thumbv7neon-linux-androideabi,x86_64-linux-android
+
+      # osu! assets are supplied privately.
+      - name: Download osu! assets
+        env:
+          OSU_ASSETS_URL: ${{ secrets.OSU_ASSETS_URL }}
+        run: |
+          if [ -z "$OSU_ASSETS_URL" ]; then
+            echo "::error::OSU_ASSETS_URL secret is missing"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/osu"
+
+          curl -fL "$OSU_ASSETS_URL" \
+            -o "$RUNNER_TEMP/osu-assets.tar.gz"
+
+          tar -xzf "$RUNNER_TEMP/osu-assets.tar.gz" \
+            -C "$RUNNER_TEMP/osu"
+
+          echo "OSU_PATH=$RUNNER_TEMP/osu" >> "$GITHUB_ENV"
+
+      - name: Build Android APK
+        run: |
+          ABIS="arm64-v8a armeabi-v7a x86_64" ./android/build.sh
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: osmium-android
+          path: target/android/osmium.apk
+          if-no-files-found: error
+          retention-days: 14
