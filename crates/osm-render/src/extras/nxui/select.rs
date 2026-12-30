@@ -264,10 +264,10 @@ impl SongSelect {
     }
 
     /// The Mode button's icon's scale after a pick from the fan (None: the mode was changed some other way since): stable's elastic pop,
-    /// from where it first reaches full size, once the picked row lands on it.
+    /// from where it first reaches full size, going from the pick on (the row on its way there bounces by it too).
     pub(super) fn nxui_pop(&self, now: f64) -> Option<f32> {
-        let at = self.picker.burst.filter(|b| crate::extras::nxui::on() && !(b.1 < self.mode_at))?.1 + FLY_MS;
-        Some(if now < at { 1.0 } else { crate::back::out_elastic(0.075 + ((now - at) / 1000.0) as f32) })
+        let at = self.picker.burst.filter(|b| crate::extras::nxui::on() && !(b.1 < self.mode_at))?.1;
+        Some(crate::back::out_elastic(0.075 + ((now - at) / 1000.0).max(0.0) as f32))
     }
 
     /// The row picked from the fan on its way to the Mode button (its left end at `x0`), over the bar: turning upright and shrinking to
@@ -284,7 +284,7 @@ impl SongSelect {
         let end = btn.as_ref().map(|b| { let (w, h) = units(b); w.max(h) }).filter(|&s| s > 4.0).unwrap_or(20.0);
         let from = fan_at(i, x0, 1.0);
         let pos = (from.0 + (x0 + 28.8 - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
-        let size = 1.0 + (end / FAN_ICON - 1.0) * p;
+        let size = (1.0 + (end / FAN_ICON - 1.0) * p) * self.nxui_pop(now).unwrap_or(1.0);
         let mix = ((p - 0.55) / 0.45).clamp(0.0, 1.0);
         let new = at == self.mode_at;
         // the old mode's icon makes room
