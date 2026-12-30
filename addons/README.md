@@ -4,7 +4,7 @@ Add-ons are Lua 5.4 scripts that change the game: draw on any screen (menus, HUD
 sounds, fonts and shaders, replace its text, add settings and buttons to the options panel, change beatmaps before a play, follow
 and fail plays (mods), and run game modes of their own (rulesets).
 
-The examples next to this file:
+The examples next to this file (use them for whatever you like, see `LICENSE`):
 
 | Folder | What it shows |
 |---|---|

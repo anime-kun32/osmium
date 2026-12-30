@@ -12,3 +12,10 @@ a free & open-source implementation of the stable rhythm game client, in rust.
 
 > [!NOTE]
 > README & most of the documentation TBD (de-sloppifying stuff). Add-on framework will suffer various changes in the future, so don't use the current docs.
+
+## license
+
+osmium! is under the [GNU GPL, version 3 or later](LICENSE). forks must use their own name and logo, and the example add-ons can be
+used for whatever you like: see [NOTICE.md](NOTICE.md).
+
+osmium! is unofficial and not affiliated with ppy. it needs your own copy of osu!'s files and doesn't sign in to the official osu! server.
