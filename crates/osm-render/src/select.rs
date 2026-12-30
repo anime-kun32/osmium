@@ -931,7 +931,8 @@ pub struct SongSelect {
 /// built-in icon scales to 1.1 over 1000 ms (OutElastic), the name moves 10 right over 300 ms (Out); back the same way.
 #[derive(Default)]
 struct Picker { open: bool, at: f64, /// background / sprite alpha per row when it last opened or closed
-    from: [(f32, f32); 4], /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
+    from: [(f32, f32); 4], /// NXUI's fan: how far out each was then
+    fan: [f32; 4], /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
     hov: [(bool, f64, f32, f32); 4], col: [(bool, f64); 4], labels: HashMap<(usize, u32), Arc<Image>> }
 
 const ROW_BG: [f32; 4] = [0.0, 0.0, 0.0, 160.0];
@@ -966,6 +967,7 @@ impl Picker {
     fn set_open(&mut self, now: f64, open: bool) {
         if open == self.open { return }
         self.from = std::array::from_fn(|i| self.alpha(i, now));
+        self.fan = std::array::from_fn(|i| self.fan_out(i, now));
         (self.open, self.at) = (open, now);
         // showing resets the background colour
         if open { self.col = [(false, f64::MIN); 4] }
@@ -1806,7 +1808,7 @@ impl SongSelect {
         // scroll. A press on the Mode button itself is the opening click's toggle.
         let mx0 = self.button_rects(vw).first().map_or(140.0, |r| r[0]);
         let on_mode_btn = self.button_rects(vw).first().is_some_and(|r| inside(*r));
-        let row = (0..4).find(|&i| self.picker.open && inside(Picker::rect(mx0, i)));
+        let row = (0..4).find(|&i| self.picker.open && if crate::extras::nxui::on() { nxui::on_fan(i, mx0, m) } else { inside(Picker::rect(mx0, i)) });
         for i in 0..4 { self.picker.hover(i, row == Some(i), now, &mut sounds) }
         chrome |= row.is_some();
         let swallow = pressed & 3 != 0 && !took && self.picker.open && !on_mode_btn;
@@ -2330,7 +2332,7 @@ impl SongSelect {
         }
         // (NXUI's switch back: the leaderboard, its status icon and spinner slide out to the left with the switch)
         if let (Some(_), Some(k)) = (nx_out, nx) { crate::draw::shift_from(&mut cv, lb_from, (-(1.0 - k) * 340.0 * r, 0.0)) }
-        self.draw_picker(&mut cv, now, vw);
+        if crate::extras::nxui::on() { self.nxui_fan(&mut cv, now, vw) } else { self.draw_picker(&mut cv, now, vw) }
         let chrome = cv.cmds.len();
         // outro: (first command, side) per group of sprites, the side from where stable anchors them (see the slide below)
         let mut sides = vec![(chrome, DOWN)]; // the mods list at (60, 397)

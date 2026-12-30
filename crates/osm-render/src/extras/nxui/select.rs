@@ -135,3 +135,128 @@ fn zoom(cmds: &mut [Cmd], from: (f32, f32), to: (f32, f32), s: f32) {
         }
     }
 }
+
+/// The mode menu as a fan out of the Mode button, like a stack in the Mac's Dock: discs with the mode's icon along an arc bending
+/// right, each more tilted than the one under it, the name in a pill left of it. All in units.
+const FAN_DISC: f32 = 27.0;
+const FAN_PILL: f32 = 11.0;
+/// from a disc's centre to its pill's right end, and how far left of the centre still hits the row
+const FAN_GAP: f32 = FAN_DISC + 5.0;
+const FAN_LEFT: f32 = FAN_GAP + 78.0;
+
+/// Mode `i`'s disc centre and tilt, `u` of the way out (0: behind the button, over 1: overshooting), for a button at `x0`.
+fn fan_at(i: usize, x0: f32, u: f32) -> (f32, f32, f32) {
+    const BEND: f32 = 620.0;
+    let ang = (45.0 + 61.0 * i as f32) * u / BEND;
+    (x0 + 28.8 + BEND * (1.0 - ang.cos()), 430.0 - BEND * ang.sin(), ang)
+}
+
+/// The mouse `m` is on mode `i`'s row of the open fan: its disc, its pill or between them.
+pub(super) fn on_fan(i: usize, x0: f32, m: (f32, f32)) -> bool {
+    let (cx, cy, ang) = fan_at(i, x0, 1.0);
+    let (dx, dy, (sn, cs)) = (m.0 - cx, m.1 - cy, ang.sin_cos());
+    let (x, y) = (dx * cs + dy * sn, dy * cs - dx * sn);
+    x.hypot(y) <= FAN_DISC || (-FAN_LEFT..=0.0).contains(&x) && y.abs() <= FAN_PILL
+}
+
+/// A white pill (a disc when square) `w` x `h` px, with soft edges.
+fn pill_img(w: u32, h: u32) -> Image {
+    let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+    let rad = hw.min(hh) - 1.0;
+    Image { w, h, rgba: (0..w * h).flat_map(|i| {
+        let (x, y) = (((i % w) as f32 + 0.5 - hw).abs(), ((i / w) as f32 + 0.5 - hh).abs());
+        let d = (x - (hw - 1.0 - rad)).max(0.0).hypot((y - (hh - 1.0 - rad)).max(0.0)) - rad;
+        [255, 255, 255, ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u8]
+    }).collect() }
+}
+
+impl Picker {
+    /// How far out mode `i` is in the fan (0: behind the button, 1: in place), each a little after the one under it, overshooting;
+    /// closing pulls them all in at once. Turns back from where it is.
+    pub(super) fn fan_out(&self, i: usize, now: f64) -> f32 {
+        let (from, t) = (self.fan[i], (now - self.at) as f32);
+        if self.open { from + (1.0 - from) * out_back((t - 35.0 * i as f32) / 300.0) } else { from * (1.0 - crate::skinned::ease_out(t / 180.0)) }
+    }
+}
+
+impl SongSelect {
+    /// The mode menu's fan (in `draw_picker`'s place): the modes come out from behind the bar one after another.
+    pub(super) fn nxui_fan(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let out: [f32; 4] = std::array::from_fn(|i| self.picker.fan_out(i, now));
+        if out.iter().all(|&u| u <= 0.0) { return }
+        let r = cv.h as f32 / 480.0;
+        let x0 = self.button_rects(vw).first().map_or(140.0, |b| b[0]);
+        let px = 13.0 * r;
+        let mut img = |key: usize, make: &dyn Fn() -> Option<Image>| {
+            let key = (key, px.to_bits());
+            if !self.picker.labels.contains_key(&key) { self.picker.labels.insert(key, Arc::new(make()?)); }
+            self.picker.labels.get(&key).cloned()
+        };
+        let font = self.fonts.get(&Face::Bold);
+        let disc = img(8, &|| { let d = (FAN_DISC * 2.0 * r) as u32 + 2; Some(pill_img(d, d)) });
+        let rows: [_; 4] = std::array::from_fn(|i| {
+            let name = img(i, &|| gdi_text(font?, MODE_NAMES[i], px, true));
+            let pill = name.as_ref().and_then(|n| img(4 + i, &|| Some(pill_img(n.w + (14.0 * r) as u32, (FAN_PILL * 2.0 * r) as u32))));
+            (name, pill)
+        });
+        // (the furthest first, so they come out from under the nearer ones)
+        for i in (0..4).rev() {
+            let u = out[i];
+            if u <= 0.0 { continue }
+            let (cx, cy, ang) = fan_at(i, x0, u);
+            let (size, a) = (0.4 + 0.6 * u, (u * 2.0).min(1.0));
+            let c = self.picker.colour(i, now);
+            let (sc, dx) = self.picker.hover_anim(i, now);
+            let (sn, cs) = ang.sin_cos();
+            // `x`: along the row from the disc's centre, in units
+            let mut put = |img: Arc<Image>, x: f32, w: f32, h: f32, tint: [f32; 3], alpha: f32| cv.cmds.push(Cmd::Sprite {
+                img, cx: (cx + x * size * cs) * r, cy: (cy + x * size * sn) * r, w: w * size, h: h * size, ang,
+                uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
+            let (back, ba) = ([c[0] / 255.0, c[1] / 255.0, c[2] / 255.0], a * (c[3] / 255.0).max(0.75));
+            if let Some(d) = disc.clone() { let w = d.w as f32; put(d, 0.0, w, w, back, ba) }
+            if let Some((sp, _)) = &self.tex.mode_med[i] {
+                // (fitted to the disc: a skin's can be any size)
+                let (w, h) = (sp.img.w as f32, sp.img.h as f32);
+                let k = FAN_DISC * 1.3 * r / w.max(h) * sc;
+                put(sp.img.clone(), 0.0, w * k, h * k, [1.0; 3], a)
+            }
+            if let (Some(name), Some(pill)) = rows[i].clone() {
+                let (pw, ph) = (pill.w as f32, pill.h as f32);
+                let x = -FAN_GAP - dx * 0.4 - pw / 2.0 / r;
+                put(pill, x, pw, ph, back, ba);
+                let (nw, nh) = (name.w as f32, name.h as f32);
+                put(name, x, nw, nh, [1.0; 3], a)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fan_bends_right_and_takes_the_mouse_on_its_own_row() {
+        let at: Vec<_> = (0..4).map(|i| fan_at(i, 140.0, 1.0)).collect();
+        assert!(at.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 < w[0].1 - FAN_DISC * 2.0 && w[1].2 > w[0].2));
+        for (i, &(x, y, ang)) in at.iter().enumerate() {
+            let label = (x - 60.0 * ang.cos(), y - 60.0 * ang.sin());
+            for m in [(x, y), label] { for j in 0..4 { assert_eq!(on_fan(j, 140.0, m), i == j) } }
+        }
+        assert!(!on_fan(0, 140.0, (168.8, 440.0)), "the Mode button");
+    }
+
+    #[test]
+    fn the_fan_turns_back_from_where_it_is() {
+        let mut p = Picker::default();
+        assert_eq!(p.fan_out(0, 1000.0), 0.0);
+        p.set_open(1000.0, true);
+        let half: Vec<_> = (0..4).map(|i| p.fan_out(i, 1080.0)).collect();
+        assert!(half.windows(2).all(|w| w[0] >= w[1]) && half[0] > 0.3 && half[3] == 0.0);
+        p.set_open(1080.0, false);
+        for i in 0..4 { assert_eq!(p.fan_out(i, 1080.0), half[i]) }
+        assert_eq!(p.fan_out(0, 1300.0), 0.0);
+        p.set_open(1300.0, true);
+        for i in 0..4 { assert!((p.fan_out(i, 2000.0) - 1.0).abs() < 1e-6) }
+    }
+}
