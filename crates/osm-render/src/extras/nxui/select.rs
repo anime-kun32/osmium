@@ -199,7 +199,6 @@ impl SongSelect {
     pub(super) fn nxui_fan(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let out: [f32; 4] = std::array::from_fn(|i| self.picker.fan_out(i, now));
         let burst = self.picker.burst.filter(|b| now - b.1 < BURST_MS);
-        let r = cv.h as f32 / 480.0;
         let x0 = self.button_rects(vw).first().map_or(140.0, |b| b[0]);
         // (the furthest first, so they come out from under the nearer ones; the picked one is on its way to the button instead)
         for i in (0..4).rev() {
@@ -208,17 +207,22 @@ impl SongSelect {
             let a = (u * 2.0).min(1.0);
             self.nxui_row(cv, i, fan_at(i, x0, u), 0.4 + 0.6 * u, (a, a), now)
         }
-        // the picked mode's icon zooms out of its place while the fan folds, as the big one in the middle does on Play (additive,
-        // turning sky blue, scale 1 -> 2, a slight turn), but quicker and from full brightness
-        if let Some((at, i, (sp, _))) = burst.and_then(|(i, at)| Some((at, i, self.tex.mode_med[i].as_ref()?))) {
-            let p = ((now - at) / BURST_MS) as f32;
-            let (cx, cy, ang) = fan_at(i, x0, 1.0);
-            let (w, h) = (sp.img.w as f32, sp.img.h as f32);
-            let k = FAN_ICON * r / w.max(h) * (1.0 + crate::skinned::ease_out(p));
-            let tint = lerp_c(WHITE, [135.0, 206.0, 235.0], p).map(|c| c / 255.0);
-            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: cx * r, cy: cy * r, w: w * k, h: h * k, ang: ang + 0.06 * p * p,
-                uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0 - p, additive: true })
-        }
+    }
+
+    /// The picked mode's icon zooms out of its place while the fan folds, over all of it and the row on its way to the button (at `x0`),
+    /// as the big one in the middle does on Play (additive, turning sky blue, scale 1 -> 2, a slight turn), but quicker and from full
+    /// brightness.
+    pub(super) fn nxui_burst(&self, cv: &mut Canvas, now: f64, x0: f32) {
+        let burst = self.picker.burst.filter(|b| crate::extras::nxui::on() && now - b.1 < BURST_MS);
+        let Some((at, i, (sp, _))) = burst.and_then(|(i, at)| Some((at, i, self.tex.mode_med[i].as_ref()?))) else { return };
+        let r = cv.h as f32 / 480.0;
+        let p = ((now - at) / BURST_MS) as f32;
+        let (cx, cy, ang) = fan_at(i, x0, 1.0);
+        let (w, h) = (sp.img.w as f32, sp.img.h as f32);
+        let k = FAN_ICON * r / w.max(h) * (1.0 + crate::skinned::ease_out(p));
+        let tint = lerp_c(WHITE, [135.0, 206.0, 235.0], p).map(|c| c / 255.0);
+        cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: cx * r, cy: cy * r, w: w * k, h: h * k, ang: ang + 0.06 * p * p,
+            uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0 - p, additive: true })
     }
 
     /// Mode `i`'s row at its disc's centre and tilt (units), scaled by `size`: the disc, its icon, the name in its pill. Alphas: the

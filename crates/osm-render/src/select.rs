@@ -2435,6 +2435,7 @@ impl SongSelect {
             let pop = if self.nxui_landed() { 1.0 } else { crate::back::out_elastic(((now - since) / 1000.0) as f32) };
             if !self.nxui_fly(&mut cv, now, b[0]) { put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), pop, WHITE, 1.0, r) }
         }
+        if let Some(b) = rects.first() { self.nxui_burst(&mut cv, now, b[0]) }
         bar.push(buttons_from..cv.cmds.len());
         sides.push((cv.cmds.len(), UP));
         self.draw_search_box(&mut cv, vw);
