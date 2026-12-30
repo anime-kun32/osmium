@@ -143,6 +143,18 @@ const FAN_DISC: f32 = 27.0;
 const BURST_MS: f64 = 500.0;
 /// and its row to turn into the Mode button's icon
 const FLY_MS: f64 = 200.0;
+/// how far (units) and how long the Mode button's icon slides when the mode changes, and how far out it's gone
+const SLIDE: f32 = 32.0;
+const SLIDE_MS: f64 = 500.0;
+const SLIDE_FADE: f32 = 22.0;
+
+/// The new and the old icon's offsets `t` into a slide: a later mode comes in from the right, pushing the old one out to the left, an
+/// earlier one the other way; a little past its place and back.
+fn slid((dir, old): (f32, f32), t: f32) -> (f32, f32) { let p = out_back(t); (dir * SLIDE * (1.0 - p), old - dir * SLIDE * p) }
+
+/// An icon's alpha that far off its place: gone at the button's sides.
+pub(super) fn side_alpha(x: f32) -> f32 { (1.0 - x.abs() / SLIDE_FADE).clamp(0.0, 1.0) }
+
 /// an icon's longer side on its disc
 const FAN_ICON: f32 = FAN_DISC * 1.3;
 const FAN_PILL: f32 = 11.0;
@@ -265,9 +277,26 @@ impl SongSelect {
 
     /// The Mode button's icon's scale after a pick from the fan (None: the mode was changed some other way since): stable's elastic pop,
     /// from where it first reaches full size, going from the pick on (the row on its way there bounces by it too).
+    /// A mode picked by its key slides in at full size.
     pub(super) fn nxui_pop(&self, now: f64) -> Option<f32> {
-        let at = self.picker.burst.filter(|b| crate::extras::nxui::on() && !(b.1 < self.mode_at))?.1;
-        Some(crate::back::out_elastic(0.075 + ((now - at) / 1000.0).max(0.0) as f32))
+        if !crate::extras::nxui::on() { return None }
+        match self.picker.burst.filter(|b| !(b.1 < self.mode_at)) {
+            Some((_, at)) => Some(crate::back::out_elastic(0.075 + ((now - at) / 1000.0).max(0.0) as f32)),
+            None => (!self.mode_at.is_nan()).then_some(1.0),
+        }
+    }
+
+    /// Where the Mode button's icon and the old mode's are after a switch, units right of their place.
+    pub(super) fn nxui_slid(&self, now: f64) -> (f32, f32) {
+        if !crate::extras::nxui::on() || self.mode_at.is_nan() { return (0.0, 0.0) }
+        slid(self.picker.slide, ((now - self.mode_at) / SLIDE_MS) as f32)
+    }
+
+    /// The old mode's icon sliding out of the Mode button (its left end at `x0`).
+    pub(super) fn nxui_old_icon(&self, cv: &mut Canvas, now: f64, x0: f32) {
+        let Some(old) = self.big_old.filter(|_| crate::extras::nxui::on()).and_then(|o| self.tex.mode_btn[o.0].clone()) else { return };
+        let (_, x) = self.nxui_slid(now);
+        put_add(cv, &old, x0 + 28.8 + x, 445.0, (0.5, 0.5), 1.0, WHITE, side_alpha(x), cv.h as f32 / 480.0)
     }
 
     /// The row picked from the fan on its way to the Mode button (its left end at `x0`), over the bar: turning upright and shrinking to
@@ -283,14 +312,11 @@ impl SongSelect {
         // (a skin can blank the button's icon: then it only shrinks away there)
         let end = btn.as_ref().map(|b| { let (w, h) = units(b); w.max(h) }).filter(|&s| s > 4.0).unwrap_or(20.0);
         let from = fan_at(i, x0, 1.0);
-        let pos = (from.0 + (x0 + 28.8 - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
+        // (coming in from the side the mode is on)
+        let pos = (from.0 + (x0 + 28.8 + self.nxui_slid(now).0 - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
         let size = (1.0 + (end / FAN_ICON - 1.0) * p) * self.nxui_pop(now).unwrap_or(1.0);
         let mix = ((p - 0.55) / 0.45).clamp(0.0, 1.0);
         let new = at == self.mode_at;
-        // the old mode's icon makes room
-        if let Some(old) = self.big_old.filter(|_| new).and_then(|o| self.tex.mode_btn[o.0].clone()) {
-            put_add(cv, &old, x0 + 28.8, 445.0, (0.5, 0.5), 1.0, WHITE, (1.0 - p * 2.0).max(0.0), r)
-        }
         self.nxui_row(cv, i, pos, size, (1.0 - mix, (1.0 - p * 1.3).max(0.0)), now);
         if let Some(b) = btn.filter(|_| new) {
             let ((w, h), k) = (units(&b), size * FAN_ICON / end * r);
@@ -321,6 +347,16 @@ mod tests {
                 let (a, b) = (p(i), p(i + 1));
                 for k in 0..=20 { let k = k as f32 / 20.0; assert_eq!((0..4).filter(|&j| on_fan(j, 140.0, (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))).count(), 1) }
             }
+        }
+    }
+
+    #[test]
+    fn the_mode_icon_slides_by_the_modes_order() {
+        for dir in [1.0, -1.0] {
+            let at = |t| slid((dir, 0.0), t);
+            assert_eq!(at(0.0), (dir * SLIDE, 0.0));
+            assert!(at(0.6).0 * dir < -2.0 && at(0.6).1 * dir < -SLIDE, "past its place");
+            assert!(at(1.0).0.abs() < 1e-3 && side_alpha(at(1.0).1) == 0.0);
         }
     }
 

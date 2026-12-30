@@ -1,5 +1,5 @@
 // dev aid: render song select headless. usage: sel_shot <install> <w> <h> <out.ppm> [set index] [ms] [search] [next at] (OSM_MODS: mods shown;
-// OSM_GROUP: cfg TreeSortMode; OSM_SEL_KEY: F2 = Random, SE = Shift+Enter (toggle the selected map's group), click = press at OSM_MOUSE=x,y)
+// OSM_GROUP: cfg TreeSortMode; OSM_SEL_KEY: F2 = Random, M3 = Ctrl+3 (osu!catch), SE = Shift+Enter (toggle the selected map's group), click = press at OSM_MOUSE=x,y)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{select::{scan, SongSelect}, skinned::Sprites};
 fn main() {
@@ -24,7 +24,7 @@ fn main() {
     let search = a.get(6).cloned().unwrap_or_default();
     // optional: press → (next set) at this ms (OSM_SEL_KEY=F2: Random instead)
     let next_at: f64 = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(-1.0);
-    let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
+    let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("M3") => '\u{F013}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
     // OSM_NXUI=1: NXUI, entered straight from the title screen (a striped background, the cookie in the middle); OSM_NXUI_LEAVE=<ms>:
     // shot that long into the switch back
     if std::env::var_os("OSM_NXUI").is_some() {

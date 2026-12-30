@@ -933,7 +933,10 @@ pub struct SongSelect {
 struct Picker { open: bool, at: f64, /// background / sprite alpha per row when it last opened or closed
     from: [(f32, f32); 4], /// NXUI's fan: how far out each was then
     fan: [f32; 4], /// NXUI: the mode picked from the fan and when, its icon zooming out
-    burst: Option<(usize, f64)>, /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
+    burst: Option<(usize, f64)>,
+    /// NXUI: which way the Mode button's icon slides (1 = in from the right) and where the old one was then, in units
+    slide: (f32, f32),
+    /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
     hov: [(bool, f64, f32, f32); 4], col: [(bool, f64); 4], labels: HashMap<(usize, u32), Arc<Image>> }
 
 const ROW_BG: [f32; 4] = [0.0, 0.0, 0.0, 160.0];
@@ -1305,6 +1308,7 @@ impl SongSelect {
     fn change_mode(&mut self, now: f64, m: i32) {
         if m == self.play_mode { return }
         self.big_old = Some((self.play_mode.clamp(0, 3) as usize, now, self.mode_alpha(now) * 70.0 / 255.0 * self.nxui_big_in(now)));
+        self.picker.slide = ((m - self.play_mode).signum() as f32, self.nxui_slid(now).0);
         (self.play_mode, self.mode_at) = (m, now);
         self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
         self.rebuild(now);
@@ -2433,7 +2437,9 @@ impl SongSelect {
         if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first().filter(|_| self.button_shown(0))) {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
             let pop = self.nxui_pop(now).unwrap_or_else(|| crate::back::out_elastic(((now - since) / 1000.0) as f32));
-            if !self.nxui_fly(&mut cv, now, b[0]) { put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), pop, WHITE, 1.0, r) }
+            let (x, _) = self.nxui_slid(now);
+            self.nxui_old_icon(&mut cv, now, b[0]);
+            if !self.nxui_fly(&mut cv, now, b[0]) { put_add(&mut cv, &m, b[0] + 28.8 + x, 445.0, (0.5, 0.5), pop, WHITE, nxui::side_alpha(x), r) }
         }
         if let Some(b) = rects.first() { self.nxui_burst(&mut cv, now, b[0]) }
         bar.push(buttons_from..cv.cmds.len());
