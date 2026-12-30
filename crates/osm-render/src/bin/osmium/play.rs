@@ -712,7 +712,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     }
     // the comment box asked for a pause this frame
     let mut want_pause = false;
-    let mut was_focused = win.focused();
+    let (mut was_focused, mut focus_playing) = (win.focused(), false);
     // the Collections button's collection.db version and the collection its delete prompt asks about
     let mut coll: (i32, Option<String>) = (osm_assets::game_build(), None);
     // the in-game leaderboard (stable's `InitializeOnlineData`), made once the scores are here: the map's online scores for a ranked (or
@@ -1047,17 +1047,17 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let active_play = started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
             && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
         ctx.playing.set(active_play && !(replaying || generated));
-        // the window gaining / losing focus (minimised, alt-tabbed): an active play pauses (not in multiplayer, which isn't ported), and
-        // the pause screen's Retry / Back are locked while it is away
+        // the window gaining / losing focus (minimised, alt-tabbed): an active play pauses, checked every frame while away (a break ending,
+        // the wait after the last pause running out), and the pause screen's Retry / Back are locked while it is away
         // raised (eased) while the window has focus; losing it puts the screen's own brightness back at once (no bright desktop behind an alt-tab)
         if win.focused() { osm_render::extras::brightness::set_lift(lift_to) } else { osm_render::extras::brightness::restore() }
-        if win.focused() != was_focused {
-            was_focused = win.focused();
-            // (stable: unpaused and not playing, nothing happens)
-            if pause.menu() || ctx.playing.get() {
-                if !pause.menu() && !was_focused { want_pause = true }
-                pause.window_active(was_focused, wall);
-            }
+        // (stable doesn't refresh its playing flag while minimised: minimised in a break, the play goes on after it)
+        if !win.minimized() { focus_playing = ctx.playing.get() }
+        let focus_changed = win.focused() != was_focused;
+        was_focused = win.focused();
+        if osm_render::pause::focus_event(was_focused, focus_changed, focus_playing && versus.is_none(), pause.menu()) {
+            if !pause.menu() { want_pause = true }
+            pause.window_active(was_focused, wall);
         }
         let unpausing = paused_at.is_some() && pause.active() && !pause.menu();
         ctx.chat_play.set((skip_boundary > 0 && t < skip_boundary || outro_skip.0, (paused_at.is_some() || recovery.0.is_some()) && !unpausing));
@@ -1458,6 +1458,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let no_pause_wait = break_mode || t < 0 || replaying || generated;
         // the boss key's pause request: the pause toggle without Esc's other uses (dropped before the audio starts, as in stable)
         // (the comment box's focus asks for the same toggle)
+        // (asked while waiting for the resume click: back to the pause menu)
+        let repause = want_pause && pause.active() && !pause.menu();
         let boss = (ctx.boss_pause.take() || std::mem::take(&mut want_pause)) && started && !done && fail.is_none() && paused_at.is_none();
         // a match play has no pause: Esc asks to leave (stable's versus `TogglePause`)
         let esc = if let (Some(v), true) = (versus.as_mut(), esc && !ctx.fading_out()) {
@@ -1532,6 +1534,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
             // the chat (or the options panel) has the keyboard
             if ctx.opts_took.get() { keys.clear() }
+            if repause { keys.push('\x1b') }
             // the pause menu takes no input under the open drawer
             let instant = no_pause_wait || mods & (128 | 8192) != 0 || mania || catch || taiko;
             let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open, instant);

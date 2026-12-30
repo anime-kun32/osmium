@@ -74,6 +74,12 @@ fn arrow_y(sel: Option<(usize, f32, f64)>, now: f64) -> f32 {
     if from.is_nan() { BUTTON_Y[i] } else { from + (BUTTON_Y[i] - from) * ease_out(prog(now, t, 100.0)) }
 }
 
+/// Whether this frame's window focus reaches the play (it pauses, or the pause menu's Retry / Back lock or unlock). `playing`: in active
+/// play, not watching, in a break or in a match. The menu only hears a change; an active play is asked again every frame it is away.
+pub fn focus_event(focused: bool, changed: bool, playing: bool, menu: bool) -> bool {
+    if menu { changed } else { playing && (changed || !focused) }
+}
+
 fn ease_in(x: f32) -> f32 { x.clamp(0.0, 1.0).powi(2) }
 fn prog(now: f64, t0: f64, ms: f64) -> f32 { ((now - t0) / ms).clamp(0.0, 1.0) as f32 }
 
@@ -450,6 +456,14 @@ mod tests {
         assert_eq!(p.sel.unwrap().0, 1);
         assert_eq!(p.update(50.0, (0.0, 0.0), false, &['\n'], size, true, false).1, Action::Retry);
         assert_eq!(p.update(60.0, (0.0, 0.0), false, &['\x1b'], size, true, false).1, Action::Back);
+    }
+
+    #[test]
+    fn active_play_is_asked_to_pause_every_frame_away() {
+        assert!(focus_event(false, true, true, false));
+        assert!(focus_event(false, false, true, false), "a break ended while away");
+        assert!(!focus_event(false, true, false, false) && !focus_event(true, false, true, false));
+        assert!(focus_event(true, true, false, true) && !focus_event(false, false, false, true));
     }
 
     #[test]
