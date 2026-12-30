@@ -21,6 +21,8 @@ impl SongSelect {
     pub fn nxui_leave(&mut self, now: f64) -> bool {
         if self.nxui_from.is_none() || !crate::extras::nxui::on() { return false }
         self.nxui_leave.get_or_insert(now);
+        // (Esc leaves the mode menu open, and it's in none of the groups that slide out)
+        self.picker.set_open(now, false);
         true
     }
     /// Going back to the title screen (the caller hands `nxui_live` over each frame).
