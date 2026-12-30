@@ -225,6 +225,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     loop {
         win.update();
         super::lazer_intro::fetch_if_wanted(ctx);
+        super::extras::ruleset_sounds::fetch_if_wanted(ctx);
         // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs or the welcome sequence
         // does: then it closes at once (osmium's own). Stable (extras off) defers the Exit until the welcome sequence ends.
         // (a mode change asked for before the intro's end runs 170 ms after it)

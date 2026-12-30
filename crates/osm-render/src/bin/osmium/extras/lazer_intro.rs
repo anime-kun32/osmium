@@ -161,8 +161,8 @@ static FINISHED: AtomicU8 = AtomicU8::new(0);
 /// Once, after a download finished: the intro's name, for its notification.
 pub(crate) fn take_finished() -> Option<&'static str> { Kind::from(FINISHED.swap(0, Relaxed)).map(Kind::name) }
 
-/// GET `url` into `path`, counting its bytes into `GOT` as they arrive.
-fn fetch(url: &str, path: &Path) -> Option<()> {
+/// GET `url` into `path`, counting its bytes into `got` as they arrive.
+pub(super) fn fetch(url: &str, path: &Path, got: &AtomicU64) -> Option<()> {
     #[cfg(not(target_os = "wasi"))]
     let mut r = ureq::get(url).header("User-Agent", osm_render::direct::USER_AGENT).call().ok()?;
     #[cfg(not(target_os = "wasi"))]
@@ -177,7 +177,7 @@ fn fetch(url: &str, path: &Path) -> Option<()> {
         let n = std::io::Read::read(&mut body, &mut buf).ok()?;
         if n == 0 { break }
         std::io::Write::write_all(&mut f, &buf[..n]).ok()?;
-        GOT.fetch_add(n as u64, Relaxed);
+        got.fetch_add(n as u64, Relaxed);
     }
     drop(f);
     std::fs::rename(&tmp, path).ok()
@@ -205,7 +205,7 @@ pub(crate) fn fetch_if_wanted(ctx: &Ctx) {
                 let path = d.join(f);
                 // (one already in counts as done)
                 if let Ok(m) = path.metadata() { GOT.fetch_add(m.len(), Relaxed); continue }
-                if fetch(&osm_render::extras::intro_triangles::url(f), &path).is_none() { eprintln!("{name} intro: couldn't fetch {f}"); return }
+                if fetch(&osm_render::extras::intro_triangles::url(f), &path, &GOT).is_none() { eprintln!("{name} intro: couldn't fetch {f}"); return }
             }
             let mut bad = vec![];
             match osm_assets::import::unzip(&d.join(format!("Tracks/{}.osz", kind.track())), &d.join(kind.track()), &mut bad) {

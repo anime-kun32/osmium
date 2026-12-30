@@ -554,7 +554,7 @@ impl Ctx<'_> {
     /// osu!direct downloads queued or running: exiting asks first, whatever ConfirmExit says
     fn downloading(&self) -> bool { self.downloads.borrow().active() }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
-    fn music_level(&self, e: Option<&osm_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
+    fn music_level(&self, e: Option<&osm_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0 * extras::ruleset_sounds::duck(self.t0.elapsed().as_secs_f64() * 1000.0)) as f32) } }
     /// While the beatmap dialog's preview plays the screen's music is paused (every frame, so a newly started track is too); it goes on
     /// when the preview ends or its dialog closes. Menu and song select (osu!direct has its music paused already).
     fn preview_hold(&self, e: Option<&osm_audio::Engine>) {

@@ -239,6 +239,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         if let Some(t) = sel.score_tooltip() { ctx.tip.borrow_mut().set(Some(&t), ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         // the carousel's menuclicks (hover, keyboard cursor, roll) are stable's UI sound call: one shared 50 ms gate, none while inactive
         let sounds: Vec<&str> = sounds.into_iter().filter(|s| *s != "menuclick" || ctx.ui_sound()).collect();
+        // (NXUI: lazer's sound for the new mode in the click's place)
+        let mode_sound = action == Action::ModeChanged && super::extras::ruleset_sounds::play(ctx, sel.play_mode);
+        let sounds: Vec<&str> = sounds.into_iter().filter(|s| !mode_sound || *s != "click-short-confirm").collect();
         lap.push(("update", f0.elapsed()));
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;

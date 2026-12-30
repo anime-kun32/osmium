@@ -1,9 +1,10 @@
-//! The game binary's osmium!-only screens and tools (none of it runs with `LEGACY=1`): add-ons, video export, osu!(lazer)'s intros,
+//! The game binary's osmium!-only screens and tools (none of it runs with `LEGACY=1`): add-ons, video export, osu!(lazer)'s intros and mode change sounds,
 //! and how osmium's own options are read from the cfg.
 pub mod addons;
 pub mod export;
 pub mod beatmap_source;
 pub mod lazer_intro;
+pub mod ruleset_sounds;
 #[cfg(not(any(target_os = "wasi", target_os = "android", target_os = "cafe")))]
 pub mod install_download;
 use super::options;
