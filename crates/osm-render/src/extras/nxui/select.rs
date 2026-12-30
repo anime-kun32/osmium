@@ -143,17 +143,31 @@ const FAN_DISC: f32 = 27.0;
 const BURST_MS: f64 = 500.0;
 /// and its row to turn into the Mode button's icon
 const FLY_MS: f64 = 200.0;
-/// how far (units) and how long the Mode button's icon slides when the mode changes, and how far out it's gone
-const SLIDE: f32 = 32.0;
-const SLIDE_MS: f64 = 500.0;
-const SLIDE_FADE: f32 = 22.0;
+/// the Mode button's reel of modes: how far apart they are (units), how far off its place one has faded out, and its spring (a little
+/// past the mode and back: ~10 %, there in about 0.2 s)
+const REEL_GAP: f32 = 32.0;
+const REEL_FADE: f32 = 22.0;
+const REEL_FREQ: f32 = 16.0;
+const REEL_DAMP: f32 = 0.6;
 
-/// The new and the old icon's offsets `t` into a slide: a later mode comes in from the right, pushing the old one out to the left, an
-/// earlier one the other way; a little past its place and back.
-fn slid((dir, old): (f32, f32), t: f32) -> (f32, f32) { let p = out_back(t); (dir * SLIDE * (1.0 - p), old - dir * SLIDE * p) }
+/// The reel's place and speed `t` s after it was let go at `(x, v)` towards mode `to`. Letting it go again from there, however soon,
+/// carries both on, so fast switches are one movement.
+fn reel_at((x, v): (f32, f32), to: f32, t: f32) -> (f32, f32) {
+    let (k, w) = (REEL_FREQ * REEL_DAMP, REEL_FREQ * (1.0 - REEL_DAMP * REEL_DAMP).sqrt());
+    let a = x - to;
+    let b = (v + k * a) / w;
+    let ((s, c), e) = ((w * t).sin_cos(), (-k * t).exp());
+    (to + e * (a * c + b * s), e * ((b * w - k * a) * c - (a * w + k * b) * s))
+}
+
+/// How far each mode's big icon has faded in, `ms` after mode `cur` was switched to from there (300 ms all the way).
+fn big_at(from: [f32; 4], cur: usize, ms: f64) -> [f32; 4] {
+    let d = (ms / 300.0) as f32;
+    std::array::from_fn(|i| (from[i] + if i == cur { d } else { -d }).clamp(0.0, 1.0))
+}
 
 /// An icon's alpha that far off its place: gone at the button's sides.
-pub(super) fn side_alpha(x: f32) -> f32 { (1.0 - x.abs() / SLIDE_FADE).clamp(0.0, 1.0) }
+pub(super) fn side_alpha(x: f32) -> f32 { (1.0 - x.abs() / REEL_FADE).clamp(0.0, 1.0) }
 
 /// an icon's longer side on its disc
 const FAN_ICON: f32 = FAN_DISC * 1.3;
@@ -202,9 +216,19 @@ impl Picker {
 }
 
 impl SongSelect {
-    /// How far the new mode's big background icon has faded in (as the old one fades out; stable's is there at once).
-    pub(super) fn nxui_big_in(&self, now: f64) -> f32 {
-        if crate::extras::nxui::on() && !self.mode_at.is_nan() { ((now - self.mode_at) / 300.0).clamp(0.0, 1.0) as f32 } else { 1.0 }
+    /// How far each mode's big background icon has faded in (stable's current one is there at once).
+    pub(super) fn nxui_big(&self, now: f64) -> [f32; 4] {
+        let cur = self.play_mode.clamp(0, 3) as usize;
+        if !crate::extras::nxui::on() || self.mode_at.is_nan() { return std::array::from_fn(|i| (i == cur || !crate::extras::nxui::on()) as i32 as f32) }
+        big_at(self.picker.big, cur, now - self.mode_at)
+    }
+
+    /// The big icons of the modes switched away from, still fading out.
+    pub(super) fn nxui_big_old(&self, cv: &mut Canvas, now: f64, vw: f32) {
+        let r = cv.h as f32 / 480.0;
+        for (i, a) in self.nxui_big(now).into_iter().enumerate().filter(|&(i, a)| i as i32 != self.play_mode && a > 0.0) {
+            if let Some(m) = &self.tex.mode_big[i] { put_add(cv, m, vw / 2.0, 240.0, (0.5, 0.5), 1.0, WHITE, self.mode_alpha(now) * 70.0 / 255.0 * a, r) }
+        }
     }
 
     /// The mode menu's fan (in `draw_picker`'s place): the modes come out from behind the bar one after another.
@@ -286,24 +310,32 @@ impl SongSelect {
         }
     }
 
-    /// Where the Mode button's icon and the old mode's are after a switch, units right of their place.
-    pub(super) fn nxui_slid(&self, now: f64) -> (f32, f32) {
-        if !crate::extras::nxui::on() || self.mode_at.is_nan() { return (0.0, 0.0) }
-        slid(self.picker.slide, ((now - self.mode_at) / SLIDE_MS) as f32)
+    /// The Mode button's reel of modes: its place and speed.
+    pub(super) fn nxui_reel(&self, now: f64) -> (f32, f32) {
+        let to = self.play_mode as f32;
+        if self.mode_at.is_nan() { (to, 0.0) } else { reel_at(self.picker.reel, to, ((now - self.mode_at) / 1000.0) as f32) }
     }
 
-    /// The old mode's icon sliding out of the Mode button (its left end at `x0`).
-    pub(super) fn nxui_old_icon(&self, cv: &mut Canvas, now: f64, x0: f32) {
-        let Some(old) = self.big_old.filter(|_| crate::extras::nxui::on()).and_then(|o| self.tex.mode_btn[o.0].clone()) else { return };
-        let (_, x) = self.nxui_slid(now);
-        put_add(cv, &old, x0 + 28.8 + x, 445.0, (0.5, 0.5), 1.0, WHITE, side_alpha(x), cv.h as f32 / 480.0)
+    /// How far right of its place on the button mode `i`'s icon is.
+    pub(super) fn nxui_reel_x(&self, i: usize, now: f64) -> f32 {
+        if crate::extras::nxui::on() { (i as f32 - self.nxui_reel(now).0) * REEL_GAP } else { 0.0 }
+    }
+
+    /// The other modes' icons passing by on the Mode button (its left end at `x0`).
+    pub(super) fn nxui_reel_others(&self, cv: &mut Canvas, now: f64, x0: f32) {
+        if !crate::extras::nxui::on() { return }
+        for i in (0..4).filter(|&i| i as i32 != self.play_mode) {
+            let (x, r) = (self.nxui_reel_x(i, now), cv.h as f32 / 480.0);
+            if side_alpha(x) <= 0.0 { continue }
+            if let Some(m) = &self.tex.mode_btn[i] { put_add(cv, m, x0 + 28.8 + x, 445.0, (0.5, 0.5), 1.0, WHITE, side_alpha(x), r) }
+        }
     }
 
     /// The row picked from the fan on its way to the Mode button (its left end at `x0`), over the bar: turning upright and shrinking to
     /// the button's icon as it goes, its disc and name fading, then its icon fading into the button's. True: the button's own icon is
     /// drawn here meanwhile.
     pub(super) fn nxui_fly(&mut self, cv: &mut Canvas, now: f64, x0: f32) -> bool {
-        let Some((i, at)) = self.picker.burst.filter(|b| crate::extras::nxui::on() && now - b.1 < FLY_MS) else { return false };
+        let Some((i, at)) = self.picker.burst.filter(|b| crate::extras::nxui::on() && now - b.1 < FLY_MS && !(b.1 < self.mode_at)) else { return false };
         let r = cv.h as f32 / 480.0;
         // off at once, then a long soft landing; the fades go by it too
         let p = crate::extras::nxui::out_quint((now - at) / FLY_MS);
@@ -313,7 +345,8 @@ impl SongSelect {
         let end = btn.as_ref().map(|b| { let (w, h) = units(b); w.max(h) }).filter(|&s| s > 4.0).unwrap_or(20.0);
         let from = fan_at(i, x0, 1.0);
         // (coming in from the side the mode is on)
-        let pos = (from.0 + (x0 + 28.8 + self.nxui_slid(now).0 - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
+        let side = self.nxui_reel_x(i, now).clamp(-REEL_GAP, REEL_GAP);
+        let pos = (from.0 + (x0 + 28.8 + side - from.0) * p, from.1 + (445.0 - from.1) * p, from.2 * (1.0 - p));
         let size = (1.0 + (end / FAN_ICON - 1.0) * p) * self.nxui_pop(now).unwrap_or(1.0);
         let mix = ((p - 0.55) / 0.45).clamp(0.0, 1.0);
         let new = at == self.mode_at;
@@ -351,13 +384,29 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_icon_slides_by_the_modes_order() {
-        for dir in [1.0, -1.0] {
-            let at = |t| slid((dir, 0.0), t);
-            assert_eq!(at(0.0), (dir * SLIDE, 0.0));
-            assert!(at(0.6).0 * dir < -2.0 && at(0.6).1 * dir < -SLIDE, "past its place");
-            assert!(at(1.0).0.abs() < 1e-3 && side_alpha(at(1.0).1) == 0.0);
+    fn the_reel_goes_a_little_past_and_back() {
+        for (from, to) in [(0.0, 1.0f32), (3.0, 0.0)] {
+            let d: f32 = to - from;
+            let x = |t| (reel_at((from, 0.0), to, t).0 - to) / d;
+            assert!(x(0.0) == -1.0 && x(0.25) > 0.05 && x(0.25) < 0.12 && x(0.8).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn fast_switches_carry_the_reel_on() {
+        // osu!, then three modes 40 ms apart: no jump in place or speed as each comes, at most two icons on the button, and it ends right
+        let (mut st, mut to, mut last) = ((0.0, 0.0), 2.0, 0.0);
+        for k in 0..600 {
+            if let Some(m) = [(40, 1.0), (80, 3.0)].iter().find(|m| m.0 == k).map(|m| m.1) { to = m }
+            st = reel_at(st, to, 0.001);
+            assert!((st.0 - last).abs() < 0.05, "{k} ms");
+            last = st.0;
+            assert!((0..4).filter(|&i| side_alpha((i as f32 - st.0) * REEL_GAP) > 0.0).count() <= 2);
+        }
+        assert!((st.0 - 3.0).abs() < 0.02);
+        // and the big icons' fades too
+        let w = big_at(big_at([1.0, 0.0, 0.0, 0.0], 2, 90.0), 1, 0.0);
+        assert!((w[0] - 0.7).abs() < 1e-5 && (w[2] - 0.3).abs() < 1e-5 && w[1] == 0.0);
     }
 
     #[test]

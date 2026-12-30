@@ -934,8 +934,9 @@ struct Picker { open: bool, at: f64, /// background / sprite alpha per row when 
     from: [(f32, f32); 4], /// NXUI's fan: how far out each was then
     fan: [f32; 4], /// NXUI: the mode picked from the fan and when, its icon zooming out
     burst: Option<(usize, f64)>,
-    /// NXUI: which way the Mode button's icon slides (1 = in from the right) and where the old one was then, in units
-    slide: (f32, f32),
+    /// NXUI, as the mode last changed: where the Mode button's reel of modes was and its speed (modes, modes / s), and how far each big
+    /// mode icon had faded in
+    reel: (f32, f32), big: [f32; 4],
     /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
     hov: [(bool, f64, f32, f32); 4], col: [(bool, f64); 4], labels: HashMap<(usize, u32), Arc<Image>> }
 
@@ -1307,8 +1308,8 @@ impl SongSelect {
     /// again, every map's stars / grade follow the new mode and the carousel is rebuilt (difficulties sort by their mode).
     fn change_mode(&mut self, now: f64, m: i32) {
         if m == self.play_mode { return }
-        self.big_old = Some((self.play_mode.clamp(0, 3) as usize, now, self.mode_alpha(now) * 70.0 / 255.0 * self.nxui_big_in(now)));
-        self.picker.slide = ((m - self.play_mode).signum() as f32, self.nxui_slid(now).0);
+        self.big_old = Some((self.play_mode.clamp(0, 3) as usize, now, self.mode_alpha(now) * 70.0 / 255.0));
+        (self.picker.reel, self.picker.big) = (self.nxui_reel(now), self.nxui_big(now));
         (self.play_mode, self.mode_at) = (m, now);
         self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
         self.rebuild(now);
@@ -2244,13 +2245,13 @@ impl SongSelect {
         // On Play: FadeColour → SkyBlue over 1000 ms (A 70 → 255 too, so it brightens while fading), FadeOut 1000,
         // Scale 1 → 2 (out) and Rotation 0 → 1 rad (in) over 4000.
         let beat = self.beat_phase(now);
-        if let Some((i, at, a0)) = self.big_old {
+        if crate::extras::nxui::on() { self.nxui_big_old(&mut cv, now, vw) } else if let Some((i, at, a0)) = self.big_old {
             let k = 1.0 - ((now - at) / 300.0).clamp(0.0, 1.0) as f32;
             if k <= 0.0 { self.big_old = None } else if let Some(m) = self.tex.mode_big[i].clone() { put_add(&mut cv, &m, vw / 2.0, 240.0, (0.5, 0.5), 1.0, WHITE, a0 * k, r) }
         }
         if let Some(m) = self.tex.mode_big[self.play_mode.clamp(0, 3) as usize].clone() {
             let (rgb, alpha, scale, ang) = match out {
-                None => (WHITE, self.mode_alpha(now) * 70.0 / 255.0 * self.nxui_big_in(now), 1.0, 0.0),
+                None => (WHITE, self.mode_alpha(now) * 70.0 / 255.0 * self.nxui_big(now)[self.play_mode.clamp(0, 3) as usize], 1.0, 0.0),
                 Some((dt, a0)) => {
                     let (p, q) = ((dt / 1000.0).min(1.0) as f32, (dt / 4000.0).min(1.0) as f32);
                     let a = 70.0 + 185.0 * p;
@@ -2437,8 +2438,8 @@ impl SongSelect {
         if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first().filter(|_| self.button_shown(0))) {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
             let pop = self.nxui_pop(now).unwrap_or_else(|| crate::back::out_elastic(((now - since) / 1000.0) as f32));
-            let (x, _) = self.nxui_slid(now);
-            self.nxui_old_icon(&mut cv, now, b[0]);
+            let x = self.nxui_reel_x(self.play_mode as usize, now);
+            self.nxui_reel_others(&mut cv, now, b[0]);
             if !self.nxui_fly(&mut cv, now, b[0]) { put_add(&mut cv, &m, b[0] + 28.8 + x, 445.0, (0.5, 0.5), pop, WHITE, nxui::side_alpha(x), r) }
         }
         if let Some(b) = rects.first() { self.nxui_burst(&mut cv, now, b[0]) }

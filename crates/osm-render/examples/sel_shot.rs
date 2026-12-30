@@ -1,5 +1,5 @@
 // dev aid: render song select headless. usage: sel_shot <install> <w> <h> <out.ppm> [set index] [ms] [search] [next at] (OSM_MODS: mods shown;
-// OSM_GROUP: cfg TreeSortMode; OSM_SEL_KEY: F2 = Random, M3 = Ctrl+3 (osu!catch), SE = Shift+Enter (toggle the selected map's group), click = press at OSM_MOUSE=x,y)
+// OSM_GROUP: cfg TreeSortMode; OSM_SEL_KEY: F2 = Random, SE = Shift+Enter (toggle the selected map's group), click = press at OSM_MOUSE=x,y)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{select::{scan, SongSelect}, skinned::Sprites};
 fn main() {
@@ -24,7 +24,9 @@ fn main() {
     let search = a.get(6).cloned().unwrap_or_default();
     // optional: press → (next set) at this ms (OSM_SEL_KEY=F2: Random instead)
     let next_at: f64 = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(-1.0);
-    let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("M3") => '\u{F013}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
+    let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
+    // OSM_MODES=3,1,2: Ctrl+3, 1, 2 from then on instead, 48 ms apart
+    let modes: Vec<char> = std::env::var("OSM_MODES").unwrap_or_default().split(',').filter_map(|m| char::from_u32(0xF010 + m.parse::<u32>().ok()?)).collect();
     // OSM_NXUI=1: NXUI, entered straight from the title screen (a striped background, the cookie in the middle); OSM_NXUI_LEAVE=<ms>:
     // shot that long into the switch back
     if std::env::var_os("OSM_NXUI").is_some() {
@@ -37,7 +39,7 @@ fn main() {
     }
     let mut t = 0.0;
     // draw every frame: thumbnails load after 500 ms on screen; the background decodes on a thread, so give it time before the shot
-    while t < ms { if t == 496.0 { s.search_input(t, &[osm_render::text_edit::Edit::typed(&search)]); } let (mouse, second) = match then { Some((m, at)) if t > next_at + 100.0 => (m, t == at), _ => (mouse, false) }; s.update(t, mouse, if click && t == next_at || second { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
+    while t < ms { if t == 496.0 { s.search_input(t, &[osm_render::text_edit::Edit::typed(&search)]); } let (mouse, second) = match then { Some((m, at)) if t > next_at + 100.0 => (m, t == at), _ => (mouse, false) }; s.update(t, mouse, if click && t == next_at || second { 1 } else { 0 }, 0.0, if !modes.is_empty() { modes.iter().enumerate().find(|(k, _)| t == next_at + 48.0 * *k as f64).map_or(&[], |m| std::slice::from_ref(m.1)) } else if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
     std::thread::sleep(std::time::Duration::from_millis(500));
     s.draw(t, (w, h), &sprites);
     // OSM_OUTRO=<ms>: Play pressed, shot that long into the outro
