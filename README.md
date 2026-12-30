@@ -1,3 +1,6 @@
+> [!WARNING]
+> This project is in alpha. Expect bugs. Please report any issues you might find here on [GitHub](https://github.com/nmac101/osmium/issues), [Fluxer](https://fluxer.gg/dYxxSdxo), or [Discord](https://discord.gg/C5sGAAa5XD).
+
 <div align="center">
   
 > *"take back the rhythm!"*
@@ -6,5 +9,3 @@
 <h1>osmium!</h1>
 a free & open-source implementation of the stable rhythm game client, in rust.
 </div>
-
-<!-- readme in progress qwq -->
