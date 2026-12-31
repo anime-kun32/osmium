@@ -59,6 +59,7 @@ sed "s/@MIN_SDK@/$min/" android/AndroidManifest.xml > "$work/AndroidManifest.xml
 "$tools/zipalign" -f -p 4 "$work/base.apk" "$work/aligned.apk"
 # signed with the debug key (made once by any Android tool; made here if missing)
 ks=${ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}
+mkdir -p "$(dirname "$ks")"
 [ -f "$ks" ] || keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 "$tools/apksigner" sign --ks "$ks" --ks-pass pass:android --out "$out/$name.apk" "$work/aligned.apk"
 echo "$out/$name.apk"
