@@ -1,8 +1,7 @@
 # Builds osmium for every platform; each run's page has the results under "Artifacts". The first version, for Android, was by anime-kun32.
 #
 # Nothing here contains osu!'s files (anyone can download an artifact). Linux, Windows and macOS make their `assets` folder at first launch
-# from your osu!(stable) install; for the others copy that folder over:
-#   Android  Android/data/io.github.nmac101.osmium/files/assets
+# from your osu!(stable) install, Android from files it downloads from the osu! server; for the others copy that folder over:
 #   web      assets, beside index.html (serve the page with web/serve.py)
 #   Wii U    sd:/wiiu/apps/osmium/assets (the rest of the SD card: wiiu/build.sh)
 name: Build
@@ -96,6 +95,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
       - run: rustup target add aarch64-linux-android thumbv7neon-linux-androideabi x86_64-linux-android
       # An update only installs over an app signed with the same key. The ANDROID_KEYSTORE_BASE64 secret holds it (a keystore with the
       # debug one's passwords and alias); without it (and in forks' pull requests) each run signs with a new key.
@@ -105,7 +107,7 @@ jobs:
         run: |
           if [ -n "$KEYSTORE" ]; then mkdir -p ~/.android && base64 -d <<<"$KEYSTORE" > ~/.android/debug.keystore
           else echo "::warning::no ANDROID_KEYSTORE_BASE64 secret: this APK can't update an installed one"; fi
-      - run: ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865 NO_ASSETS=1 android/build.sh
+      - run: ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865 android/build.sh
       - uses: actions/upload-artifact@v7
         with:
           path: target/android/osmium.apk

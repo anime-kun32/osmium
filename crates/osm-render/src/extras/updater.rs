@@ -61,7 +61,18 @@ pub fn show(progress: &Progress, finished: impl Fn() -> bool) -> Result<bool, St
     )?;
     let ui = font("segoeui.ttf", "Segoe UI", "Aller", &[]);
     let face = |px| ui.and_then(|f| Face::new(f, px)).ok_or("no usable font");
-    let (big, small) = (face(PERCENT_PX)?, face(STATUS_PX)?);
+    let faces = |k: f32| Ok::<_, String>((face(PERCENT_PX * k)?, face(STATUS_PX * k)?));
+    let mut size = win.window_size();
+    // Android: the window is the whole screen, with the dialog's contents enlarged in its middle
+    let place = |(w, h): (usize, usize)| {
+        if !cfg!(target_os = "android") {
+            return (1.0, 0, 0);
+        }
+        let k = (w as f32 / SIZE.0 as f32).min(h as f32 / SIZE.1 as f32);
+        let mid = |all: usize, part: usize| ((all as f32 - part as f32 * k) / 2.0) as i32;
+        (k, mid(w, SIZE.0), mid(h, SIZE.1))
+    };
+    let (mut big, mut small) = faces(place(size).0)?;
     // each label's text and its picture, drawn again only when the text changes
     let mut labels: [(String, Option<Arc<osm_assets::Image>>); 2] = Default::default();
     let (mut bar, mut ticks, t0) = ((0.0, 0.0), 0u64, std::time::Instant::now());
@@ -73,6 +84,21 @@ pub fn show(progress: &Progress, finished: impl Fn() -> bool) -> Result<bool, St
         if finished() {
             return Ok(true);
         }
+        if cfg!(target_os = "android") && win.window_size() != size {
+            size = win.window_size();
+            (big, small) = faces(place(size).0)?;
+            labels = Default::default();
+        }
+        let (k, left, top) = place(size);
+        let at = |r: [i32; 4]| {
+            let r = r.map(|v| (v as f32 * k) as i32);
+            [r[0] + left, r[1] + top, r[2], r[3]]
+        };
+        let (cw, ch) = if cfg!(target_os = "android") {
+            size
+        } else {
+            SIZE
+        };
         let total = progress.total.load(Relaxed);
         // whole percent, as the bar's integer value
         let value = if total == 0 {
@@ -87,22 +113,23 @@ pub fn show(progress: &Progress, finished: impl Fn() -> bool) -> Result<bool, St
         }
 
         let mut cv = Canvas::new(
-            SIZE.0,
-            SIZE.1,
+            cw,
+            ch,
             u32::from_be_bytes([0, BACK_RGB[0], BACK_RGB[1], BACK_RGB[2]]),
         );
-        rect(&mut cv, BAR, GREY);
-        let fill = (1.0 + BAR[2] as f32 * bar.0).min(BAR[2] as f32);
+        let b = at(BAR);
+        rect(&mut cv, b, GREY);
+        let fill = (1.0 + b[2] as f32 * bar.0).min(b[2] as f32);
         let alpha = if value == 0 {
             bar.1.sin().max(0.0)
         } else {
             1.0
         };
         cv.rect(
-            BAR[0] as f32,
-            BAR[1] as f32,
-            BAR[0] as f32 + fill,
-            (BAR[1] + BAR[3]) as f32,
+            b[0] as f32,
+            b[1] as f32,
+            b[0] as f32 + fill,
+            (b[1] + b[3]) as f32,
             BAR_RGB.map(f32::from),
             alpha,
             false,
@@ -121,7 +148,7 @@ pub fn show(progress: &Progress, finished: impl Fn() -> bool) -> Result<bool, St
         ];
         for (i, (s, (face, r))) in texts
             .into_iter()
-            .zip([(&big, PERCENT), (&small, STATUS)])
+            .zip([(&big, at(PERCENT)), (&small, at(STATUS))])
             .enumerate()
         {
             let chars: Vec<char> = s.chars().collect();

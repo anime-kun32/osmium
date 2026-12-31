@@ -225,6 +225,9 @@ struct State {
     suspended: bool,
     #[cfg(target_os = "android")]
     new_surface: bool,
+    /// Android: the event loop came from an earlier window, so this one is made without waiting for `resumed`
+    #[cfg(target_os = "android")]
+    took_over: bool,
     /// touch screen fingers (stable's touch handler, osmium's touch aiming) and the last touch event: the mouse events an OS makes up
     /// from touches (Windows, X11's first finger) are ignored for a moment after one
     touch: Touch,
@@ -1087,6 +1090,20 @@ impl ApplicationHandler for State {
         }
     }
 
+    /// The event loop was another window's: its `resumed` is long past.
+    #[cfg(target_os = "android")]
+    fn new_events(&mut self, el: &ActiveEventLoop, _: winit::event::StartCause) {
+        if self.took_over
+            && ANDROID_APP
+                .get()
+                .is_some_and(|a| a.native_window().is_some())
+        {
+            self.took_over = false;
+            self.focused = true;
+            self.resumed(el)
+        }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gl.is_none() && self.err.is_none() {
             if let Err(e) = self.create(el) {
@@ -1909,6 +1926,16 @@ struct Frame {
     shot: Option<mpsc::Sender<Vec<u8>>>,
 }
 
+impl Frame {
+    /// This frame is drawn instead of `old`: the textures that one had to upload are still wanted.
+    fn take_work_of(&mut self, mut old: Frame) {
+        self.cv.upload.append(&mut old.cv.upload);
+        if let (Some(new), Some(old)) = (self.cv.prepared.as_mut(), old.cv.prepared.as_mut()) {
+            new.take_work_of(old)
+        }
+    }
+}
+
 /// What the update and draw threads share: the newest frame not drawn yet (a newer one replaces it, like the spare buffer of lazer's
 /// triple buffer, so neither thread waits for the other), the order to stop, and the last drawn frame's timings.
 #[derive(Default)]
@@ -1949,11 +1976,8 @@ impl Drawer {
         };
         let mut next = q.next.lock().unwrap();
         // a frame the draw thread never got to: only its textures to upload are still wanted
-        if let Some(mut old) = next.0.take() {
-            f.cv.upload.append(&mut old.cv.upload);
-            if let (Some(new), Some(old)) = (f.cv.prepared.as_mut(), old.cv.prepared.as_mut()) {
-                new.take_work_of(old)
-            }
+        if let Some(old) = next.0.take() {
+            f.take_work_of(old)
         }
         next.0 = Some(f);
         drop(next);
@@ -2088,18 +2112,42 @@ impl Window {
         hdr: bool,
         res: &[&Resources],
     ) -> Result<Self, String> {
+        #[cfg(not(target_os = "android"))]
         let mut b = EventLoop::builder();
-        #[cfg(target_os = "android")]
-        winit::platform::android::EventLoopBuilderExtAndroid::with_android_app(
-            &mut b,
-            ANDROID_APP.get().ok_or("no Android activity")?.clone(),
-        );
         // native Wayland when the session has it (winit's default; pens come through `wayland::Wl`); OSM_X11=1 forces X11 / XWayland
         #[cfg(target_os = "linux")]
         if std::env::var_os("OSM_X11").is_some() {
             winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b);
         }
+        #[cfg(not(target_os = "android"))]
         let mut el = b.build().map_err(|e| e.to_string())?;
+        // Android: a process gets one event loop, so the game takes over the one the download's window had
+        #[cfg(target_os = "android")]
+        let kept = PUMP.take().map(|p| p.el);
+        #[cfg(target_os = "android")]
+        let took_over = kept.is_some();
+        #[cfg(target_os = "android")]
+        if took_over {
+            // that window's dropped GL context is still this thread's current one, which keeps its surface on the screen's window
+            // (Android 5 then has no room for the game's)
+            #[link(name = "EGL")]
+            extern "C" {
+                fn eglReleaseThread() -> u32;
+            }
+            unsafe { eglReleaseThread() };
+        }
+        #[cfg(target_os = "android")]
+        let mut el = match kept {
+            Some(el) => el,
+            None => {
+                let mut b = EventLoop::builder();
+                winit::platform::android::EventLoopBuilderExtAndroid::with_android_app(
+                    &mut b,
+                    ANDROID_APP.get().ok_or("no Android activity")?.clone(),
+                );
+                b.build().map_err(|e| e.to_string())?
+            }
+        };
         let size = attrs.inner_size.map_or((0, 0), |s| {
             let s = s.to_physical::<u32>(1.0);
             (s.width, s.height)
@@ -2108,6 +2156,8 @@ impl Window {
             attrs: Some(attrs),
             want_gles: gles,
             want_hdr: hdr,
+            #[cfg(target_os = "android")]
+            took_over,
             ..State::default()
         };
         while st.gl.is_none() && st.err.is_none() {
@@ -2260,6 +2310,18 @@ impl Window {
                         next = q2.wake.wait(next).unwrap()
                     };
                     drop(next);
+                    // in the background nothing is drawn: the frame goes back, or its textures would be missing from every later one
+                    #[cfg(target_os = "android")]
+                    if !gl.android_surface() {
+                        let mut f = f;
+                        f.shot = None;
+                        let mut next = q2.next.lock().unwrap();
+                        match &mut next.0 {
+                            Some(new) => new.take_work_of(f),
+                            none => *none = Some(f),
+                        }
+                        continue;
+                    }
                     let (prof, px) = gl.run(&f.cv, Some(f.show), f.shot.is_some());
                     *q2.prof.lock().unwrap() = prof;
                     if let Some(tx) = f.shot {

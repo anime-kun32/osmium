@@ -1478,6 +1478,11 @@ fn game_main() {
     if osm_render::extras::enabled() && extras::install_download::offer() {
         relaunch(&std::env::current_exe().unwrap_or_default(), &raw)
     }
+    // (Android's app can't start itself again: the game goes on in the same window)
+    #[cfg(target_os = "android")]
+    if osm_render::extras::enabled() {
+        extras::install_download::offer();
+    }
     // a game already running gets the start-up file and this launch ends (not for a video export, which runs beside it)
     #[cfg(all(unix, not(target_os = "android")))]
     let instance = if a.first().is_some_and(|f| f == "--render") {

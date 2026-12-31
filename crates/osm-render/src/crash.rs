@@ -48,7 +48,7 @@ pub fn run_screen() {
 }
 
 /// osmium's download window: another WinForms window, drawn with this one's text and shapes.
-#[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
+#[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
 #[path = "extras/updater.rs"]
 pub mod updater;
 
@@ -128,6 +128,10 @@ fn font(
     let leak = |b: Vec<u8>| &*Box::leak(b.into_boxed_slice());
     let ok =
         |(b, i): (&'static [u8], u32)| skrifa::FontRef::from_index(b, i).is_ok().then_some((b, i));
+    #[cfg(target_os = "android")]
+    if let Ok(b) = std::fs::read("/system/fonts/Roboto-Regular.ttf") {
+        return ok((leak(b), 0));
+    }
     windows_font(file)
         .map(|b| (leak(b), 0))
         .and_then(ok)

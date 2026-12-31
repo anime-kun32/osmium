@@ -1,5 +1,4 @@
-//! osmium on Android: the NativeActivity's entry point, which sets up the app's data folder and the game files packed in the app,
-//! then runs the game of the `osmium` binary.
+//! osmium on Android: the NativeActivity's entry point, which sets up the app's data folder, then runs the game of the `osmium` binary.
 #![cfg(target_os = "android")]
 
 #[path = "../../osm-render/src/bin/osmium/main.rs"]
@@ -9,21 +8,9 @@ mod game;
 use std::{
     ffi::{c_char, c_int, CString},
     fs,
-    io::{BufRead, Read},
-    path::Path,
+    io::BufRead,
 };
 use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
-
-/// The game files packed in the app (`assets/` in the APK, made by android/build.sh); `source.txt` says which install they came from.
-const FILES: [&str; 5] = [
-    "source.txt",
-    "osu!gameplay.dll",
-    "osu!ui.dll",
-    "en.txt",
-    "version.txt",
-];
-/// packed when the build had it: the crash window's picture
-const OPTIONAL: &str = "osu_crash.png";
 
 #[no_mangle]
 fn android_main(app: AndroidApp) {
@@ -63,9 +50,6 @@ fn android_main(app: AndroidApp) {
     }
     // osu!direct's source (no command line to pass `--mirror`): the hinai mirror, as the browser build
     std::env::set_var("OSMIUM_MIRROR", "https://mirror.hinamizawa.ai");
-    if let Err(e) = unpack(&app, &dir.join("assets")) {
-        eprintln!("osmium: unpacking the game files: {e}")
-    }
     // a game: the screen stays on while it is in front (no touches during a break, a replay or a storyboard)
     app.set_window_flags(
         WindowManagerFlags::KEEP_SCREEN_ON,
@@ -73,39 +57,6 @@ fn android_main(app: AndroidApp) {
     );
     let _ = osm_render::window::ANDROID_APP.set(app);
     game::main();
-}
-
-/// Copies the packed game files into `dir` when they differ from what is there (another build of the app).
-fn unpack(app: &AndroidApp, dir: &Path) -> std::io::Result<()> {
-    let am = app.asset_manager();
-    let read = |name: &str| -> std::io::Result<Vec<u8>> {
-        let mut a = am.open(&CString::new(name).unwrap()).ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("{name} isn't in the app"),
-            )
-        })?;
-        let mut v = vec![];
-        a.read_to_end(&mut v)?;
-        Ok(v)
-    };
-    let source = read(FILES[0])?;
-    if fs::read(dir.join(FILES[0])).ok().as_deref() == Some(&source[..]) {
-        return Ok(());
-    }
-    // built aside, then swapped in
-    let tmp = dir.with_extension("new");
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp)?;
-    for f in &FILES[1..] {
-        fs::write(tmp.join(f), read(f)?)?;
-    }
-    if let Ok(b) = read(OPTIONAL) {
-        fs::write(tmp.join(OPTIONAL), b)?;
-    }
-    fs::write(tmp.join(FILES[0]), source)?;
-    let _ = fs::remove_dir_all(dir);
-    fs::rename(&tmp, dir)
 }
 
 /// The game's stdout and stderr go to the system log (logcat, tag "osmium").

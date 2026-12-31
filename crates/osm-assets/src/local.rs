@@ -1,10 +1,9 @@
 //! The game files osmium needs from the user's own osu!(stable) install, copied into an `assets` folder next to the binary on the first
 //! launch and again whenever the install's files change: `osu!gameplay.dll` / `osu!ui.dll` as they are, plus the English table, the
 //! game's build and the pictures of the crash window (`osu_crash.png`) and the editor's dialogs read out of `osu!.exe` by the embedded helper `locdump` (written out next to them and run there), which runs the
-//! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere with the .NET inside the helper). Nothing from the game is in the binary itself.
+//! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere with the .NET inside the helper; on Android the helper is packed in the app, see `android/locdump.c`). Nothing from the game is in the binary itself.
 use std::{
     env, fs,
-    io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -26,6 +25,10 @@ pub fn is_install(p: &Path) -> bool {
 /// Where an install usually is, in order: an `osu!(stable)` folder in the working directory or one of its parents, then per OS
 /// Windows `%LOCALAPPDATA%\osu!` (the installer's default) and Program Files; Linux osu-winello and Wine prefixes; macOS the osu!.app wrapper.
 fn candidates() -> Vec<PathBuf> {
+    // a phone has no install, only what osmium downloaded
+    if cfg!(target_os = "android") {
+        return vec![];
+    }
     let var = |k: &str| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = var("HOME").or_else(|| var("USERPROFILE"));
     let mut c: Vec<PathBuf> = env::current_dir()
@@ -200,15 +203,29 @@ const HELPER: Option<(&str, &[u8])> = Some((
     "osmium-locdump",
     include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.gz")),
 ));
-#[cfg(not(locdump))]
+#[cfg(not(any(locdump, target_os = "android")))]
 const HELPER: Option<(&str, &[u8])> = None;
 
+/// Android: the helper in the app's library folder (beside this library), the only place an app may run programs from.
+#[cfg(target_os = "android")]
+fn write_helper(_: &Path) -> Result<PathBuf, String> {
+    let mut info = unsafe { std::mem::zeroed::<libc::Dl_info>() };
+    let found = unsafe { libc::dladdr(write_helper as *const libc::c_void, &mut info) };
+    if found == 0 || info.dli_fname.is_null() {
+        return Err("the app's library folder wasn't found".into());
+    }
+    let lib = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy();
+    Ok(Path::new(&*lib).with_file_name("liblocdump.so"))
+}
+
 /// Write the helper into `dir`, ready to run.
+#[cfg(not(target_os = "android"))]
 fn write_helper(dir: &Path) -> Result<PathBuf, String> {
     let Some((name, data)) = HELPER else {
         return Err("this osmium was built without locdump (no .NET SDK at build time)".into());
     };
     let path = dir.join(name);
+    use std::io::{self, Write};
     let write = || -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let mut f = fs::File::create(&path)?;
@@ -225,6 +242,7 @@ fn write_helper(dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
+    fs::create_dir_all(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let hdir = tmp.join("locdump");
     let helper = write_helper(&hdir)?;
     for f in ["osu!gameplay.dll", "osu!ui.dll"] {
@@ -263,10 +281,9 @@ pub fn prepare() -> Result<&'static Path, &'static str> {
         let dir = base().join("assets");
         let complete = |d: &Path| MADE.iter().all(|f| d.join(f).is_file());
         let regen = REGEN.load(Relaxed);
-        // the browser and Android builds' folders come made with the page / app (web/build.sh, android/build.sh) or, like the Wii U's, are copied from a desktop osmium (which made it
+        // the browser build's folder comes made with the page (web/build.sh) or, like the Wii U's, is copied from a desktop osmium (which made it
         // from the user's install): their installs are never looked at
         let install = if cfg!(target_os = "wasi") { Err("no game files: copy the assets folder from beside a desktop osmium into the page's folder, or rebuild it with web/build.sh".to_string()) }
-            else if cfg!(target_os = "android") { Err(format!("no game files: copy the assets folder from beside a desktop osmium to {}, or rebuild the app with android/build.sh", dir.display())) }
             else if cfg!(target_os = "cafe") { Err("no game files: copy the assets folder from beside a desktop osmium to sd:/wiiu/apps/osmium/assets".to_string()) }
             else { game_files() };
         match install {

@@ -86,6 +86,8 @@ static string FindVersion(Assembly asm)
     const BindingFlags F = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly;
     Type[] types;
     try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = Array.FindAll(e.Types, t => t != null)!; }
+    // Mono (Android) gives up on the whole list when a type needs an assembly it lacks: each row of the type table on its own
+    catch (FileNotFoundException) { types = TypesOneByOne(asm.ManifestModule); }
     foreach (var t in types)
     {
         if (!(t.IsAbstract && t.IsSealed) || t.IsGenericTypeDefinition) continue;
@@ -106,6 +108,17 @@ static string FindVersion(Assembly asm)
         catch (Exception) { }
     }
     throw new InvalidOperationException("game build version not found in osu!.exe");
+}
+
+static Type[] TypesOneByOne(Module module)
+{
+    var types = new System.Collections.Generic.List<Type>();
+    for (int token = 0x02000001; ; token++)
+    {
+        try { types.Add(module.ResolveType(token)); }
+        catch (ArgumentOutOfRangeException) { return types.ToArray(); }
+        catch (Exception) { }
+    }
 }
 
 static int RvaToOffset(byte[] pe, int rva)

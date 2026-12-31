@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds the Android app (Android 5.0+) into target/android/osmium.apk. The app is a NativeActivity (no Java code); the game files from
-# your osu! install are packed into it: keep the app to yourself. NO_ASSETS=1 leaves them out, for an app that can be shared: it reads
-# the `assets` folder a desktop osmium made, copied to Android/data/io.github.nmac101.osmium/files/assets.
+# Builds the Android app (Android 5.0+) into target/android/osmium.apk. The app is a NativeActivity (no Java code). No game files are in
+# it: at its first launch it downloads osu!(stable)'s from the osu! server and makes its `assets` folder from them, with the helper
+# tools/locdump and the .NET (Mono) it runs on, which are packed in (android/locdump.c starts it).
 #
 # Needs the Android SDK with an NDK, build-tools and a platform (ANDROID_HOME, else tools/android-sdk; NDK = ANDROID_NDK_HOME, else the
 # newest under the SDK), and Rust's Android targets (rustup target add aarch64-linux-android thumbv7neon-linux-androideabi x86_64-linux-android).
@@ -18,19 +18,21 @@ platform=$(ls -d "$sdk"/platforms/android-* | grep -E 'android-[0-9]+$' | sort -
 min=21
 abis=${ABIS:-arm64-v8a armeabi-v7a x86_64}
 name=osmium
+dotnet=${DOTNET:-$root/tools/dotnet/dotnet}
+[ -x "$dotnet" ] || dotnet=dotnet
 llvm=$(ls -d "$ndk"/toolchains/llvm/prebuilt/*)/bin
 out=target/android
 work=$out/$name
 rm -rf "$work"
-mkdir -p "$work/assets"
+mkdir -p "$work"
 
 for abi in $abis; do
     case $abi in
-        arm64-v8a) target=aarch64-linux-android; clang=aarch64-linux-android ;;
+        arm64-v8a) target=aarch64-linux-android; clang=aarch64-linux-android; rid=android-arm64 ;;
         # (with NEON, which the NDK assumes for this ABI and Rust's plain armv7 target leaves off; no measurable speed-up on its own)
-        armeabi-v7a) target=thumbv7neon-linux-androideabi; clang=armv7a-linux-androideabi ;;
-        x86_64) target=x86_64-linux-android; clang=x86_64-linux-android ;;
-        x86) target=i686-linux-android; clang=i686-linux-android ;;
+        armeabi-v7a) target=thumbv7neon-linux-androideabi; clang=armv7a-linux-androideabi; rid=android-arm ;;
+        x86_64) target=x86_64-linux-android; clang=x86_64-linux-android; rid=android-x64 ;;
+        x86) target=i686-linux-android; clang=i686-linux-android; rid=android-x86 ;;
         *) echo "build.sh: unknown ABI $abi" >&2; exit 1 ;;
     esac
     cc="$llvm/$clang$min-clang"
@@ -43,17 +45,17 @@ for abi in $abis; do
         cargo build --release -p osm-android --target "$target"
     mkdir -p "$work/lib/$abi"
     cp "target/$target/release/libosmium.so" "$work/lib/$abi/"
+    # the helper that reads osu!.exe, its .NET and its launcher (Android unpacks only lib*.so, so the assemblies are named like that)
+    net=$work/net-$abi
+    "$dotnet" publish tools/locdump -c Release --nologo -v q -f net10.0 -r "$rid" --self-contained -p:UseMonoRuntime=true \
+        -p:PublishSingleFile=false -p:UseAppHost=false -o "$net"
+    cp "$net/libmonosgen-2.0.so" "$net/libSystem.Native.so" "$work/lib/$abi/"
+    for f in "$net"/*.dll; do cp "$f" "$work/lib/$abi/lib$(basename "$f").so"; done
+    "$cc" -O2 -s -o "$work/lib/$abi/liblocdump.so" android/locdump.c
 done
 
-# the game files, made from the osu! install by the native build (OSU_PATH, else the usual places; see osm-assets' local.rs)
-if [ -z "${NO_ASSETS:-}" ]; then
-    assets=$(cargo run -q --release -p osm-assets --example assets)
-    cp "$assets/source.txt" "$assets/osu!gameplay.dll" "$assets/osu!ui.dll" "$assets/en.txt" "$assets/version.txt" "$work/assets/"
-    cp "$assets/osu_crash.png" "$work/assets/" 2>/dev/null || echo "warning: no crash picture; the crash window goes without it" >&2
-fi
-
 sed "s/@MIN_SDK@/$min/" android/AndroidManifest.xml > "$work/AndroidManifest.xml"
-"$tools/aapt2" link -o "$work/base.apk" --manifest "$work/AndroidManifest.xml" -I "$platform/android.jar" -A "$work/assets" \
+"$tools/aapt2" link -o "$work/base.apk" --manifest "$work/AndroidManifest.xml" -I "$platform/android.jar" \
     --min-sdk-version "$min" --target-sdk-version "${platform##*android-}"
 (cd "$work" && zip -qr base.apk lib)
 "$tools/zipalign" -f -p 4 "$work/base.apk" "$work/aligned.apk"

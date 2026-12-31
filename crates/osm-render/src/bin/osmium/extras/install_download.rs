@@ -1,6 +1,7 @@
 //! The game files downloaded from osu!'s own update server when there is no osu!(stable) install to copy them from: asked first, each
-//! file checked against the hash the server lists, kept in `osu!(stable)` beside the binary. Off with `LEGACY=1`.
-use crate::{discord::json_field, online_ui::osu_get};
+//! file checked against the hash the server lists, kept in `osu!(stable)` beside the binary. Off with `LEGACY=1`. Android doesn't ask: a phone
+//! never has an install.
+use super::super::{discord::json_field, online_ui::osu_get};
 use osm_render::crash::updater::Progress;
 use std::{
     fs,
@@ -14,6 +15,7 @@ use std::{
 /// Stable's update list: one object per file of the release stream.
 const LIST: &str = "https://osu.ppy.sh/web/check-updates.php?action=check&stream=Stable40";
 const QUESTION: &str = "osmium! couldn't find osu!(stable) on this PC.\nWould you like to download its files (about 62MB) from the osu! server?";
+#[cfg(not(any(windows, target_os = "android")))]
 const YES: &str = "Yes, download them!";
 
 /// `name`'s https address, MD5 and size in the update list (only an address on ppy.sh counts).
@@ -90,6 +92,29 @@ fn download(dir: &Path, progress: &Progress) -> Result<(), String> {
     })
 }
 
+/// Android: the download and the `assets` folder made from it, tried again until the connection is there. Anything else that goes wrong
+/// stays on the screen.
+fn set_up(progress: &Progress) {
+    let show = |s: &str| {
+        eprintln!("osmium: {s}");
+        *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = s.into()
+    };
+    while let Err(e) = download(&osm_assets::local::downloaded(), progress) {
+        show(&format!(
+            "Couldn't download osu!(stable)'s files ({e}). Trying again..."
+        ));
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        progress.done.store(0, Relaxed);
+    }
+    show("Preparing files...");
+    if let Err(e) = osm_assets::local::prepare() {
+        show(&format!("Couldn't prepare osu!(stable)'s files ({e})."));
+        loop {
+            std::thread::park()
+        }
+    }
+}
+
 /// The question in the system's own message window; None when there is none to show it.
 #[cfg(windows)]
 fn ask_window() -> Option<bool> {
@@ -126,7 +151,13 @@ fn ask_window() -> Option<bool> {
         .map(|o| o.status.success())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// (`set_up` never asks)
+#[cfg(target_os = "android")]
+fn ask_window() -> Option<bool> {
+    Some(true)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 fn ask_window() -> Option<bool> {
     use std::process::{Command, Stdio};
     let kdialog = [
@@ -150,7 +181,7 @@ fn ask_window() -> Option<bool> {
         "--text",
         QUESTION,
     ];
-    let tools = if crate::platform::portal_is_kde() {
+    let tools = if super::super::platform::portal_is_kde() {
         [("kdialog", &kdialog[..]), ("zenity", &zenity[..])]
     } else {
         [("zenity", &zenity[..]), ("kdialog", &kdialog[..])]
@@ -189,7 +220,13 @@ pub fn offer() -> bool {
     let progress = Arc::new(Progress::default());
     let job = {
         let p = progress.clone();
-        std::thread::spawn(move || download(&osm_assets::local::downloaded(), &p))
+        std::thread::spawn(move || {
+            if cfg!(target_os = "android") {
+                set_up(&p);
+                return Ok(());
+            }
+            download(&osm_assets::local::downloaded(), &p)
+        })
     };
     match osm_render::crash::updater::show(&progress, || job.is_finished()) {
         Ok(true) => {}
@@ -197,7 +234,7 @@ pub fn offer() -> bool {
         Err(e) => eprintln!("osmium: no window for the download's progress ({e})"),
     }
     if let Err(e) = job.join().unwrap_or(Err("it crashed".into())) {
-        crate::fatal(&format!("Couldn't download osu!(stable)'s files ({e}).\nPlease check your connection and try again!"))
+        super::super::fatal(&format!("Couldn't download osu!(stable)'s files ({e}).\nPlease check your connection and try again!"))
     }
     true
 }

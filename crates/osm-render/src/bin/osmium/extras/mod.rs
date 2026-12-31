@@ -3,7 +3,7 @@
 pub mod addons;
 pub mod beatmap_source;
 pub mod export;
-#[cfg(not(any(target_os = "wasi", target_os = "android", target_os = "cafe")))]
+#[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
 pub mod install_download;
 pub mod lazer_intro;
 pub mod ruleset_sounds;
