@@ -626,6 +626,12 @@ fn cached(key: (&'static str, u32, u32, u64), scale: u32, make: impl FnOnce() ->
     Sp { img, scale }
 }
 
+/// Two RGBA pixels look different (colours weighed by opacity: a nearly clear pixel's own colour can't be seen).
+fn differs(a: &[u8], b: &[u8]) -> bool {
+    let seen = |p: &[u8], c: usize| p[c] as i32 * p[3] as i32 / 255;
+    a[3].abs_diff(b[3]) >= 28 || (0..3).any(|c| (seen(a, c) - seen(b, c)).abs() >= 28)
+}
+
 /// `lazer_icon` from a skin's own icons of one size (see there).
 fn skin_tile(icons: &[&Image], w: u32, h: u32) -> Image {
     let (w, h) = (w as usize, h as usize);
@@ -647,9 +653,7 @@ fn skin_tile(icons: &[&Image], w: u32, h: u32) -> Image {
         }
         off[p] = icons
             .iter()
-            .filter(|i| {
-                (0..4).any(|c| (i.rgba[p * 4 + c] as i32 - med[p * 4 + c] as i32).abs() >= 28)
-            })
+            .filter(|i| differs(&i.rgba[p * 4..], &med[p * 4..]))
             .count() as f32
             / n as f32;
     }
@@ -668,6 +672,28 @@ fn skin_tile(icons: &[&Image], w: u32, h: u32) -> Image {
         x1 = x1.max(x);
         y0 = y0.min(y);
         y1 = y1.max(y)
+    }
+    // icons whose frame is another colour (a yellow Cinema among blue ones) would spoil the shared one: go by the rest
+    let same_frame: Vec<&Image> = icons
+        .iter()
+        .copied()
+        .filter(|i| {
+            let (mut far, mut all) = (0, 0);
+            for p in 0..w * h {
+                let q = p * 4;
+                if ((x0..=x1).contains(&(p % w)) && (y0..=y1).contains(&(p / w)))
+                    || med[q + 3].max(i.rgba[q + 3]) <= 40
+                {
+                    continue;
+                }
+                all += 1;
+                far += differs(&i.rgba[q..], &med[q..]) as usize;
+            }
+            far * 10 <= all
+        })
+        .collect();
+    if same_frame.len() < n && same_frame.len() >= 3 {
+        return skin_tile(&same_frame, w as u32, h as u32);
     }
     // grow over the strokes most of them share (a few still differ there)
     let weak = |x: usize, y: usize| off[y * w + x] > 0.15;
@@ -2794,6 +2820,22 @@ mod tests {
         assert!(
             (8..30).any(|x| (9..21).any(|y| px(x, y)[0] > 200)),
             "no label"
+        );
+        // one with a yellow frame, and stray colours in clear pixels: the red frame all the same
+        let mut odd = icon(4);
+        for p in odd.rgba.chunks_mut(4).filter(|p| p[0] == 200) {
+            p[1] = 200
+        }
+        let mut icons2: Vec<Image> = (0..4).map(icon).collect();
+        for (k, i) in icons2.iter_mut().enumerate() {
+            i.rgba[..4].copy_from_slice(&[80 * k as u8, 0, 0, 1])
+        }
+        icons2.push(odd);
+        let out = skin_tile(&icons2.iter().collect::<Vec<_>>(), w, h);
+        assert_eq!(&out.rgba[4..8], &[200, 0, 0, 255]);
+        assert_eq!(
+            &out.rgba[((5 * w + 2) * 4) as usize..][..4],
+            &[60, 60, 60, 255]
         );
         let same = skin_tile(&[&icons[0], &icons[0], &icons[0]], w, h);
         assert_eq!(same.rgba, icons[0].rgba);
