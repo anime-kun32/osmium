@@ -1,0 +1,151 @@
+# Builds osmium for every platform; each run's page has the results under "Artifacts". The first version, for Android, was by anime-kun32.
+#
+# Nothing here contains osu!'s files (anyone can download an artifact). Linux, Windows and macOS make their `assets` folder at first launch
+# from your osu!(stable) install; for the others copy that folder over:
+#   Android  Android/data/io.github.nmac101.osmium/files/assets
+#   web      assets, beside index.html (serve the page with web/serve.py)
+#   Wii U    sd:/wiiu/apps/osmium/assets (the rest of the SD card: wiiu/build.sh)
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer push to the same branch replaces the running build
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            packages: nasm libasound2-dev libpipewire-0.3-dev libclang-dev libwayland-dev
+            build: osmium
+            binary: target/release/osmium
+            contains: locdump.dll COPYING.GPLv2
+            artifact: osmium-linux-x86_64.tar.gz
+          - name: Windows
+            os: ubuntu-24.04
+            target: x86_64-pc-windows-gnu
+            packages: nasm mingw-w64
+            build: osmium-win
+            binary: target/x86_64-pc-windows-gnu/release/osmium.exe
+            contains: locdump.exe COPYING.GPLv2
+            artifact: osmium.exe
+          # (no built-in FFmpeg for macOS: it uses the one on PATH)
+          - name: macOS
+            os: macos-15
+            target: aarch64-apple-darwin
+            build: osmium
+            binary: target/release/osmium
+            contains: locdump.dll
+            artifact: osmium-macos-arm64.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install packages
+        if: matrix.packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ${{ matrix.packages }}
+      - run: rustup target add ${{ matrix.target }}
+      - name: Cache the built-in FFmpeg
+        if: matrix.packages
+        id: ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: target/ffmpeg
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('ffmpeg/build.sh') }}
+      - name: Build the built-in FFmpeg
+        if: matrix.packages && steps.ffmpeg.outputs.cache-hit != 'true'
+        run: ffmpeg/build.sh ${{ matrix.target }}
+      - run: cargo ${{ matrix.build }}
+      # a build without the .NET helper or FFmpeg only warns, but can't make its assets folder / play videos
+      - name: Check the embedded helpers
+        run: for f in ${{ matrix.contains }}; do grep -aq "$f" ${{ matrix.binary }} || { echo "::error::$f isn't in the binary"; exit 1; }; done
+      # (a .tar.gz keeps the binary executable)
+      - name: Package
+        run: |
+          case ${{ matrix.artifact }} in
+            *.tar.gz) tar -czf ${{ matrix.artifact }} -C "$(dirname ${{ matrix.binary }})" osmium ;;
+            *) cp ${{ matrix.binary }} ${{ matrix.artifact }} ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ matrix.artifact }}
+          archive: false
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-linux-android thumbv7neon-linux-androideabi x86_64-linux-android
+      # An update only installs over an app signed with the same key. The ANDROID_KEYSTORE_BASE64 secret holds it (a keystore with the
+      # debug one's passwords and alias); without it (and in forks' pull requests) each run signs with a new key.
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then mkdir -p ~/.android && base64 -d <<<"$KEYSTORE" > ~/.android/debug.keystore
+          else echo "::warning::no ANDROID_KEYSTORE_BASE64 secret: this APK can't update an installed one"; fi
+      - run: ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865 NO_ASSETS=1 android/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/android/osmium.apk
+          archive: false
+          if-no-files-found: error
+
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add wasm32-wasip1-threads && rustup component add rust-src
+      - run: NO_ASSETS=1 web/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: osmium-web
+          path: target/web
+          if-no-files-found: error
+
+  wiiu:
+    name: Wii U
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache the Wii U toolchain
+        id: toolchain
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/wiiu/rust/build/x86_64-unknown-linux-gnu/stage1
+            ~/.cargo/bin/cargo-wiiu
+          key: wiiu-${{ hashFiles('wiiu/toolchain.sh') }}
+      # (outside of "CI" for Rust's build system, which refuses a prebuilt LLVM there)
+      - name: Build the Wii U toolchain
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          env -u CI -u GITHUB_ACTIONS wiiu/toolchain.sh ~/wiiu/rust
+          cargo install cargo-wiiu --version 0.4.1 --locked
+      - run: RUSTC=~/wiiu/rust/build/x86_64-unknown-linux-gnu/stage1/bin/rustc wiiu/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: osmium-wiiu
+          path: |
+            target/wiiu/osmium.rpx
+            target/wiiu/osmium.wuhb
+          if-no-files-found: error

@@ -153,10 +153,10 @@ pub fn prepare() -> Result<&'static Path, &'static str> {
         let dir = base().join("assets");
         let complete = |d: &Path| MADE.iter().all(|f| d.join(f).is_file());
         let regen = REGEN.load(Relaxed);
-        // the browser and Android builds' folders come made with the page / app (web/build.sh, android/build.sh), the Wii U's is copied from a desktop osmium (which made it
+        // the browser and Android builds' folders come made with the page / app (web/build.sh, android/build.sh) or, like the Wii U's, are copied from a desktop osmium (which made it
         // from the user's install): their installs are never looked at
-        let install = if cfg!(target_os = "wasi") { Err("no game files: rebuild the page with web/build.sh".to_string()) }
-            else if cfg!(target_os = "android") { Err("no game files: rebuild the app with android/build.sh".to_string()) }
+        let install = if cfg!(target_os = "wasi") { Err("no game files: copy the assets folder from beside a desktop osmium into the page's folder, or rebuild it with web/build.sh".to_string()) }
+            else if cfg!(target_os = "android") { Err(format!("no game files: copy the assets folder from beside a desktop osmium to {}, or rebuild the app with android/build.sh", dir.display())) }
             else if cfg!(target_os = "cafe") { Err("no game files: copy the assets folder from beside a desktop osmium to sd:/wiiu/apps/osmium/assets".to_string()) }
             else { game_files() };
         match install {

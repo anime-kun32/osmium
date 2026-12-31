@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds osmium for the browser into target/web (serve that folder with web/serve.py, which sends the cross-origin isolation headers
-# shared memory needs), with the game files from your osu! install in target/web/assets: keep the page to yourself. The game is built for wasm32-wasip1-threads: WASI gives it files, clocks and threads, which the page's
+# shared memory needs), with the game files from your osu! install in target/web/assets: keep the page to yourself.
+# NO_ASSETS=1 leaves out everything that isn't osmium's (the game files, the first-run beatmaps, the seasonal backgrounds), for a page that
+# can be shared: put the `assets` folder a desktop osmium made into it. The game is built for wasm32-wasip1-threads: WASI gives it files, clocks and threads, which the page's
 # JavaScript provides. That target's std isn't shipped prebuilt by every toolchain, so it is built here from rust-src (-Zbuild-std,
 # allowed on a stable compiler through RUSTC_BOOTSTRAP), linked against wasi-sdk's threaded libc (downloaded into tools/ once).
 set -e
@@ -26,6 +28,7 @@ cp target/wasm32-wasip1-threads/release/osmium.wasm "$out/"
 v=$(cat "$out"/osmium.js "$out"/thread.js "$out"/io.js "$out"/audio.js "$out"/glsl.js "$out"/webgpu.js "$out"/osmium.wasm | md5sum | cut -c1-12)
 sed -i "s|src=\"osmium.js\"|src=\"osmium.js?v=$v\"|" "$out/index.html"
 grep -q "osmium.js?v=$v" "$out/index.html" || { echo "build.sh: couldn't stamp index.html" >&2; exit 1; }
+if [ -n "${NO_ASSETS:-}" ]; then rm -rf "$out/assets" "$out/beatmaps" "$out/seasonal"; echo "built $out, without game files"; exit 0; fi
 # the game files, made from the osu! install by the native build (OSU_PATH, else the usual places; see osm-assets' local.rs)
 assets=$(cargo run -q --release -p osm-assets --example assets)
 rm -rf "$out/assets"

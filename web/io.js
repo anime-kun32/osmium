@@ -453,7 +453,7 @@ function serve(port, chan) {
 
 /// The game files served with the page (made by web/build.sh) into storage's `/assets`, when they differ from the copy there.
 async function syncAssets() {
-  const get = async f => { const r = await fetch('assets/' + encodeURIComponent(f)); if (!r.ok) throw new Error(`the page has no assets/${f}: build it with web/build.sh`); return new Uint8Array(await r.arrayBuffer()) };
+  const get = async f => { const r = await fetch('assets/' + encodeURIComponent(f)); if (!r.ok) throw new Error(`the page has no assets/${f}: copy the assets folder from beside a desktop osmium into it, or build it with web/build.sh`); return new Uint8Array(await r.arrayBuffer()) };
   const source = await get('source.txt');
   const have = await readAll('/assets/source.txt').catch(() => null);
   const same = have && have.length === source.length && have.every((b, i) => b === source[i]);
