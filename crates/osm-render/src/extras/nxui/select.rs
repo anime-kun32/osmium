@@ -202,7 +202,7 @@ impl SongSelect {
         let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
         // (coming in, it drops faster than it goes right: a curve into the corner)
         let ky = if self.nxui_leave.is_none() {
-            1.0 - (1.0 - k).powf(1.6)
+            1.0 - (1.0 - k).powf(2.5)
         } else {
             k
         };
