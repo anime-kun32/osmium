@@ -1,7 +1,7 @@
-//! osu!(lazer)'s beatmap library, read-only: its data folder, the beatmap sets in its Realm database (`client.realm`) and where each
-//! set's files are (`files/<h[0]>/<h[0..2]>/<sha256>`, stored by content hash, the names only in the database). Nothing here writes to
+//! osu!(lazer)'s library, read-only: its data folder, the beatmap sets and skins in its Realm database (`client.realm`) and where
+//! their files are (`files/<h[0]>/<h[0..2]>/<sha256>`, stored by content hash, the names only in the database). Nothing here writes to
 //! the lazer folder; the database is read into memory whole.
-use crate::realm::{Realm, R};
+use crate::realm::{Realm, Row, Table, R};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -104,6 +104,64 @@ pub fn read_difficulties(bytes: Vec<u8>) -> R<HashMap<String, (i64, Option<f64>,
     Ok(out)
 }
 
+type Rows = HashMap<i64, Row>;
+
+/// The files (name, content hash) of the set or skin `row` of `owner`.
+fn named_files(
+    owner: &Table,
+    row: Row,
+    (usages, usage_rows): (&Table, &Rows),
+    (files, file_rows): (&Table, &Rows),
+) -> R<Vec<(String, String)>> {
+    let mut names = vec![];
+    for k in owner.links(row, "Files")? {
+        let Some(&u) = usage_rows.get(&k) else {
+            continue;
+        };
+        let Some(f) = usages
+            .link(u, "File")?
+            .and_then(|k| file_rows.get(&k).copied())
+        else {
+            continue;
+        };
+        names.push((
+            usages.string(u, "Filename")?.unwrap_or_default(),
+            files.string(f, "Hash")?.unwrap_or_default(),
+        ));
+    }
+    Ok(names)
+}
+
+/// The skins of a `client.realm` in stable's format: (name, files (name, content hash)). Left out: skins marked for deletion, lazer's
+/// own (protected) and edits of its Argon / Triangles ones, which only lazer can draw.
+#[allow(clippy::type_complexity)]
+pub fn read_skins(bytes: Vec<u8>) -> R<Vec<(String, Vec<(String, String)>)>> {
+    let realm = Realm::open(bytes)?;
+    let (skins, usages, files) = (
+        realm.table("class_Skin")?,
+        realm.table("class_RealmNamedFileUsage")?,
+        realm.table("class_File")?,
+    );
+    let (usage_rows, file_rows) = (usages.by_key()?, files.by_key()?);
+    let mut out = vec![];
+    for r in skins.rows()? {
+        let legacy = skins
+            .string(r, "InstantiationInfo")?
+            .is_some_and(|t| t.contains("LegacySkin"));
+        if !legacy
+            || skins.int(r, "DeletePending")? == Some(1)
+            || skins.int(r, "Protected")? == Some(1)
+        {
+            continue;
+        }
+        out.push((
+            skins.string(r, "Name")?.unwrap_or_default(),
+            named_files(&skins, r, (&usages, &usage_rows), (&files, &file_rows))?,
+        ));
+    }
+    Ok(out)
+}
+
 /// The sets of a `client.realm` (read into `bytes`); sets marked for deletion and lazer's own bundled ones (protected) are left out.
 pub fn read_sets(bytes: Vec<u8>) -> R<Vec<LazerSet>> {
     let realm = Realm::open(bytes)?;
@@ -124,7 +182,7 @@ pub fn read_sets(bytes: Vec<u8>) -> R<Vec<LazerSet>> {
         files.by_key()?,
         rulesets.by_key()?,
     );
-    let s = |t: &crate::realm::Table, r, c| t.string(r, c).map(Option::unwrap_or_default);
+    let s = |t: &Table, r, c| t.string(r, c).map(Option::unwrap_or_default);
     let mut out = vec![];
     for set in sets.rows()? {
         if sets.int(set, "DeletePending")? == Some(1) || sets.int(set, "Protected")? == Some(1) {
@@ -148,19 +206,7 @@ pub fn read_sets(bytes: Vec<u8>) -> R<Vec<LazerSet>> {
                     .and_then(|k| meta_rows.get(&k).copied())
             }
         }
-        let mut names = vec![];
-        for k in sets.links(set, "Files")? {
-            let Some(&u) = usage_rows.get(&k) else {
-                continue;
-            };
-            let Some(f) = usages
-                .link(u, "File")?
-                .and_then(|k| file_rows.get(&k).copied())
-            else {
-                continue;
-            };
-            names.push((s(&usages, u, "Filename")?, s(&files, f, "Hash")?));
-        }
+        let names = named_files(&sets, set, (&usages, &usage_rows), (&files, &file_rows))?;
         let (mut artist, mut title, mut creator, mut audio, mut preview) = (
             String::new(),
             String::new(),

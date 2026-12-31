@@ -1,10 +1,15 @@
 use super::*;
 
-/// A message from an import thread: a set done (install, folder, ok), then the batch's imported sets ("Artist - Title") and failure count.
+/// A message from an import thread: a set done (install, folder, ok), then the batch's
+/// imported sets ("Artist - Title") and failure count; an import of skins (`extras::skin_import`): the skins' names and failure count.
 pub(crate) enum CopyMsg {
     One(osm_render::direct::Source, String, bool),
     Progress(osm_render::direct::Source, String, f64),
     Batch(Vec<String>, usize),
+    Skins(
+        osm_render::direct::Source,
+        Result<(Vec<String>, usize), String>,
+    ),
 }
 
 /// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.

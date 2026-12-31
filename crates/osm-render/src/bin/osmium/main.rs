@@ -349,6 +349,8 @@ struct Ctx<'a> {
     import_rows: RefCell<Vec<osm_render::downloads::Item>>,
     import_unpicks: RefCell<Vec<u64>>,
     import_chan: (mpsc::Sender<CopyMsg>, mpsc::Receiver<CopyMsg>),
+    /// skins are being imported (`extras::skin_import`)
+    skins_importing: std::cell::Cell<bool>,
     import_events: RefCell<Vec<(osm_render::direct::Source, String, bool)>>,
     import_progress: RefCell<Vec<(osm_render::direct::Source, String, f64)>>,
     import_picks: RefCell<Vec<String>>,
@@ -1834,6 +1836,7 @@ fn game_main() {
             import_rows: Default::default(),
             import_unpicks: Default::default(),
             import_chan: mpsc::channel(),
+            skins_importing: Default::default(),
             import_events: Default::default(),
             import_progress: Default::default(),
             import_picks: Default::default(),

@@ -68,6 +68,8 @@
 //! - the "Change beatmap source..." button (Special > Maintenance, a dialog over the panel; cfg BeatmapSource) listing the beatmaps of the
 //!   osu!(stable) install's Songs folder or of osu!(lazer)'s library (linked into `Data/lazer-songs`, `direct::mirror_lazer`): no button,
 //!   the cfg's BeatmapDirectory only, as stable reads it (the button's "Custom folder..." sets that one) (game binary, `beatmap_source`)
+//! - the "Import skins..." button (Special > Skin, a dialog over the panel) copying the skins of the osu!(stable) install or osu!(lazer) into
+//!   Skins/: no button (`direct::import_skins`, game binary, `skin_import`)
 //! - with a stable / lazer beatmap source, star ratings read from that game's database and no background difficulty calculation (a mod
 //!   combination it lacks shows the nomod rating, a convert it never rated the map's own osu! rating): song select's calculation (`source_ratings`, `select.rs`)
 //! - with a stable / lazer beatmap source, panel thumbnails from stable's `Data/bt` cache or made from the lazer map's background: downloaded

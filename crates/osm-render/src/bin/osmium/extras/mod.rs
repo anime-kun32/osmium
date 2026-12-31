@@ -7,6 +7,7 @@ pub mod export;
 pub mod install_download;
 pub mod lazer_intro;
 pub mod ruleset_sounds;
+pub mod skin_import;
 use super::options;
 
 /// osmium's hit object brightness (Options > Gameplay, 0-100 % on the screen's own brightness scale; 0 = off; LEGACY=1: off): the light

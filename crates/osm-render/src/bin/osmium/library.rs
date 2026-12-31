@@ -99,42 +99,38 @@ impl Ctx<'_> {
                         self.import_progress.borrow_mut().push((src, folder, p))
                     }
                 }
-                CopyMsg::Batch(ok, failed) => {
-                    let mut n = self.notes.borrow_mut();
-                    if !ok.is_empty() {
-                        // "Imported Artist - Title" (one), "Imported 15 beatmaps" (more), white 3 s as osu!direct's "Finished downloading …"
-                        let text = if let [one] = &ok[..] {
-                            format!("Imported {one}")
-                        } else {
-                            format!("Imported {} beatmaps", ok.len())
-                        };
-                        n.show(&text, [255; 3], 3000.0, None, now, h);
-                        if !(self.playing.get()
-                            && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true))
-                        {
-                            if let Some(s) = self.bank.named("match-confirm") {
-                                self.ui_sfx.hits(vec![osm_audio::Hit {
-                                    rate: 1.0,
-                                    t: 0.0,
-                                    s,
-                                    vol: 1.0,
-                                    pan: 0.0,
-                                }])
-                            }
-                        }
-                    }
-                    if failed > 0 {
-                        n.show_default(
-                            &format!(
-                                "Couldn't import {failed} {}",
-                                if failed == 1 { "beatmap" } else { "beatmaps" }
-                            ),
-                            now,
-                            h,
-                        )
-                    }
+                CopyMsg::Batch(ok, failed) => self.import_done("beatmap", &ok, failed, now, h),
+                CopyMsg::Skins(src, r) => self.skins_imported(src, r, now, h),
+            }
+        }
+    }
+
+    /// A finished import of `ok` and `failed` things of a `kind` ("beatmap", "skin").
+    pub(crate) fn import_done(&self, kind: &str, ok: &[String], failed: usize, now: f64, h: f32) {
+        let mut n = self.notes.borrow_mut();
+        if !ok.is_empty() {
+            // "Imported Artist - Title" (one), "Imported 15 beatmaps" (more), white 3 s as osu!direct's "Finished downloading ..."
+            let text = if let [one] = ok {
+                format!("Imported {one}")
+            } else {
+                format!("Imported {} {kind}s", ok.len())
+            };
+            n.show(&text, [255; 3], 3000.0, None, now, h);
+            if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
+                if let Some(s) = self.bank.named("match-confirm") {
+                    self.ui_sfx.hits(vec![osm_audio::Hit {
+                        rate: 1.0,
+                        t: 0.0,
+                        s,
+                        vol: 1.0,
+                        pan: 0.0,
+                    }])
                 }
             }
+        }
+        if failed > 0 {
+            let s = if failed == 1 { "" } else { "s" };
+            n.show_default(&format!("Couldn't import {failed} {kind}{s}"), now, h)
         }
     }
 

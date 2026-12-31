@@ -216,6 +216,11 @@ impl Ctx<'_> {
             self.dialog_pick.set(None);
             self.beatmap_source_picked(p)
         }
+        // osmium's skin import
+        if let Some(p) = pick.filter(|p| p.starts_with("skins:")) {
+            self.dialog_pick.set(None);
+            self.skin_import_picked(p, now, win.get_size().1 as f32)
+        }
         self.poll_beatmap_source(now, win.get_size().1 as f32);
         let mut o = self.opts.borrow_mut();
         // stable's Alt + wheel is bound above the options, chat, dialogs and online layers (`AltOverrides`), and the wheel over a volume
@@ -513,6 +518,9 @@ impl Ctx<'_> {
         }
         if clicked.as_deref() == Some("beatmap:source") {
             self.beatmap_source_dialog(&o)
+        }
+        if clicked.as_deref() == Some("skins:import") {
+            self.skin_import_dialog(&o, now, win.get_size().1 as f32)
         }
         if clicked.as_deref() == Some("intro:song") {
             let maps = self.menu_maps();

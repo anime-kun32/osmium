@@ -270,6 +270,23 @@ pub(super) fn special_section(t: &mut Tree, cfg: &Cfg, skins: &[String]) {
     t.sub("Options_TabSkin", &[], false);
     // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
     t.check_lit("Use lazer skin layouts", "Places the in-game interface where the skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true);
+    // osmium's own: every skin of an osu!(stable) install / osu!(lazer) copied into Skins/ (a dialog over the panel; game binary,
+    // `skin_import`); not where neither can be reached
+    if !cfg!(any(
+        target_os = "wasi",
+        target_os = "cafe",
+        target_os = "android"
+    )) {
+        t.push(
+            Kind::Button { colour: BLUE },
+            "Import skins...".into(),
+            vec![
+                "skins:import".into(),
+                "osu!(stable)".into(),
+                "osu!(lazer)".into(),
+            ],
+        );
+    }
     t.sub("Options_TabMaintenance", &[], false);
     // osmium's own: where song select's beatmaps come from (a dialog over the panel; game binary, `beatmap_source`)
     t.push(

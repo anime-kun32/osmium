@@ -1,5 +1,6 @@
 //! Where the import overlay's maps come from: the user's osu!(stable) install (its Songs/ folders) and osu!(lazer)'s library (its
-//! database and content-addressed files). Both are only ever read; a picked set is copied into osmium's Songs/.
+//! database and content-addressed files). Both are only ever read; a picked set is copied into osmium's Songs/. Their skins are
+//! imported from here too (`import_skins`).
 use super::OnlineMap;
 use std::{
     collections::HashMap,
@@ -190,7 +191,8 @@ pub fn copy_stable_set(
         .to_string_lossy()
         .into_owned();
     let (total, mut done) = (dir_size(src).max(1), 0u64);
-    install_folder(inst, &name, |stage| {
+    let dest = osm_assets::songs_dir(inst).join(&name);
+    install_folder(inst, &dest, |stage| {
         copy_dir(src, stage, &mut |n| {
             done += n;
             progress(done as f64 / total as f64)
@@ -214,31 +216,98 @@ fn dir_size(dir: &Path) -> u64 {
         .sum()
 }
 
-/// Makes `inst`'s Songs/<name> with `fill`: built in Downloads/ first, then moved in whole, so the Songs watcher sees one finished
-/// folder. Refuses a name Songs/ already has.
+/// Makes the folder `dest` (in `inst`'s Songs/ or Skins/) with `fill`: built in Downloads/ first, then moved in whole, so the Songs
+/// watcher sees one finished folder. Refuses a folder that is already there.
 fn install_folder(
     inst: &Path,
-    name: &str,
+    dest: &Path,
     fill: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
-    let dest = osm_assets::songs_dir(inst).join(name);
     if dest.exists() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    let stage = inst.join("Downloads").join(format!("{name}.importing"));
+    let name = dest.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let stage = inst
+        .join("Downloads")
+        .join(format!("{}.importing", name.to_string_lossy()));
     let _ = fs::remove_dir_all(&stage);
     let r = fs::create_dir_all(&stage)
         .and_then(|_| fill(&stage))
         .and_then(|_| {
-            fs::rename(&stage, &dest).or_else(|_| {
-                copy_dir(&stage, &dest, &mut |_| ()).inspect_err(|_| {
-                    let _ = fs::remove_dir_all(&dest);
+            fs::rename(&stage, dest).or_else(|_| {
+                copy_dir(&stage, dest, &mut |_| ()).inspect_err(|_| {
+                    let _ = fs::remove_dir_all(dest);
                 })
             })
         });
     let _ = fs::remove_dir_all(&stage);
     osm_assets::forget_listings();
-    r.map(|_| dest)
+    r.map(|_| dest.to_path_buf())
+}
+
+/// Copies every skin of `data` (stable's install folder / lazer's data folder) that `inst`'s Skins/ has no folder of that name for.
+/// Returns the skins imported and how many couldn't be.
+// shortcut: a skin counts as imported by its name alone, so one updated in stable / lazer isn't copied again until its folder is deleted
+pub fn import_skins(
+    source: Source,
+    data: &Path,
+    inst: &Path,
+) -> Result<(Vec<String>, usize), String> {
+    let skins: Vec<(String, LazerFiles)> = match source {
+        Source::Stable => fs::read_dir(data.join("Skins"))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| Some((e.file_name().into_string().ok()?, vec![])))
+            .collect(),
+        Source::Lazer => {
+            let bytes = fs::read(data.join("client.realm")).map_err(|e| e.to_string())?;
+            let mut taken = Default::default();
+            osm_db::lazer::read_skins(bytes)?
+                .into_iter()
+                .map(|(name, files)| (folder_name(&name, &mut taken), files))
+                .collect()
+        }
+    };
+    let (mut ok, mut failed) = (vec![], 0);
+    for (name, files) in skins {
+        let dest = inst.join("Skins").join(&name);
+        if dest.exists() {
+            continue;
+        }
+        let r = install_folder(inst, &dest, |stage| match source {
+            Source::Stable => copy_dir(&data.join("Skins").join(&name), stage, &mut |_| ()),
+            Source::Lazer => copy_lazer_files(data, &files, stage, &mut |_| ()),
+        });
+        match r {
+            Ok(_) => ok.push(name),
+            Err(e) => {
+                eprintln!("importing the skin {name:?} from {}: {e}", source.label());
+                failed += 1
+            }
+        }
+    }
+    Ok((ok, failed))
+}
+
+/// `name` as a folder name: Windows' invalid characters dropped, " (2)" etc. after one already in `taken` (lower case).
+fn folder_name(name: &str, taken: &mut std::collections::HashSet<String>) -> String {
+    let base: String = name
+        .chars()
+        .filter(|&c| c >= ' ' && !"\"<>|:*?\\/".contains(c))
+        .collect();
+    let base = match base.trim_end_matches(['.', ' ']) {
+        "" => "Unknown",
+        b => b,
+    };
+    let mut folder = base.to_string();
+    for n in 2.. {
+        if taken.insert(folder.to_lowercase()) {
+            break;
+        }
+        folder = format!("{base} ({n})")
+    }
+    folder
 }
 
 /// `copied` gets each file's size once it is copied.
@@ -284,27 +353,12 @@ pub fn scan_lazer(
     let (mut out, mut files, mut taken) =
         (vec![], HashMap::new(), std::collections::HashSet::new());
     for s in sets {
-        let base: String = if s.online_id > 0 {
+        let name = if s.online_id > 0 {
             format!("{} {} - {}", s.online_id, s.artist, s.title)
         } else {
             format!("{} - {}", s.artist, s.title)
-        }
-        .chars()
-        .filter(|&c| c >= ' ' && !"\"<>|:*?\\/".contains(c))
-        .collect();
-        let base = base.trim_end_matches(['.', ' ']).to_string();
-        let base = if base.is_empty() {
-            "Unknown".to_string()
-        } else {
-            base
         };
-        let mut folder = base.clone();
-        for n in 2.. {
-            if taken.insert(folder.to_lowercase()) {
-                break;
-            }
-            folder = format!("{base} ({n})")
-        }
+        let folder = folder_name(&name, &mut taken);
         let status = match s.status {
             1 => 4,
             2 => 5,
@@ -388,14 +442,27 @@ pub fn copy_lazer_set(
         .sum::<u64>()
         .max(1);
     let mut done = 0u64;
-    install_folder(inst, folder, |stage| {
-        for (name, hash) in files {
-            let (from, to) = lazer_paths(data_dir, stage, name, hash)?;
-            done += fs::copy(&from, &to)?;
-            progress(done as f64 / total as f64);
-        }
-        Ok(())
+    let dest = osm_assets::songs_dir(inst).join(folder);
+    install_folder(inst, &dest, |stage| {
+        copy_lazer_files(data_dir, files, stage, &mut |n| {
+            done += n;
+            progress(done as f64 / total as f64)
+        })
     })
+}
+
+/// A lazer set's or skin's files copied into `dir` under their names; `copied` gets each one's size once it is copied.
+fn copy_lazer_files(
+    data_dir: &Path,
+    files: &LazerFiles,
+    dir: &Path,
+    copied: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    for (name, hash) in files {
+        let (from, to) = lazer_paths(data_dir, dir, name, hash)?;
+        copied(fs::copy(&from, &to)?)
+    }
+    Ok(())
 }
 
 /// A lazer set's file `name` (content `hash`): where lazer keeps it and where it goes under `dir` (its folders made). A name that
@@ -554,6 +621,62 @@ mod tests {
         );
         assert_eq!(fs::read_dir(inst.join("Downloads")).unwrap().count(), 0);
         assert!(copy_stable_set(&stable.join("Songs/2 B - T"), &inst, &mut |_| ()).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn imports_skins() {
+        let root = std::env::temp_dir().join(format!("osm-skin-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (stable, lazer, inst) = (root.join("stable"), root.join("lazer"), root.join("osmium"));
+        for d in ["Skins/Mine", "Skins/New/sub"] {
+            fs::create_dir_all(stable.join(d)).unwrap()
+        }
+        fs::write(stable.join("Skins/Mine/skin.ini"), "stable's").unwrap();
+        fs::write(stable.join("Skins/New/sub/a.png"), "a").unwrap();
+        fs::write(stable.join("Skins/loose.txt"), "x").unwrap();
+        fs::create_dir_all(inst.join("Skins/Mine")).unwrap();
+        fs::write(inst.join("Skins/Mine/skin.ini"), "osmium's").unwrap();
+        // a skin that is there already stays as it is
+        assert_eq!(
+            import_skins(Source::Stable, &stable, &inst).unwrap(),
+            (vec!["New".to_string()], 0)
+        );
+        assert!(inst.join("Skins/New/sub/a.png").is_file());
+        assert_eq!(
+            fs::read_to_string(inst.join("Skins/Mine/skin.ini")).unwrap(),
+            "osmium's"
+        );
+        assert_eq!(
+            import_skins(Source::Stable, &stable, &inst).unwrap(),
+            (vec![], 0)
+        );
+        // lazer: "Skin 0" gets its files back under their names, "Skin 1"'s are missing from the store
+        fs::create_dir_all(&lazer).unwrap();
+        let realm = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../osm-db/tests/fixtures/lazer-like.realm"
+        );
+        fs::copy(realm, lazer.join("client.realm")).unwrap();
+        let skins = osm_db::lazer::read_skins(fs::read(realm).unwrap()).unwrap();
+        for (n, h) in &skins.iter().find(|s| s.0 == "Skin 0").unwrap().1 {
+            let p = osm_db::lazer::file_path(&lazer, h).unwrap();
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, n).unwrap()
+        }
+        assert_eq!(
+            import_skins(Source::Lazer, &lazer, &inst).unwrap(),
+            (vec!["Skin 0".to_string()], 1)
+        );
+        assert_eq!(
+            fs::read_to_string(inst.join("Skins/Skin 0/fonts/score-0.png")).unwrap(),
+            "fonts/score-0.png"
+        );
+        assert!(!inst.join("Skins/Skin 1").exists());
+        let mut taken = Default::default();
+        assert_eq!(folder_name("a: b?.", &mut taken), "a b");
+        assert_eq!(folder_name("A b", &mut taken), "A b (2)");
+        assert_eq!(folder_name("...", &mut taken), "Unknown");
         fs::remove_dir_all(&root).unwrap();
     }
 

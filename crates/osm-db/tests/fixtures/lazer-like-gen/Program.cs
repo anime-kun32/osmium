@@ -1,13 +1,13 @@
 // Writes a small Realm file shaped like osu!(lazer)'s beatmap tables (same class and field names, a subset of the fields) for
 // osm-db's tests: 300 sets of 2 difficulties (inner cluster nodes, keys past 255), short / medium / big strings, a null title, a
 // deleted and a protected set; star ratings s + d/2 (set 5's second difficulty -1: not rated yet), MD5s "md5-<s>-<d>", beatmap online
-// ids 5000 + 2s + d (set 7: -1). usage: gen <out.realm>
+// ids 5000 + 2s + d (set 7: -1). Skins: "Skin 0" and "Skin 1" in stable's format, a deleted, a protected and an Argon one. usage: gen <out.realm>
 using Realms;
 var path = Path.GetFullPath(args[0]);
 File.Delete(path);
 var tmp = path + ".tmp";
 File.Delete(tmp);
-using (var realm = Realm.GetInstance(new RealmConfiguration(tmp) { Schema = new[] { typeof(BeatmapSet), typeof(Beatmap), typeof(BeatmapMetadata), typeof(RealmUser), typeof(RealmNamedFileUsage), typeof(RealmFile), typeof(Ruleset) } })) {
+using (var realm = Realm.GetInstance(new RealmConfiguration(tmp) { Schema = new[] { typeof(BeatmapSet), typeof(Beatmap), typeof(BeatmapMetadata), typeof(RealmUser), typeof(RealmNamedFileUsage), typeof(RealmFile), typeof(Ruleset), typeof(Skin) } })) {
     realm.Write(() => {
         var rulesets = Enumerable.Range(0, 4).Select(i => realm.Add(new Ruleset { ShortName = new[] { "osu", "taiko", "fruits", "mania" }[i], OnlineID = i })).ToArray();
         for (int s = 0; s < 300; s++) {
@@ -18,6 +18,13 @@ using (var realm = Realm.GetInstance(new RealmConfiguration(tmp) { Schema = new[
             foreach (var name in new[] { "audio.mp3", $"map {s}.osu", "sb/bg.jpg" }) {
                 var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name + s))).ToLowerInvariant();
                 set.Files.Add(new RealmNamedFileUsage { File = realm.Find<RealmFile>(hash) ?? realm.Add(new RealmFile { Hash = hash }), Filename = name });
+            }
+        }
+        foreach (var (name, type, deleted, prot) in new[] { ("Skin 0", "LegacySkin", false, false), ("Skin 1", "LegacySkin", false, false), ("Deleted", "LegacySkin", true, false), ("Classic", "DefaultLegacySkin", false, true), ("Argon (modified)", "ArgonSkin", false, false) }) {
+            var skin = realm.Add(new Skin { ID = Guid.NewGuid(), Name = name, InstantiationInfo = $"osu.Game.Skinning.{type}, osu.Game", DeletePending = deleted, Protected = prot });
+            foreach (var file in new[] { "skin.ini", "fonts/score-0.png" }) {
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(file + name))).ToLowerInvariant();
+                skin.Files.Add(new RealmNamedFileUsage { File = realm.Add(new RealmFile { Hash = hash }), Filename = file });
             }
         }
     });
@@ -33,3 +40,4 @@ public partial class RealmUser : IEmbeddedObject { public string Username { get;
 public partial class RealmNamedFileUsage : IEmbeddedObject { public RealmFile File { get; set; } public string Filename { get; set; } }
 [MapTo("File")] public partial class RealmFile : IRealmObject { [PrimaryKey] public string Hash { get; set; } }
 [MapTo("Ruleset")] public partial class Ruleset : IRealmObject { [PrimaryKey] public string ShortName { get; set; } public int OnlineID { get; set; } }
+[MapTo("Skin")] public partial class Skin : IRealmObject { [PrimaryKey] public Guid ID { get; set; } public string Name { get; set; } public string InstantiationInfo { get; set; } public IList<RealmNamedFileUsage> Files { get; } public bool DeletePending { get; set; } public bool Protected { get; set; } }

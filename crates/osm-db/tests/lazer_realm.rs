@@ -91,6 +91,29 @@ fn reads_lazer_difficulties() {
 }
 
 #[test]
+fn reads_lazer_skins() {
+    let skins = osm_db::lazer::read_skins(
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/lazer-like.realm"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    // the deleted, protected and Argon ones are left out
+    let mut names: Vec<&str> = skins.iter().map(|s| s.0.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Skin 0", "Skin 1"]);
+    for (_, files) in &skins {
+        assert_eq!(
+            files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            ["skin.ini", "fonts/score-0.png"]
+        );
+        assert!(files.iter().all(|f| f.1.len() == 64));
+    }
+}
+
+#[test]
 fn refuses_what_it_cannot_read() {
     let mut b = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
