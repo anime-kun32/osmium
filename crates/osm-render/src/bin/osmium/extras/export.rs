@@ -562,10 +562,10 @@ pub fn run(a: &[String], inst: &Path) {
     // the frames are drawn by the game's own GL renderer on a context without a window (one thread owns it; it blends and converts
     // them to YUV too), or, without one (or with --cpu), by the CPU rasteriser on every core
     let mut workers = vec![];
-    // (no windowless GL context in the browser, on the Wii U or Android: the CPU rasteriser draws)
-    #[cfg(any(target_os = "wasi", target_os = "cafe", target_os = "android"))]
+    // (no windowless GL context in the browser, on the Wii U, Android or macOS: the CPU rasteriser draws)
+    #[cfg(any(target_os = "wasi", target_os = "cafe", target_os = "android", target_os = "macos"))]
     { cpu = true }
-    #[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
+    #[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android", target_os = "macos")))]
     if !cpu {
         let (rx, tx, (ready_tx, ready_rx)) = (work_rx.clone(), done_tx.clone(), mpsc::channel::<Result<(), String>>());
         workers.push(std::thread::spawn(move || {

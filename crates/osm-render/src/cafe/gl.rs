@@ -703,6 +703,8 @@ pub trait HasContext {
     unsafe fn create_buffer(&self) -> Result<Buffer, String> { let mut s = self.st(); let id = s.id(); s.buffers.insert(id, None); Ok(Buffer(id)) }
     unsafe fn create_framebuffer(&self) -> Result<Framebuffer, String> { let mut s = self.st(); let id = s.id(); s.fbs.insert(id, Fb::default()); Ok(Framebuffer(id)) }
     unsafe fn create_renderbuffer(&self) -> Result<Renderbuffer, String> { let mut s = self.st(); let id = s.id(); Ok(Renderbuffer(id)) }
+    // (its two compiled shaders stay allocated: only a failed set-up deletes a program)
+    unsafe fn delete_program(&self, p: Program) { let mut s = self.st(); if let Some(l) = s.programs.remove(&p.0).and_then(|p| p.linked) { s.retired.extend(l.fetch.into_iter().map(|f| f.2)) } }
     unsafe fn delete_texture(&self, t: Texture) { let mut s = self.st(); if let Some(mem) = s.textures.remove(&t.0).and_then(|t| t.mem) { s.retired.push(mem) } }
     unsafe fn delete_framebuffer(&self, f: Framebuffer) { self.st().fbs.remove(&f.0); }
     unsafe fn delete_renderbuffer(&self, r: Renderbuffer) { let mut s = self.st(); if let Some(rb) = s.rbs.remove(&r.0) { s.retired.push(rb._mem) } }
@@ -739,6 +741,8 @@ pub trait HasContext {
         put(link, vo, po, &[f32::from_bits(x as u32)]);
     }
     unsafe fn uniform_1_f32(&self, l: Option<&UniformLocation>, x: f32) { self.uniform_f32(l, &[x]) }
+    unsafe fn uniform_2_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32) { self.uniform_f32(l, &[x, y]) }
+    unsafe fn uniform_3_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32, z: f32) { self.uniform_f32(l, &[x, y, z]) }
     unsafe fn uniform_4_f32(&self, l: Option<&UniformLocation>, x: f32, y: f32, z: f32, w: f32) { self.uniform_f32(l, &[x, y, z, w]) }
     unsafe fn uniform_matrix_4_f32_slice(&self, l: Option<&UniformLocation>, _transpose: bool, v: &[f32]) { self.uniform_f32(l, v) }
     unsafe fn uniform_f32(&self, l: Option<&UniformLocation>, v: &[f32]) {
@@ -837,6 +841,7 @@ pub trait HasContext {
     unsafe fn active_texture(&self, unit: u32) { self.st().unit = (unit - TEXTURE0) as usize % 8 }
     unsafe fn pixel_store_i32(&self, parameter: u32, value: i32) { if parameter == UNPACK_ALIGNMENT { self.st().unpack_align = value } }
     unsafe fn get_error(&self) -> u32 { NO_ERROR }
+    unsafe fn blend_func(&self, src: u32, dst: u32) { self.blend_func_separate(src, dst, src, dst) }
     unsafe fn blend_func_separate(&self, src_rgb: u32, dst_rgb: u32, src_a: u32, dst_a: u32) { self.st().blend_func = [src_rgb, dst_rgb, src_a, dst_a] }
     unsafe fn buffer_data_u8_slice(&self, _target: u32, data: &[u8], _usage: u32) {
         let mut s = self.st();

@@ -1,7 +1,8 @@
 //! NXUI's game mode change sounds: osu!(lazer)'s, one per mode, with the music ducked under them as there. ppy's osu-resources
 //! (CC BY-NC 4.0), fetched once into `Data/lazer-ui` in the background while NXUI is on; until they're in, the menu's own click plays.
 use super::super::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use osm_audio::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::OnceLock;
 
 const SOURCE: &str = "https://raw.githubusercontent.com/ppy/osu-resources/b86b30a9c1109f612fead25c269f8ad6cae4a1c1/osu.Game.Resources/Samples/UI/";

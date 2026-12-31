@@ -28,7 +28,7 @@ pub mod gpu;
 mod wayland;
 #[cfg(all(feature = "window", not(any(target_os = "wasi", target_os = "cafe"))))]
 pub mod window;
-#[cfg(all(feature = "window", not(any(target_os = "wasi", target_os = "cafe", target_os = "android"))))]
+#[cfg(all(feature = "window", not(any(target_os = "wasi", target_os = "cafe", target_os = "android", target_os = "macos"))))]
 pub mod headless;
 #[cfg(all(feature = "window", target_os = "wasi"))]
 #[path = "web/window.rs"]

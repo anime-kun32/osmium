@@ -3,7 +3,8 @@
 //! the Circles intro plays).
 use super::super::*;
 use osm_render::extras::intro_triangles::SOURCE;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+use osm_audio::AtomicU64;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 pub(crate) fn dir(inst: &Path) -> PathBuf { inst.join("Data").join("lazer") }
 

@@ -1,8 +1,8 @@
 //! osmium's beatmap source (Options > Special > Maintenance, "Change beatmap source..."): song select lists the beatmaps of osmium's own
 //! Songs folder, the osu!(stable) install's, osu!(lazer)'s library or any folder. Read at start-up, like stable's `BeatmapDirectory`;
 //! a new pick restarts the game. A custom folder IS stable's `BeatmapDirectory` (stable reads it too, just has no option for it).
-use crate::options::Cfg;
-use crate::Ctx;
+use super::super::options::Cfg;
+use super::super::Ctx;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -62,7 +62,7 @@ pub type FolderPick = Option<mpsc::Receiver<Result<Option<PathBuf>, ()>>>;
 impl Ctx<'_> {
     /// The button's dialog: the current source, then a button per source, "Custom folder..." and "Cancel".
     /// (`o`: the Options panel, borrowed by the caller)
-    pub(crate) fn beatmap_source_dialog(&self, o: &crate::Options) {
+    pub(crate) fn beatmap_source_dialog(&self, o: &super::super::Options) {
         use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
         let custom = o.cfg.str("BeatmapDirectory").filter(|d| !d.is_empty() && *d != "Songs");
         let now = match o.cfg.str("BeatmapSource").unwrap_or("") {
@@ -79,7 +79,7 @@ impl Ctx<'_> {
     pub(crate) fn beatmap_source_picked(&self, pick: &str) {
         if pick == "source:folder" {
             let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || { let _ = tx.send(crate::platform::pick_folder("Select a beatmap folder")); });
+            std::thread::spawn(move || { let _ = tx.send(super::super::platform::pick_folder("Select a beatmap folder")); });
             *self.source_pick.borrow_mut() = Some(rx);
             return
         }
@@ -107,6 +107,6 @@ impl Ctx<'_> {
         o.cfg.set("BeatmapSource", source.into());
         o.cfg.set("BeatmapDirectory", dir);
         drop(o);
-        if changed && !self.restart.replace(true) && self.screen.get() != crate::Screen::Menu { self.start_exit() }
+        if changed && !self.restart.replace(true) && self.screen.get() != super::super::Screen::Menu { self.start_exit() }
     }
 }
