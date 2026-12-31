@@ -3,5 +3,7 @@
 mod featured;
 
 fn main() {
-    for (id, name, _) in featured::start(std::path::Path::new("/nonexistent"), false) { println!("{id}\t{name}") }
+    for (id, name, _) in featured::start(std::path::Path::new("/nonexistent"), false) {
+        println!("{id}\t{name}")
+    }
 }

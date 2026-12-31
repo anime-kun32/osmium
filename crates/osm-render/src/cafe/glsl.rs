@@ -4,11 +4,26 @@
 
 /// `src` as GLSL 4.50. `attribs`: the attribute slots the program binds by name (`bind_attrib_location`); `varyings`: the varying names in
 /// slot order, filled by the vertex shader and matched by the fragment shader (which must be translated after it).
-pub fn translate(src: &str, vertex: bool, attribs: &[(String, u32)], varyings: &mut Vec<String>) -> String {
+pub fn translate(
+    src: &str,
+    vertex: bool,
+    attribs: &[(String, u32)],
+    varyings: &mut Vec<String>,
+) -> String {
     let (mut body, mut samplers) = (String::new(), 0);
     for line in src.lines() {
-        if line.trim_start().starts_with('#') { body += line; body.push('\n'); continue }
-        let parts: Vec<String> = line.split(';').map(|stmt| declaration(stmt, vertex, attribs, varyings, &mut samplers).unwrap_or_else(|| stmt.to_string())).collect();
+        if line.trim_start().starts_with('#') {
+            body += line;
+            body.push('\n');
+            continue;
+        }
+        let parts: Vec<String> = line
+            .split(';')
+            .map(|stmt| {
+                declaration(stmt, vertex, attribs, varyings, &mut samplers)
+                    .unwrap_or_else(|| stmt.to_string())
+            })
+            .collect();
         body += &parts.join(";");
         body.push('\n');
     }
@@ -25,20 +40,50 @@ pub fn translate(src: &str, vertex: bool, attribs: &[(String, u32)], varyings: &
 }
 
 /// One `attribute` / `varying` / sampler declaration with its location, None for any other statement.
-fn declaration(stmt: &str, vertex: bool, attribs: &[(String, u32)], varyings: &mut Vec<String>, samplers: &mut u32) -> Option<String> {
+fn declaration(
+    stmt: &str,
+    vertex: bool,
+    attribs: &[(String, u32)],
+    varyings: &mut Vec<String>,
+    samplers: &mut u32,
+) -> Option<String> {
     let words: Vec<&str> = stmt.split_whitespace().collect();
     let name = || words.last().copied().unwrap_or_default().to_string();
     let indent = &stmt[..stmt.len() - stmt.trim_start().len()];
     match words.as_slice() {
         ["attribute", ty, _] if vertex => {
-            let slot = attribs.iter().find(|(n, _)| *n == name()).map_or(0, |a| a.1);
-            Some(format!("{indent}layout(location = {slot}) in {ty} {}", name()))
+            let slot = attribs
+                .iter()
+                .find(|(n, _)| *n == name())
+                .map_or(0, |a| a.1);
+            Some(format!(
+                "{indent}layout(location = {slot}) in {ty} {}",
+                name()
+            ))
         }
         ["varying", ty @ .., _] => {
-            let slot = varyings.iter().position(|v| *v == name()).unwrap_or_else(|| { varyings.push(name()); varyings.len() - 1 });
-            Some(format!("{indent}layout(location = {slot}) {} {} {}", if vertex { "out" } else { "in" }, ty.join(" "), name()))
+            let slot = varyings
+                .iter()
+                .position(|v| *v == name())
+                .unwrap_or_else(|| {
+                    varyings.push(name());
+                    varyings.len() - 1
+                });
+            Some(format!(
+                "{indent}layout(location = {slot}) {} {} {}",
+                if vertex { "out" } else { "in" },
+                ty.join(" "),
+                name()
+            ))
         }
-        ["uniform", "sampler2D", _] => { *samplers += 1; Some(format!("{indent}layout(binding = {}) uniform sampler2D {}", *samplers - 1, name())) }
+        ["uniform", "sampler2D", _] => {
+            *samplers += 1;
+            Some(format!(
+                "{indent}layout(binding = {}) uniform sampler2D {}",
+                *samplers - 1,
+                name()
+            ))
+        }
         _ => None,
     }
 }
@@ -49,9 +94,16 @@ fn replace_word(s: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find(from) {
-        let (before, after) = (rest[..i].chars().next_back(), rest[i + from.len()..].chars().next());
+        let (before, after) = (
+            rest[..i].chars().next_back(),
+            rest[i + from.len()..].chars().next(),
+        );
         out += &rest[..i];
-        out += if before.is_some_and(ident) || after.is_some_and(ident) { from } else { to };
+        out += if before.is_some_and(ident) || after.is_some_and(ident) {
+            from
+        } else {
+            to
+        };
         rest = &rest[i + from.len()..];
     }
     out + rest
@@ -72,7 +124,10 @@ mod tests {
         assert!(vs.starts_with("#version 450\n"));
         assert!(vs.contains("layout(location = 1) in vec4 m_Colour;"));
         assert!(vs.contains("layout(location = 0) out vec4 v_Colour;"));
-        assert!(vs.contains("void osm_main(void)") && vs.contains("void main() { osm_main(); gl_Position.y = -gl_Position.y; }"));
+        assert!(
+            vs.contains("void osm_main(void)")
+                && vs.contains("void main() { osm_main(); gl_Position.y = -gl_Position.y; }")
+        );
         let fs = translate(FS, false, &attribs, &mut varyings);
         assert!(fs.contains("layout(location = 0) out vec4 osm_FragColor;"));
         assert!(fs.contains("layout(location = 0) in vec4 v_Colour;"));
@@ -83,6 +138,13 @@ mod tests {
 
     #[test]
     fn whole_words_only() {
-        assert_eq!(replace_word("texture2D(a) my_texture2D texture2Dx", "texture2D", "texture"), "texture(a) my_texture2D texture2Dx");
+        assert_eq!(
+            replace_word(
+                "texture2D(a) my_texture2D texture2Dx",
+                "texture2D",
+                "texture"
+            ),
+            "texture(a) my_texture2D texture2Dx"
+        );
     }
 }

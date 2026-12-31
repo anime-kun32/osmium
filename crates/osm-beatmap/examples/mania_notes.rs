@@ -8,10 +8,29 @@ fn main() {
     for p in args {
         let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&p).unwrap()));
         let n = mania::keys(&bm, mods);
-        let stage = Stage::new(n, n >= 10 || mods & mania::mods::KEY_COOP != 0, SpecialStyle::None);
-        let name = std::path::Path::new(&p).file_name().unwrap().to_string_lossy().to_string();
+        let stage = Stage::new(
+            n,
+            n >= 10 || mods & mania::mods::KEY_COOP != 0,
+            SpecialStyle::None,
+        );
+        let name = std::path::Path::new(&p)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         match mania::notes(&bm, &stage, &stage.physical_map(0, 0)) {
-            Ok(notes) => for x in notes { println!("{name}\t{}\t{}\t{}\t{}\t{}", x.start, x.end, x.logical, x.is_long() as u8, x.volume) },
+            Ok(notes) => {
+                for x in notes {
+                    println!(
+                        "{name}\t{}\t{}\t{}\t{}\t{}",
+                        x.start,
+                        x.end,
+                        x.logical,
+                        x.is_long() as u8,
+                        x.volume
+                    )
+                }
+            }
             Err(e) => eprintln!("{name}: {e}"),
         }
     }

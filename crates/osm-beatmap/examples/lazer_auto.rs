@@ -3,17 +3,26 @@ use osm_beatmap::judge::{auto_inputs, judge};
 fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
         let p = e.path();
-        if p.is_dir() { walk(&p, out) } else if p.extension().is_some_and(|x| x == "osu") { out.push(p) }
+        if p.is_dir() {
+            walk(&p, out)
+        } else if p.extension().is_some_and(|x| x == "osu") {
+            out.push(p)
+        }
     }
 }
 fn main() {
     let mut v = vec![];
-    walk(std::path::Path::new(&std::env::args().nth(1).unwrap()), &mut v);
+    walk(
+        std::path::Path::new(&std::env::args().nth(1).unwrap()),
+        &mut v,
+    );
     let extra: i32 = std::env::args().nth(2).map_or(0, |m| m.parse().unwrap());
     let mods = osm_beatmap::score::Mods::LAZER | extra;
     for p in v {
         let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&p).unwrap()));
-        if bm.general.get("Mode").map_or("0", |m| m.trim()) != "0" || bm.hit_objects.is_empty() { continue; }
+        if bm.general.get("Mode").map_or("0", |m| m.trim()) != "0" || bm.hit_objects.is_empty() {
+            continue;
+        }
         let j = judge(&bm, mods, &auto_inputs(&bm, mods, 0));
         let l = j.events.last().unwrap();
         let lz = j.lazer.as_ref().unwrap();

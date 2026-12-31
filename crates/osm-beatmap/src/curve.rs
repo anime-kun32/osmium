@@ -5,21 +5,50 @@ use std::ops::{Add, Div, Mul, Sub};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct V(pub f32, pub f32);
-impl Add for V { type Output = V; fn add(self, o: V) -> V { V(self.0 + o.0, self.1 + o.1) } }
-impl Sub for V { type Output = V; fn sub(self, o: V) -> V { V(self.0 - o.0, self.1 - o.1) } }
-impl Mul<f32> for V { type Output = V; fn mul(self, k: f32) -> V { V(self.0 * k, self.1 * k) } }
-impl Div<f32> for V { type Output = V; fn div(self, k: f32) -> V { V(self.0 / k, self.1 / k) } }
+impl Add for V {
+    type Output = V;
+    fn add(self, o: V) -> V {
+        V(self.0 + o.0, self.1 + o.1)
+    }
+}
+impl Sub for V {
+    type Output = V;
+    fn sub(self, o: V) -> V {
+        V(self.0 - o.0, self.1 - o.1)
+    }
+}
+impl Mul<f32> for V {
+    type Output = V;
+    fn mul(self, k: f32) -> V {
+        V(self.0 * k, self.1 * k)
+    }
+}
+impl Div<f32> for V {
+    type Output = V;
+    fn div(self, k: f32) -> V {
+        V(self.0 / k, self.1 / k)
+    }
+}
 impl V {
     /// XNA `Length()`: the sum of squares and the root at full precision (stable's x87 code), rounded to a float once
-    pub(crate) fn len(self) -> f32 { ((self.0 as f64).powi(2) + (self.1 as f64).powi(2)).sqrt() as f32 }
-    fn len2(self) -> f32 { self.0 * self.0 + self.1 * self.1 }
-    pub(crate) fn dist(self, o: V) -> f32 { (self - o).len() }
+    pub(crate) fn len(self) -> f32 {
+        ((self.0 as f64).powi(2) + (self.1 as f64).powi(2)).sqrt() as f32
+    }
+    fn len2(self) -> f32 {
+        self.0 * self.0 + self.1 * self.1
+    }
+    pub(crate) fn dist(self, o: V) -> f32 {
+        (self - o).len()
+    }
 }
 
 fn catmull_rom(a: V, b: V, c: V, d: V, t: f32) -> V {
     let (t2, t3) = (t * t, t * t * t);
     let f = |a: f32, b: f32, c: f32, d: f32| {
-        0.5 * (2.0 * b + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (-a + 3.0 * b - 3.0 * c + d) * t3)
+        0.5 * (2.0 * b
+            + (-a + c) * t
+            + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+            + (-a + 3.0 * b - 3.0 * c + d) * t3)
     };
     V(f(a.0, b.0, c.0, d.0), f(a.1, b.1, c.1, d.1))
 }
@@ -46,7 +75,9 @@ fn bezier_fixed(p: &[V]) -> Vec<V> {
 fn bezier_adaptive(p: &[V]) -> Vec<V> {
     let n = p.len();
     let mut out = vec![];
-    if n == 0 { return out; }
+    if n == 0 {
+        return out;
+    }
     let flat = |a: &[V]| (1..n - 1).all(|i| (a[i - 1] - a[i] * 2.0 + a[i + 1]).len2() <= 0.25);
     let subdivide = |a: &[V]| {
         let mut m = a.to_vec();
@@ -54,7 +85,9 @@ fn bezier_adaptive(p: &[V]) -> Vec<V> {
         for j in 0..n {
             l[j] = m[0];
             r[n - j - 1] = m[n - j - 1];
-            for k in 0..n - j - 1 { m[k] = (m[k] + m[k + 1]) / 2.0; }
+            for k in 0..n - j - 1 {
+                m[k] = (m[k] + m[k + 1]) / 2.0;
+            }
         }
         (l, r)
     };
@@ -92,16 +125,24 @@ fn bezier(pts: &[V], version: i32) -> Vec<(V, V)> {
         if version > 8 {
             if dup_next || m == n - 1 {
                 let range = &pts[start..=m];
-                if range.len() == 2 { out.push((range[0], range[1])); }
-                else if version < 10 { segs(&bezier_fixed(range), &mut out); }
-                else { segs(&bezier_adaptive(range), &mut out); }
-                if dup_next { m += 1; }
+                if range.len() == 2 {
+                    out.push((range[0], range[1]));
+                } else if version < 10 {
+                    segs(&bezier_fixed(range), &mut out);
+                } else {
+                    segs(&bezier_adaptive(range), &mut out);
+                }
+                if dup_next {
+                    m += 1;
+                }
                 start = m;
             }
         } else if version > 6 {
             if dup_next || m == n - 1 {
                 segs(&bezier_adaptive(&pts[start..=m]), &mut out);
-                if dup_next { m += 1; }
+                if dup_next {
+                    m += 1;
+                }
                 start = m;
             }
         } else if (m > 0 && pts[m] == pts[m - 1]) || m == n - 1 {
@@ -132,15 +173,23 @@ fn circle_through(a: V, b: V, c: V) -> (V, f32, f64, f64) {
     let start = ang(a);
     let mut mid = ang(b);
     let mut end = ang(c);
-    while mid < start { mid += tau; }
-    while end < start { end += tau; }
-    if mid > end { end -= tau; }
+    while mid < start {
+        mid += tau;
+    }
+    while end < start {
+        end += tau;
+    }
+    if mid > end {
+        end -= tau;
+    }
     (centre, r, start, end)
 }
 
 fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
     let (a, b, c) = (pts[0], pts[1], pts[2]);
-    if (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1) == 0.0 { return None; } // collinear
+    if (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1) == 0.0 {
+        return None;
+    } // collinear
     let (centre, r, start, end) = circle_through(a, b, c);
     let at = |t: f64| V((t.cos() * r as f64) as f32, (t.sin() * r as f64) as f32) + centre;
     let n = (((end - start) * r as f64).abs() * 0.125) as i32;
@@ -161,11 +210,23 @@ fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
 pub mod raw {
     use super::V;
     type P = (f32, f32);
-    fn vs(p: &[P]) -> Vec<V> { p.iter().map(|&(x, y)| V(x, y)).collect() }
-    fn ps(v: Vec<V>) -> Vec<P> { v.into_iter().map(|v| (v.0, v.1)).collect() }
-    pub fn bezier_adaptive(p: &[P]) -> Vec<P> { ps(super::bezier_adaptive(&vs(p))) }
-    pub fn bezier_fixed(p: &[P]) -> Vec<P> { ps(super::bezier_fixed(&vs(p))) }
-    pub fn catmull_rom(p: [P; 4], t: f32) -> P { let v = vs(&p); let r = super::catmull_rom(v[0], v[1], v[2], v[3], t); (r.0, r.1) }
+    fn vs(p: &[P]) -> Vec<V> {
+        p.iter().map(|&(x, y)| V(x, y)).collect()
+    }
+    fn ps(v: Vec<V>) -> Vec<P> {
+        v.into_iter().map(|v| (v.0, v.1)).collect()
+    }
+    pub fn bezier_adaptive(p: &[P]) -> Vec<P> {
+        ps(super::bezier_adaptive(&vs(p)))
+    }
+    pub fn bezier_fixed(p: &[P]) -> Vec<P> {
+        ps(super::bezier_fixed(&vs(p)))
+    }
+    pub fn catmull_rom(p: [P; 4], t: f32) -> P {
+        let v = vs(&p);
+        let r = super::catmull_rom(v[0], v[1], v[2], v[3], t);
+        (r.0, r.1)
+    }
     pub fn circle_through(a: P, b: P, c: P) -> (P, f32, f64, f64) {
         let (o, r, s, e) = super::circle_through(V(a.0, a.1), V(b.0, b.1), V(c.0, c.1));
         ((o.0, o.1), r, s, e)
@@ -175,16 +236,30 @@ pub mod raw {
 /// Build the slider polyline. `head` is the slider start; `points` the curve points after the
 /// type token (stable inserts the head at index 0 when absent). `length` is the .osu pixel
 /// length; the path is cut/extended at the end to match it exactly (0 = keep natural length).
-pub fn slider_path(curve_type: char, head: (i32, i32), points: &[(i32, i32)], length: f64, version: i32) -> Vec<(f32, f32)> {
+pub fn slider_path(
+    curve_type: char,
+    head: (i32, i32),
+    points: &[(i32, i32)],
+    length: f64,
+    version: i32,
+) -> Vec<(f32, f32)> {
     slider_path_len(curve_type, head, points, length, version).0
 }
 
 /// `slider_path` plus the length the slider ends up with: `length`, or the curve's own length when the file says 0
 /// (stable adopts it as the slider's length before trimming).
-pub fn slider_path_len(curve_type: char, head: (i32, i32), points: &[(i32, i32)], length: f64, version: i32) -> (Vec<(f32, f32)>, f64) {
+pub fn slider_path_len(
+    curve_type: char,
+    head: (i32, i32),
+    points: &[(i32, i32)],
+    length: f64,
+    version: i32,
+) -> (Vec<(f32, f32)>, f64) {
     let head = V(head.0 as f32, head.1 as f32);
     let mut pts: Vec<V> = points.iter().map(|p| V(p.0 as f32, p.1 as f32)).collect();
-    if pts.first() != Some(&head) { pts.insert(0, head); }
+    if pts.first() != Some(&head) {
+        pts.insert(0, head);
+    }
     let mut s: Vec<(V, V)> = vec![];
     match curve_type {
         'C' => {
@@ -194,12 +269,18 @@ pub fn slider_path_len(curve_type: char, head: (i32, i32), points: &[(i32, i32)]
                 let p2 = pts[i + 1];
                 let p3 = pts.get(i + 2).copied().unwrap_or(p2 + (p2 - p1));
                 for k in 0..50 {
-                    s.push((catmull_rom(p0, p1, p2, p3, k as f32 / 50.0), catmull_rom(p0, p1, p2, p3, (k + 1) as f32 / 50.0)));
+                    s.push((
+                        catmull_rom(p0, p1, p2, p3, k as f32 / 50.0),
+                        catmull_rom(p0, p1, p2, p3, (k + 1) as f32 / 50.0),
+                    ));
                 }
             }
         }
         'B' => s = bezier(&pts, version),
-        'P' if pts.len() == 3 => match perfect(&pts) { Some(v) => s = v, None => segs(&pts, &mut s) },
+        'P' if pts.len() == 3 => match perfect(&pts) {
+            Some(v) => s = v,
+            None => segs(&pts, &mut s),
+        },
         'P' if pts.len() > 3 => s = bezier(&pts, version),
         _ => segs(&pts, &mut s),
     }
@@ -211,7 +292,9 @@ pub fn slider_path_len(curve_type: char, head: (i32, i32), points: &[(i32, i32)]
 
 fn polyline(s: &[(V, V)]) -> Vec<(f32, f32)> {
     let mut path: Vec<(f32, f32)> = s.iter().map(|(a, _)| (a.0, a.1)).collect();
-    if let Some((_, e)) = s.last() { path.push((e.0, e.1)); }
+    if let Some((_, e)) = s.last() {
+        path.push((e.0, e.1));
+    }
     path
 }
 
@@ -226,7 +309,10 @@ fn trim(s: &mut Vec<(V, V)>, total: f64, length: f64) {
                     // XNA normalises by multiplying with the reciprocal length, and the new length is a float difference.
                     // On stable's x87 code the reciprocal stays at full precision (only the stored components are floats).
                     let inv = 1.0 / (b - a).len() as f64;
-                    let dir = V(((b.0 - a.0) as f64 * inv) as f32, ((b.1 - a.1) as f64 * inv) as f32);
+                    let dir = V(
+                        ((b.0 - a.0) as f64 * inv) as f32,
+                        ((b.1 - a.1) as f64 * inv) as f32,
+                    );
                     let last = s.len() - 1;
                     s[last].1 = a + dir * (d as f32 - excess as f32);
                 }
@@ -242,7 +328,11 @@ fn trim(s: &mut Vec<(V, V)>, total: f64, length: f64) {
 /// curve type a save writes. The editor (only) turns a perfect-circle arc into a Bezier when the arc's bounding box is wider or taller
 /// than 640, or than 512 x 384 while a new point is being placed (`placing`); a perfect curve of more than 3 points is a Bezier, one of
 /// fewer is a line, 3 points in a line stay a perfect curve.
-pub struct EditorCurve { segs: Vec<(V, V)>, pub total: f64, pub savable: char }
+pub struct EditorCurve {
+    segs: Vec<(V, V)>,
+    pub total: f64,
+    pub savable: char,
+}
 
 impl EditorCurve {
     pub fn new(curve_type: char, pts: &[(f32, f32)], version: i32, placing: bool) -> Self {
@@ -255,27 +345,61 @@ impl EditorCurve {
                     let p0 = if i >= 1 { pts[i - 1] } else { p1 };
                     let p2 = pts[i + 1];
                     let p3 = pts.get(i + 2).copied().unwrap_or(p2 + (p2 - p1));
-                    for k in 0..50 { s.push((catmull_rom(p0, p1, p2, p3, k as f32 / 50.0), catmull_rom(p0, p1, p2, p3, (k + 1) as f32 / 50.0))) }
+                    for k in 0..50 {
+                        s.push((
+                            catmull_rom(p0, p1, p2, p3, k as f32 / 50.0),
+                            catmull_rom(p0, p1, p2, p3, (k + 1) as f32 / 50.0),
+                        ))
+                    }
                 }
                 'C'
             }
-            'B' => { s = bezier(&pts, version); 'B' }
-            'P' if pts.len() > 3 => { s = bezier(&pts, version); 'B' }
+            'B' => {
+                s = bezier(&pts, version);
+                'B'
+            }
+            'P' if pts.len() > 3 => {
+                s = bezier(&pts, version);
+                'B'
+            }
             'P' if pts.len() == 3 => match perfect(&pts).filter(|_| !arc_too_big(&pts, placing)) {
-                Some(v) => { s = v; 'P' }
-                None if (pts[1].0 - pts[0].0) * (pts[2].1 - pts[0].1) - (pts[2].0 - pts[0].0) * (pts[1].1 - pts[0].1) == 0.0 => { segs(&pts, &mut s); 'P' }
-                None => { s = bezier(&pts, version); 'B' }
+                Some(v) => {
+                    s = v;
+                    'P'
+                }
+                None if (pts[1].0 - pts[0].0) * (pts[2].1 - pts[0].1)
+                    - (pts[2].0 - pts[0].0) * (pts[1].1 - pts[0].1)
+                    == 0.0 =>
+                {
+                    segs(&pts, &mut s);
+                    'P'
+                }
+                None => {
+                    s = bezier(&pts, version);
+                    'B'
+                }
             },
-            _ => { segs(&pts, &mut s); 'L' }
+            _ => {
+                segs(&pts, &mut s);
+                'L'
+            }
         };
         let total = s.iter().map(|(a, b)| a.dist(*b) as f64).sum();
-        Self { segs: s, total, savable }
+        Self {
+            segs: s,
+            total,
+            savable,
+        }
     }
 
     /// The polyline cut to `length` (0: the whole curve).
     pub fn path(&self, length: f64) -> Vec<(f32, f32)> {
         let mut s = self.segs.clone();
-        trim(&mut s, self.total, if length == 0.0 { self.total } else { length });
+        trim(
+            &mut s,
+            self.total,
+            if length == 0.0 { self.total } else { length },
+        );
         polyline(&s)
     }
 }
@@ -291,7 +415,10 @@ fn arc_too_big(p: &[V], placing: bool) -> bool {
     let mut i = (from * 2.0 / std::f64::consts::PI + 1.0) as i32;
     while (i as f32 * 0.5) as f64 * std::f64::consts::PI < to {
         let q = at((i as f32 * 0.5) as f64 * std::f64::consts::PI);
-        (lo, hi) = (V(lo.0.min(q.0), lo.1.min(q.1)), V(hi.0.max(q.0), hi.1.max(q.1)));
+        (lo, hi) = (
+            V(lo.0.min(q.0), lo.1.min(q.1)),
+            V(hi.0.max(q.0), hi.1.max(q.1)),
+        );
         i += 1;
     }
     let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
@@ -303,7 +430,9 @@ mod tests {
     use super::*;
 
     fn plen(p: &[(f32, f32)]) -> f64 {
-        p.windows(2).map(|w| V(w[0].0, w[0].1).dist(V(w[1].0, w[1].1)) as f64).sum()
+        p.windows(2)
+            .map(|w| V(w[0].0, w[0].1).dist(V(w[1].0, w[1].1)) as f64)
+            .sum()
     }
 
     #[test]

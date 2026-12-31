@@ -6,13 +6,31 @@ use osm_beatmap::score::{self, Mods};
 fn custom_rates_scale_timing_and_mark_the_play() {
     assert!(!score::custom_rate(Mods::DOUBLE_TIME) && score::rate(Mods::HALF_TIME) == 0.75);
     score::set_rates(1.2, 0.6);
-    assert_eq!((score::rate(Mods::DOUBLE_TIME), score::rate(Mods::DOUBLE_TIME | 512), score::rate(Mods::HALF_TIME), score::rate(0)), (1.2, 1.2, 0.6, 1.0));
-    assert!(score::custom_rate(Mods::DOUBLE_TIME) && score::custom_rate(Mods::HALF_TIME) && !score::custom_rate(0));
-    assert!((score::to_rate(100.0, Mods::DOUBLE_TIME) - 120.0).abs() < 1e-9 && (score::from_rate(60.0, Mods::HALF_TIME) - 100.0).abs() < 1e-9);
+    assert_eq!(
+        (
+            score::rate(Mods::DOUBLE_TIME),
+            score::rate(Mods::DOUBLE_TIME | 512),
+            score::rate(Mods::HALF_TIME),
+            score::rate(0)
+        ),
+        (1.2, 1.2, 0.6, 1.0)
+    );
+    assert!(
+        score::custom_rate(Mods::DOUBLE_TIME)
+            && score::custom_rate(Mods::HALF_TIME)
+            && !score::custom_rate(0)
+    );
+    assert!(
+        (score::to_rate(100.0, Mods::DOUBLE_TIME) - 120.0).abs() < 1e-9
+            && (score::from_rate(60.0, Mods::HALF_TIME) - 100.0).abs() < 1e-9
+    );
     // star ratings stay osu!.db's (stable's rates)
     assert_eq!(score::stable_rate(Mods::DOUBLE_TIME), 1.5);
     // mania hit windows scale by the play's rate (DT ×rate, truncated)
-    assert_eq!(osm_beatmap::difficulty::mania_windows(8.0, Mods::DOUBLE_TIME, false).w300, (40.0f64 * 1.2) as i32);
+    assert_eq!(
+        osm_beatmap::difficulty::mania_windows(8.0, Mods::DOUBLE_TIME, false).w300,
+        (40.0f64 * 1.2) as i32
+    );
     score::set_rates(score::STABLE_RATES.0, score::STABLE_RATES.1);
     assert!(!score::custom_rate(Mods::DOUBLE_TIME));
 }
@@ -21,14 +39,48 @@ fn custom_rates_scale_timing_and_mark_the_play() {
 #[test]
 fn star_ratings_follow_the_speed() {
     use osm_beatmap::stars;
-    let objs: String = (0..200).map(|i| format!("{},192,{},1,{}\n", 64 + i * 97 % 384, 1000 + i * 170, i % 3 * 2)).collect();
+    let objs: String = (0..200)
+        .map(|i| {
+            format!(
+                "{},192,{},1,{}\n",
+                64 + i * 97 % 384,
+                1000 + i * 170,
+                i % 3 * 2
+            )
+        })
+        .collect();
     let text = format!("osu file format v14\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\n[TimingPoints]\n0,340,4,1,0,100,1,0\n[HitObjects]\n{objs}");
-    for (mode, all) in [stars::osu_all(&text, 768), stars::taiko_all(&text), stars::catch_all(&text, 768, 4), stars::mania_all(&text)].iter().enumerate() {
+    for (mode, all) in [
+        stars::osu_all(&text, 768),
+        stars::taiko_all(&text),
+        stars::catch_all(&text, 768, 4),
+        stars::mania_all(&text),
+    ]
+    .iter()
+    .enumerate()
+    {
         let at = |mods: i32, r: f64| stars::at_rate(&text, mode as i32, mods, r, 768, 4);
-        for (mods, r) in [(Mods::DOUBLE_TIME, 1.5), (Mods::DOUBLE_TIME | Mods::HARD_ROCK, 1.5), (Mods::HALF_TIME, 0.75)] {
-            assert_eq!(at(mods, r) as f32, all.iter().find(|s| s.0 == mods).unwrap().1, "mode {mode} mods {mods}");
+        for (mods, r) in [
+            (Mods::DOUBLE_TIME, 1.5),
+            (Mods::DOUBLE_TIME | Mods::HARD_ROCK, 1.5),
+            (Mods::HALF_TIME, 0.75),
+        ] {
+            assert_eq!(
+                at(mods, r) as f32,
+                all.iter().find(|s| s.0 == mods).unwrap().1,
+                "mode {mode} mods {mods}"
+            );
         }
-        let v = [at(Mods::HALF_TIME, 0.6), at(Mods::HALF_TIME, 0.75), at(Mods::DOUBLE_TIME, 1.2), at(Mods::DOUBLE_TIME, 1.5), at(Mods::DOUBLE_TIME, 1.8)];
-        assert!(v[0] > 0.0 && v.windows(2).all(|w| w[0] < w[1]), "mode {mode}: {v:?}");
+        let v = [
+            at(Mods::HALF_TIME, 0.6),
+            at(Mods::HALF_TIME, 0.75),
+            at(Mods::DOUBLE_TIME, 1.2),
+            at(Mods::DOUBLE_TIME, 1.5),
+            at(Mods::DOUBLE_TIME, 1.8),
+        ];
+        assert!(
+            v[0] > 0.0 && v.windows(2).all(|w| w[0] < w[1]),
+            "mode {mode}: {v:?}"
+        );
     }
 }

@@ -5,16 +5,32 @@ use std::{fs, path::Path};
 /// What to queue when stable would: (set id, file name, title) — the title is the name without ".osz" from its first '-', trimmed.
 pub fn start(inst: &Path, have_maps: bool) -> Vec<(u32, String, String)> {
     let entries = fs::read_dir(osm_assets::songs_dir(&inst)).map_or(0, |d| d.count());
-    if have_maps || entries >= 6 { return vec![] }
+    if have_maps || entries >= 6 {
+        return vec![];
+    }
     let seed = week_seed();
     let mut q = vec![];
-    for (l, n) in [(&FIXED[..], usize::MAX), (&LIST_A[..], 8), (&LIST_B[..], 3), (&LIST_C[..], 3), (&LIST_D[..], 3)] { q.extend(pick(l, n, seed)) }
-    q.into_iter().filter_map(|item| {
-        let id = item.split(' ').next()?.parse().ok()?;
-        let title = item.replace(".osz", "");
-        let title = title.find('-').map_or(title.as_str(), |i| &title[i..]).trim().to_string();
-        Some((id, item.to_string(), title))
-    }).collect()
+    for (l, n) in [
+        (&FIXED[..], usize::MAX),
+        (&LIST_A[..], 8),
+        (&LIST_B[..], 3),
+        (&LIST_C[..], 3),
+        (&LIST_D[..], 3),
+    ] {
+        q.extend(pick(l, n, seed))
+    }
+    q.into_iter()
+        .filter_map(|item| {
+            let id = item.split(' ').next()?.parse().ok()?;
+            let title = item.replace(".osz", "");
+            let title = title
+                .find('-')
+                .map_or(title.as_str(), |i| &title[i..])
+                .trim()
+                .to_string();
+            Some((id, item.to_string(), title))
+        })
+        .collect()
 }
 
 /// `FastRandom(UtcNow.Year * 1000 + DayOfYear / 7)` per list, `OrderBy(NextDouble).Take(n)`
@@ -26,7 +42,9 @@ fn pick(list: &[&'static str], n: usize, seed: i32) -> impl Iterator<Item = &'st
 }
 
 fn week_seed() -> i32 {
-    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400) as i64;
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86400) as i64;
     let (y, doy) = year_day(days);
     (y * 1000 + doy / 7) as i32
 }
@@ -35,15 +53,30 @@ fn week_seed() -> i32 {
 fn year_day(mut days: i64) -> (i64, i64) {
     let leap = |y: i64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
     let mut y = 1970;
-    while days >= if leap(y) { 366 } else { 365 } { days -= if leap(y) { 366 } else { 365 }; y += 1 }
+    while days >= if leap(y) { 366 } else { 365 } {
+        days -= if leap(y) { 366 } else { 365 };
+        y += 1
+    }
     (y, days + 1)
 }
 
 /// `osu_common.Helpers.FastRandom` (xorshift128), NextDouble only
-struct FastRandom { x: u32, y: u32, z: u32, w: u32 }
+struct FastRandom {
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+}
 
 impl FastRandom {
-    fn new(seed: i32) -> Self { FastRandom { x: seed as u32, y: 842502087, z: 3579807591, w: 273326509 } }
+    fn new(seed: i32) -> Self {
+        FastRandom {
+            x: seed as u32,
+            y: 842502087,
+            z: 3579807591,
+            w: 273326509,
+        }
+    }
     fn next_double(&mut self) -> f64 {
         let t = self.x ^ (self.x << 11);
         (self.x, self.y, self.z) = (self.y, self.z, self.w);
@@ -58,8 +91,14 @@ fn seed_and_rng() {
     assert_eq!(year_day(20762), (2026, 309)); // 2026-11-05
     assert_eq!(year_day(19783), (2024, 61)); // 2024-03-01, leap year
     let mut r = FastRandom::new(2026044);
-    let w = 273326509u32 ^ (273326509 >> 19) ^ { let t = 2026044u32 ^ (2026044 << 11); t ^ (t >> 8) };
-    assert_eq!(r.next_double(), 4.656612873077393E-10 * (w & 0x7FFF_FFFF) as f64);
+    let w = 273326509u32 ^ (273326509 >> 19) ^ {
+        let t = 2026044u32 ^ (2026044 << 11);
+        t ^ (t >> 8)
+    };
+    assert_eq!(
+        r.next_double(),
+        4.656612873077393E-10 * (w & 0x7FFF_FFFF) as f64
+    );
 }
 
 #[test]
@@ -67,13 +106,30 @@ fn titles() {
     let d = std::env::temp_dir().join(format!("osm-featured-{}", std::process::id()));
     fs::create_dir_all(d.join("Songs")).unwrap();
     let q = start(&d, false);
-    assert_eq!(q[..2].iter().map(|x| x.0).filter(|&i| i == 1011011 || i == 1388906).count() + q.iter().skip(2).filter(|x| x.0 == 1011011 || x.0 == 1388906).count(), 2);
+    assert_eq!(
+        q[..2]
+            .iter()
+            .map(|x| x.0)
+            .filter(|&i| i == 1011011 || i == 1388906)
+            .count()
+            + q.iter()
+                .skip(2)
+                .filter(|x| x.0 == 1011011 || x.0 == 1388906)
+                .count(),
+        2
+    );
     let nb = q.iter().find(|x| x.0 == 1011011).unwrap();
-    assert_eq!((nb.1.as_str(), nb.2.as_str()), ("1011011 nekodex - new beginnings.osz", "- new beginnings"));
+    assert_eq!(
+        (nb.1.as_str(), nb.2.as_str()),
+        ("1011011 nekodex - new beginnings.osz", "- new beginnings")
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
-const FIXED: [&str; 2] = ["1011011 nekodex - new beginnings.osz", "1388906 Raphlesia & BilliumMoto - My Love.osz"];
+const FIXED: [&str; 2] = [
+    "1011011 nekodex - new beginnings.osz",
+    "1388906 Raphlesia & BilliumMoto - My Love.osz",
+];
 const LIST_A: [&str; 109] = [
     "682286 Yuyoyuppe - Emerald Galaxy.osz",
     "682287 baker - For a Dead Girl+.osz",

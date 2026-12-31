@@ -9,14 +9,28 @@ pub const HALF_TIME: i32 = 0x100;
 
 /// stable's mod adjust: Easy halves, then HardRock multiplies by `ratio` (capped at 10).
 pub fn adjust(v: f64, ratio: f64, mods: i32) -> f64 {
-    let v = if mods & EASY != 0 { (v / 2.0).max(0.0) } else { v };
-    if mods & HARD_ROCK != 0 { (v * ratio).min(10.0) } else { v }
+    let v = if mods & EASY != 0 {
+        (v / 2.0).max(0.0)
+    } else {
+        v
+    };
+    if mods & HARD_ROCK != 0 {
+        (v * ratio).min(10.0)
+    } else {
+        v
+    }
 }
 
 /// Piecewise-linear map of a 0..10 difficulty onto (min at 0, mid at 5, max at 10). HR ratio 1.4 is applied first.
 pub fn difficulty_range(d: f64, min: f64, mid: f64, max: f64, mods: i32) -> f64 {
     let d = adjust(d, 1.4, mods);
-    if d > 5.0 { mid + (max - mid) * (d - 5.0) / 5.0 } else if d < 5.0 { mid - (mid - min) * (5.0 - d) / 5.0 } else { mid }
+    if d > 5.0 {
+        mid + (max - mid) * (d - 5.0) / 5.0
+    } else if d < 5.0 {
+        mid - (mid - min) * (5.0 - d) / 5.0
+    } else {
+        mid
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,7 +51,14 @@ pub struct Difficulty {
     pub scoring_distance: f64,
 }
 
-pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64, mods: i32) -> Difficulty {
+pub fn compute(
+    cs: f64,
+    od: f64,
+    ar: f64,
+    slider_multiplier: f64,
+    tick_rate: f64,
+    mods: i32,
+) -> Difficulty {
     let preempt = difficulty_range(ar, 1800.0, 1200.0, 450.0, mods) as i32;
     let scale = cs_scale(cs, mods);
     Difficulty {
@@ -53,7 +74,9 @@ pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64
 }
 
 /// Circle size as stable's size factor: (CS after Easy / Hard Rock ×1.3 − 5) / 5.
-pub fn cs_scale(cs: f64, mods: i32) -> f64 { (adjust(cs, 1.3, mods) - 5.0) / 5.0 }
+pub fn cs_scale(cs: f64, mods: i32) -> f64 {
+    (adjust(cs, 1.3, mods) - 5.0) / 5.0
+}
 
 /// Stable's hit-object radius (osu!px) for a window `window_height` px tall: the playfield's display width / 8 × (1 − 0.7·scale)
 /// is the circle's display size, halved, back to playfield units and × 1.00041, in single precision (0.7 is the float 0.7
@@ -67,23 +90,51 @@ pub fn hit_object_radius(cs_scale: f64, window_height: u32) -> f32 {
 
 /// osu!mania hit windows in ms.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ManiaWindows { pub w320: i32, pub w300: i32, pub w200: i32, pub w100: i32, pub w50: i32, pub miss: i32 }
+pub struct ManiaWindows {
+    pub w320: i32,
+    pub w300: i32,
+    pub w200: i32,
+    pub w100: i32,
+    pub w50: i32,
+    pub miss: i32,
+}
 
 /// `v2` = stable's branch taken when the player's score object has a flag set (ScoreV2-style windows, OD-ranged; semantics of that
 /// field not fully traced). Otherwise the classic windows: 300 = 34+3*(10-OD) etc. Each is scaled by HR (/1.4) or EZ (*1.4), then by the play's rate (`score::rate`: DT 1.5, HT 0.75), truncated.
 pub fn mania_windows(od: f32, mods: i32, v2: bool) -> ManiaWindows {
     let adj = |w: f64| {
-        let mut w = if mods & HARD_ROCK != 0 { w / 1.4 } else if mods & EASY != 0 { w * 1.4 } else { w };
+        let mut w = if mods & HARD_ROCK != 0 {
+            w / 1.4
+        } else if mods & EASY != 0 {
+            w * 1.4
+        } else {
+            w
+        };
         w *= crate::score::rate(mods);
         w as i32
     };
     let r = |a: f64, b: f64, c: f64| difficulty_range(od as f64, a, b, c, 0);
     if v2 {
-        return ManiaWindows { w320: adj(r(22.4, 19.4, 13.9)), w300: adj(r(64.0, 49.0, 34.0)), w200: adj(r(97.0, 82.0, 67.0)), w100: adj(r(127.0, 112.0, 97.0)), w50: adj(r(151.0, 136.0, 121.0)), miss: r(188.0, 173.0, 158.0) as i32 };
+        return ManiaWindows {
+            w320: adj(r(22.4, 19.4, 13.9)),
+            w300: adj(r(64.0, 49.0, 34.0)),
+            w200: adj(r(97.0, 82.0, 67.0)),
+            w100: adj(r(127.0, 112.0, 97.0)),
+            w50: adj(r(151.0, 136.0, 121.0)),
+            miss: r(188.0, 173.0, 158.0) as i32,
+        };
     }
-    #[allow(clippy::manual_clamp)] // `max`/`min` turn a NaN into the lower bound, `clamp` would keep it
+    #[allow(clippy::manual_clamp)]
+    // `max`/`min` turn a NaN into the lower bound, `clamp` would keep it
     let n = (10.0f32 - od).max(0.0).min(10.0) as f64;
-    ManiaWindows { w320: adj(16.0), w300: adj(34.0 + 3.0 * n), w200: adj(67.0 + 3.0 * n), w100: adj(97.0 + 3.0 * n), w50: adj(121.0 + 3.0 * n), miss: adj(158.0 + 3.0 * n) }
+    ManiaWindows {
+        w320: adj(16.0),
+        w300: adj(34.0 + 3.0 * n),
+        w200: adj(67.0 + 3.0 * n),
+        w100: adj(97.0 + 3.0 * n),
+        w50: adj(121.0 + 3.0 * n),
+        miss: adj(158.0 + 3.0 * n),
+    }
 }
 
 #[cfg(test)]
@@ -113,9 +164,15 @@ mod tests {
     #[test]
     fn mania() {
         let w = mania_windows(8.0, 0, false);
-        assert_eq!((w.w320, w.w300, w.w200, w.w100, w.w50, w.miss), (16, 40, 73, 103, 127, 164));
+        assert_eq!(
+            (w.w320, w.w300, w.w200, w.w100, w.w50, w.miss),
+            (16, 40, 73, 103, 127, 164)
+        );
         assert_eq!(mania_windows(8.0, DOUBLE_TIME, false).w300, 60);
-        assert_eq!(mania_windows(8.0, HARD_ROCK, false).w300, (40.0f64 / 1.4) as i32);
+        assert_eq!(
+            mania_windows(8.0, HARD_ROCK, false).w300,
+            (40.0f64 / 1.4) as i32
+        );
         assert_eq!(mania_windows(5.0, 0, true).w300, 49);
     }
 }

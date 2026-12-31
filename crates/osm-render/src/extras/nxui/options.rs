@@ -11,35 +11,88 @@ impl Options {
     pub(super) fn nxui_open_step(&mut self, now: f64, tw: f32, ta: f32) {
         let (t0, w0, a0) = self.nxui_move;
         let q = crate::extras::nxui::out_quint;
-        (self.w, self.a) = (w0 + (tw - w0) * q((now - t0) / OPEN_MS), a0 + (ta - a0) * q((now - t0) / (OPEN_MS / 2.0)));
+        (self.w, self.a) = (
+            w0 + (tw - w0) * q((now - t0) / OPEN_MS),
+            a0 + (ta - a0) * q((now - t0) / (OPEN_MS / 2.0)),
+        );
     }
 
     /// NXUI's reset button: on sliders and dropdowns that can be reset (not checkboxes, which have only the two values)
-    pub(super) fn has_reset(&self, j: usize) -> bool { crate::extras::nxui::on() && matches!(&self.items[j].kind, Kind::Slider { .. } | Kind::Drop { reset: true, .. }) && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. }) }
+    pub(super) fn has_reset(&self, j: usize) -> bool {
+        crate::extras::nxui::on()
+            && matches!(
+                &self.items[j].kind,
+                Kind::Slider { .. } | Kind::Drop { reset: true, .. }
+            )
+            && !matches!(&self.items[j].kind, Kind::Drop { key: "", .. })
+    }
     /// What the button takes off its control's width: itself and a gap.
-    pub(super) fn reset_w(&self, j: usize) -> f32 { if self.has_reset(j) { RESET_W + 6.0 } else { 0.0 } }
-    pub(super) fn on_reset(&self, j: usize, mx: f32) -> bool { self.has_reset(j) && mx >= 40.0 + self.items[j].x + ELEM - RESET_W }
+    pub(super) fn reset_w(&self, j: usize) -> f32 {
+        if self.has_reset(j) {
+            RESET_W + 6.0
+        } else {
+            0.0
+        }
+    }
+    pub(super) fn on_reset(&self, j: usize, mx: f32) -> bool {
+        self.has_reset(j) && mx >= 40.0 + self.items[j].x + ELEM - RESET_W
+    }
 
     /// The reset button: an undo arrow at the row's right end (row `j` at `x`, `y`, `ih` high), dim while the value is the default,
     /// pink while hovered.
-    pub(super) fn nxui_reset_button(&mut self, cv: &mut Canvas, j: usize, now: f64, (x, y, ih): (f32, f32, f32), a: f32, h: f32) {
-        if !self.has_reset(j) { return }
+    pub(super) fn nxui_reset_button(
+        &mut self,
+        cv: &mut Canvas,
+        j: usize,
+        now: f64,
+        (x, y, ih): (f32, f32, f32),
+        a: f32,
+        h: f32,
+    ) {
+        if !self.has_reset(j) {
+            return;
+        }
         let r = h / 480.0;
         let changed = !self.is_default(j);
         let lit = changed && self.hover == Some(j) && self.on_reset(j, self.prev_mouse.0 / r);
-        let cy = if matches!(self.items[j].kind, Kind::Drop { .. }) { y + 7.5 } else { y + ih / 2.0 };
+        let cy = if matches!(self.items[j].kind, Kind::Drop { .. }) {
+            y + 7.5
+        } else {
+            y + ih / 2.0
+        };
         if let Some(img) = self.text(Face::Awesome, "\u{f0e2}", 12.0, h, None) {
             let (iw, gh) = (img.w as f32 / r, img.h as f32 / r);
             let fl = ((now - self.items[j].t_click) / 400.0).clamp(0.0, 1.0) as f32;
             let col = if lit { PINK } else { WHITE };
-            self.put(cv, img, x + ELEM - RESET_W / 2.0 - iw / 2.0, cy - gh / 2.0, 0.0, col, if changed { a } else { (0.25 + 0.75 * (1.0 - fl)) * a }, r)
+            self.put(
+                cv,
+                img,
+                x + ELEM - RESET_W / 2.0 - iw / 2.0,
+                cy - gh / 2.0,
+                0.0,
+                col,
+                if changed {
+                    a
+                } else {
+                    (0.25 + 0.75 * (1.0 - fl)) * a
+                },
+                r,
+            )
         }
     }
 
     /// A press on the darkened screen right of the open panel closes it (an open dropdown's list closes first, as anywhere else).
     /// True: the press was taken.
     pub(super) fn nxui_click_outside(&mut self, press: bool, inside: bool, now: f64) -> bool {
-        if !(crate::extras::nxui::on() && self.open && press && !inside && self.view.is_none() && self.drop.is_none()) { return false }
+        if !(crate::extras::nxui::on()
+            && self.open
+            && press
+            && !inside
+            && self.view.is_none()
+            && self.drop.is_none())
+        {
+            return false;
+        }
         crate::click::landed();
         self.set_open(false, now);
         true
@@ -59,7 +112,13 @@ impl Options {
 /// After the panel (its background drawn from `bg`, the column's contents from `rows`, its sidebar from `side_from`) at `p` slid in:
 /// the background (its blur, gradient and shadow) and the contents moved in from the left together by the whole panel's width, as
 /// lazer's, the sidebar by its own (`side` px).
-pub(super) fn nxui_slide(cv: &mut Canvas, [bg, _rows, side_from]: [usize; 3], p: f32, width: f32, side: f32) {
+pub(super) fn nxui_slide(
+    cv: &mut Canvas,
+    [bg, _rows, side_from]: [usize; 3],
+    p: f32,
+    width: f32,
+    side: f32,
+) {
     crate::draw::shift_from(cv, bg, (-(1.0 - p) * width, 0.0));
     crate::draw::shift_from(cv, side_from, ((1.0 - p) * (width - side), 0.0));
 }
@@ -70,7 +129,9 @@ pub(super) fn nxui_fade_top(cmds: &mut [Cmd], top: f32, r: f32) {
     for c in cmds {
         match c {
             Cmd::Sprite { cy, alpha, .. } => *alpha *= k(*cy),
-            Cmd::Tris { pts, alpha, .. } if !pts.is_empty() => *alpha *= k(pts.iter().map(|p| p.1).sum::<f32>() / pts.len() as f32),
+            Cmd::Tris { pts, alpha, .. } if !pts.is_empty() => {
+                *alpha *= k(pts.iter().map(|p| p.1).sum::<f32>() / pts.len() as f32)
+            }
             _ => {}
         }
     }
@@ -79,17 +140,41 @@ pub(super) fn nxui_fade_top(cmds: &mut [Cmd], top: f32, r: f32) {
 /// Black over `[x0, y0, x1, y1]` px, `a` at the left edge to `to` at the right (`to` < 1), times `fade` (the panel's alpha).
 pub(super) fn nxui_ramp2(cv: &mut Canvas, rect: [f32; 4], a: f32, to: f32, fade: f32) {
     // a solid `to` under a ramp of (a - to) / (1 - to) composes to exactly a -> to
-    if to > 0.0 { cv.rect(rect[0], rect[1], rect[2], rect[3], [0.0; 3], to * fade, false) }
+    if to > 0.0 {
+        cv.rect(
+            rect[0],
+            rect[1],
+            rect[2],
+            rect[3],
+            [0.0; 3],
+            to * fade,
+            false,
+        )
+    }
     nxui_ramp(cv, rect, (a - to) / (1.0 - to) * fade)
 }
 
 /// Black over `[x0, y0, x1, y1]` px, `a` at the left edge to 0 at the right (`rev`: 0 at the left to `a` at the right).
-pub(super) fn nxui_ramp(cv: &mut Canvas, rect: [f32; 4], a: f32) { crate::extras::nxui::ramp(cv, rect, a, false) }
-pub(super) fn nxui_ramp_rev(cv: &mut Canvas, rect: [f32; 4], a: f32) { crate::extras::nxui::ramp(cv, rect, a, true) }
+pub(super) fn nxui_ramp(cv: &mut Canvas, rect: [f32; 4], a: f32) {
+    crate::extras::nxui::ramp(cv, rect, a, false)
+}
+pub(super) fn nxui_ramp_rev(cv: &mut Canvas, rect: [f32; 4], a: f32) {
+    crate::extras::nxui::ramp(cv, rect, a, true)
+}
 
 /// The scrollbar thumb as a pill: 4 wide, 6 in from the column's right edge `right` and 4 in at the ends (virtual units), white α0.5.
 pub(super) fn nxui_pill(cv: &mut Canvas, right: f32, y: f32, len: f32, a: f32, r: f32) {
-    let (x0, x1, y0, y1) = ((right - 10.0) * r, (right - 6.0) * r, (y + 4.0) * r, (y + len - 4.0) * r);
+    let (x0, x1, y0, y1) = (
+        (right - 10.0) * r,
+        (right - 6.0) * r,
+        (y + 4.0) * r,
+        (y + len - 4.0) * r,
+    );
     let pts = crate::extras::nxui::pill_pts([x0, y0, x1, y1]);
-    cv.cmds.push(Cmd::Tris { pts, rgb: WHITE.map(|v| v as f32), alpha: 0.5 * a, additive: false });
+    cv.cmds.push(Cmd::Tris {
+        pts,
+        rgb: WHITE.map(|v| v as f32),
+        alpha: 0.5 * a,
+        additive: false,
+    });
 }

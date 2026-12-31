@@ -13,23 +13,43 @@ const TOUCH_UP: u32 = 16;
 /// finger presses a button (left / right in turn, the free one when the other is held) and leaves the cursor where it is. Once the aiming
 /// finger lifts, the oldest finger still down aims. The mode is picked as a gesture's first finger lands.
 #[derive(Default)]
-struct Touch { down: Vec<u32>, right_next: bool, aiming: bool,
+struct Touch {
+    down: Vec<u32>,
+    right_next: bool,
+    aiming: bool,
     /// touch aiming: the fingers pressing a button, and which
-    taps: Vec<(u32, MouseButton)> }
+    taps: Vec<(u32, MouseButton)>,
+}
 
 impl State {
     fn touch_event(&mut self, kind: u32, at: (f32, f32), id: u32) {
-        if kind == TOUCH_DOWN && self.touch.down.is_empty() { self.touch.aiming = self.input.touch_aim }
-        if self.touch.aiming { return self.aim_touch(kind, at, id) }
+        if kind == TOUCH_DOWN && self.touch.down.is_empty() {
+            self.touch.aiming = self.input.touch_aim
+        }
+        if self.touch.aiming {
+            return self.aim_touch(kind, at, id);
+        }
         if kind == TOUCH_DOWN && !self.touch.down.contains(&id) {
-            if self.touch.down.len() < 2 { self.touch_button(true) }
+            if self.touch.down.len() < 2 {
+                self.touch_button(true)
+            }
             self.touch.down.push(id);
         }
-        if self.touch.down.last() == Some(&id) { self.mouse = at }
-        if kind != TOUCH_UP { return }
-        let Some(i) = self.touch.down.iter().position(|&d| d == id) else { return };
+        if self.touch.down.last() == Some(&id) {
+            self.mouse = at
+        }
+        if kind != TOUCH_UP {
+            return;
+        }
+        let Some(i) = self.touch.down.iter().position(|&d| d == id) else {
+            return;
+        };
         match self.touch.down.len() {
-            1 => { self.buttons.remove(&MouseButton::Left); self.buttons.remove(&MouseButton::Right); self.touch.right_next = false }
+            1 => {
+                self.buttons.remove(&MouseButton::Left);
+                self.buttons.remove(&MouseButton::Right);
+                self.touch.right_next = false
+            }
             2 => self.touch_button(false),
             _ => {}
         }
@@ -40,17 +60,38 @@ impl State {
         match kind {
             TOUCH_DOWN if !self.touch.down.contains(&id) => {
                 self.touch.down.push(id);
-                if self.touch.down.len() == 1 { self.mouse = at; return }
-                let next = if self.touch.right_next { MouseButton::Right } else { MouseButton::Left };
-                let other = if next == MouseButton::Left { MouseButton::Right } else { MouseButton::Left };
-                let Some(b) = [next, other].into_iter().find(|b| !self.touch.taps.iter().any(|t| t.1 == *b)) else { return };
-                if self.buttons.insert(b) { self.clicked.push(b) }
+                if self.touch.down.len() == 1 {
+                    self.mouse = at;
+                    return;
+                }
+                let next = if self.touch.right_next {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                };
+                let other = if next == MouseButton::Left {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                };
+                let Some(b) = [next, other]
+                    .into_iter()
+                    .find(|b| !self.touch.taps.iter().any(|t| t.1 == *b))
+                else {
+                    return;
+                };
+                if self.buttons.insert(b) {
+                    self.clicked.push(b)
+                }
                 self.touch.taps.push((id, b));
                 self.touch.right_next = b == MouseButton::Left;
             }
             TOUCH_MOVE if self.touch.down.first() == Some(&id) => self.mouse = at,
             TOUCH_UP => {
-                if let Some(i) = self.touch.taps.iter().position(|t| t.0 == id) { let (_, b) = self.touch.taps.remove(i); self.buttons.remove(&b); }
+                if let Some(i) = self.touch.taps.iter().position(|t| t.0 == id) {
+                    let (_, b) = self.touch.taps.remove(i);
+                    self.buttons.remove(&b);
+                }
                 self.touch.down.retain(|&d| d != id);
             }
             _ => {}
@@ -60,10 +101,21 @@ impl State {
     /// Presses / releases the button the alternation points at; a press moves it on (stable releases that same next button, not the
     /// lifted finger's).
     fn touch_button(&mut self, press: bool) {
-        if press && !self.input.alternate_touch { self.touch.right_next = false }
-        let b = if self.touch.right_next { MouseButton::Right } else { MouseButton::Left };
-        if !press { self.buttons.remove(&b); return }
-        if self.buttons.insert(b) { self.clicked.push(b) }
+        if press && !self.input.alternate_touch {
+            self.touch.right_next = false
+        }
+        let b = if self.touch.right_next {
+            MouseButton::Right
+        } else {
+            MouseButton::Left
+        };
+        if !press {
+            self.buttons.remove(&b);
+            return;
+        }
+        if self.buttons.insert(b) {
+            self.clicked.push(b)
+        }
         self.touch.right_next = !self.touch.right_next;
     }
 }
@@ -71,7 +123,15 @@ impl State {
 #[cfg(test)]
 mod touch_tests {
     use super::*;
-    fn st(alternate: bool) -> State { State { input: Input { alternate_touch: alternate, ..Input::default() }, ..State::default() } }
+    fn st(alternate: bool) -> State {
+        State {
+            input: Input {
+                alternate_touch: alternate,
+                ..Input::default()
+            },
+            ..State::default()
+        }
+    }
 
     #[test]
     fn two_fingers_alternate_in_play() {
@@ -95,14 +155,27 @@ mod touch_tests {
 
     #[test]
     fn aim_with_one_finger_tap_with_others() {
-        let mut s = State { input: Input { alternate_touch: true, touch_aim: true, ..Input::default() }, ..State::default() };
+        let mut s = State {
+            input: Input {
+                alternate_touch: true,
+                touch_aim: true,
+                ..Input::default()
+            },
+            ..State::default()
+        };
         // the first finger aims and presses nothing
         s.touch_event(TOUCH_DOWN, (1.0, 1.0), 1);
         assert!(s.clicked.is_empty() && s.mouse == (1.0, 1.0));
         // the others tap, left then right, and leave the cursor alone
         s.touch_event(TOUCH_DOWN, (50.0, 50.0), 2);
         s.touch_event(TOUCH_DOWN, (60.0, 60.0), 3);
-        assert_eq!((s.clicked.as_slice(), s.mouse), ([MouseButton::Left, MouseButton::Right].as_slice(), (1.0, 1.0)));
+        assert_eq!(
+            (s.clicked.as_slice(), s.mouse),
+            (
+                [MouseButton::Left, MouseButton::Right].as_slice(),
+                (1.0, 1.0)
+            )
+        );
         s.touch_event(TOUCH_MOVE, (51.0, 51.0), 2);
         s.touch_event(TOUCH_MOVE, (3.0, 3.0), 1);
         assert_eq!(s.mouse, (3.0, 3.0));

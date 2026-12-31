@@ -13,10 +13,14 @@ thread_local! {
 }
 
 /// A press landed on something clickable (any layer).
-pub fn landed() { LANDED.set(true) }
+pub fn landed() {
+    LANDED.set(true)
+}
 
 /// A press on something clickable is held, as of this frame's start (stable reads the wheel before the frame's clicks).
-pub fn held() -> bool { HELD.get() }
+pub fn held() -> bool {
+    HELD.get()
+}
 
 /// Once per frame before any input is handled, with the mouse buttons held now and pressed this frame (bits: left, right, middle). The
 /// frame's wheel still sees the old state (stable reads it before the buttons); any press or release then drops the handled click, and
@@ -24,17 +28,24 @@ pub fn held() -> bool { HELD.get() }
 pub fn frame(down: u8, pressed: u8) {
     HELD.set(LANDED.get());
     let released = (DOWN.replace(down) | pressed) & !down;
-    if pressed | released != 0 { LANDED.set(false) }
-    if pressed & 3 != 0 { GAME_DOWN.set(true) }
+    if pressed | released != 0 {
+        LANDED.set(false)
+    }
+    if pressed & 3 != 0 {
+        GAME_DOWN.set(true)
+    }
 }
 
 /// While playing (not watching a replay), after `frame`: the game keys held / pressed this frame. They click sprites like the mouse
 /// buttons, without dropping a handled click first; once neither they nor the mouse buttons are down, the handled click ends.
 pub fn game(down: bool, pressed: bool) {
-    if pressed { GAME_DOWN.set(true) }
-    if !down && DOWN.get() & 3 == 0 && GAME_DOWN.replace(false) { LANDED.set(false) }
+    if pressed {
+        GAME_DOWN.set(true)
+    }
+    if !down && DOWN.get() & 3 == 0 && GAME_DOWN.replace(false) {
+        LANDED.set(false)
+    }
 }
-
 
 #[cfg(test)]
 mod tests {

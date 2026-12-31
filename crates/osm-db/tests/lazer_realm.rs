@@ -4,20 +4,62 @@
 //! set 3 is marked deleted, set 4 protected (both left out); star ratings s + d/2 (set 5's second difficulty -1, not rated), MD5s "md5-s-d", beatmap online ids 5000 + 2s + d (set 7: -1).
 #[test]
 fn reads_lazer_like_realm() {
-    let sets = osm_db::lazer::read_sets(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lazer-like.realm")).unwrap()).unwrap();
+    let sets = osm_db::lazer::read_sets(
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/lazer-like.realm"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(sets.len(), 298);
-    let by = |s: i64| sets.iter().find(|x| x.creator == format!("mapper{s}")).unwrap();
-    assert!(!sets.iter().any(|x| x.creator == "mapper3" || x.creator == "mapper4"));
+    let by = |s: i64| {
+        sets.iter()
+            .find(|x| x.creator == format!("mapper{s}"))
+            .unwrap()
+    };
+    assert!(!sets
+        .iter()
+        .any(|x| x.creator == "mapper3" || x.creator == "mapper4"));
     let s = by(299);
-    assert_eq!((s.online_id, s.status, s.artist.as_str(), s.title.as_str(), s.preview, s.audio.as_str()), (1299, 3, "Artist 299", "Title 299", 2990, "audio.mp3"));
-    assert_eq!(s.diffs, [("Diff 0".to_string(), 3), ("Diff 1".to_string(), 0)]);
-    assert_eq!(s.files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["audio.mp3", "map 299.osu", "sb/bg.jpg"]);
-    assert!(s.files.iter().all(|f| f.1.len() == 64 && f.1.bytes().all(|b| b.is_ascii_hexdigit())));
+    assert_eq!(
+        (
+            s.online_id,
+            s.status,
+            s.artist.as_str(),
+            s.title.as_str(),
+            s.preview,
+            s.audio.as_str()
+        ),
+        (1299, 3, "Artist 299", "Title 299", 2990, "audio.mp3")
+    );
+    assert_eq!(
+        s.diffs,
+        [("Diff 0".to_string(), 3), ("Diff 1".to_string(), 0)]
+    );
+    assert_eq!(
+        s.files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+        ["audio.mp3", "map 299.osu", "sb/bg.jpg"]
+    );
+    assert!(s
+        .files
+        .iter()
+        .all(|f| f.1.len() == 64 && f.1.bytes().all(|b| b.is_ascii_hexdigit())));
     assert_eq!(by(7).online_id, -1);
     // null, medium and big strings
-    assert_eq!((by(9).title.as_str(), by(10).title.clone(), by(11).title.len()), ("", "t".repeat(100), 5000));
+    assert_eq!(
+        (
+            by(9).title.as_str(),
+            by(10).title.clone(),
+            by(11).title.len()
+        ),
+        ("", "t".repeat(100), 5000)
+    );
     // every set's own files, none shared
-    let mut hashes: Vec<&str> = sets.iter().flat_map(|s| s.files.iter().map(|f| f.1.as_str())).collect();
+    let mut hashes: Vec<&str> = sets
+        .iter()
+        .flat_map(|s| s.files.iter().map(|f| f.1.as_str()))
+        .collect();
     let n = hashes.len();
     hashes.sort();
     hashes.dedup();
@@ -29,10 +71,20 @@ fn reads_lazer_like_realm() {
 
 #[test]
 fn reads_lazer_difficulties() {
-    let r = osm_db::lazer::read_difficulties(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lazer-like.realm")).unwrap()).unwrap();
+    let r = osm_db::lazer::read_difficulties(
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/lazer-like.realm"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
     // every difficulty (deleted / protected sets' too: the table is by file, looked up only for files in the library)
     assert_eq!(r.len(), 600);
-    assert_eq!((r["md5-299-0"], r["md5-299-1"]), ((3, Some(299.0), 5598), (0, Some(299.5), 5599)));
+    assert_eq!(
+        (r["md5-299-0"], r["md5-299-1"]),
+        ((3, Some(299.0), 5598), (0, Some(299.5), 5599))
+    );
     assert_eq!(r["md5-7-0"].2, -1);
     // not rated yet
     assert_eq!(r["md5-5-1"].1, None);
@@ -40,8 +92,15 @@ fn reads_lazer_difficulties() {
 
 #[test]
 fn refuses_what_it_cannot_read() {
-    let mut b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lazer-like.realm")).unwrap();
+    let mut b = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/lazer-like.realm"
+    ))
+    .unwrap();
     assert!(osm_db::realm::Realm::open(b[..100].to_vec()).is_err());
     b[20] = 23;
-    assert!(osm_db::realm::Realm::open(b).err().unwrap().contains("format 23"));
+    assert!(osm_db::realm::Realm::open(b)
+        .err()
+        .unwrap()
+        .contains("format 23"));
 }

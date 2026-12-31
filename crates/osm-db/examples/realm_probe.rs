@@ -5,6 +5,16 @@ fn main() {
     for n in r.table_names().map(String::from).collect::<Vec<_>>() {
         let t = r.table(&n).unwrap();
         println!("{n}: {} rows", t.rows().map_or(0, |v| v.len()));
-        if a.len() > 1 { for c in &t.columns { println!("    {} type {} nullable {} list {}", c.name, c.kind(), c.nullable(), c.list()) } }
+        if a.len() > 1 {
+            for c in &t.columns {
+                println!(
+                    "    {} type {} nullable {} list {}",
+                    c.name,
+                    c.kind(),
+                    c.nullable(),
+                    c.list()
+                )
+            }
+        }
     }
 }

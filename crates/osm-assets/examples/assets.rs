@@ -3,6 +3,9 @@
 fn main() {
     match osm_assets::local::prepare() {
         Ok(dir) => println!("{}", dir.display()),
-        Err(e) => { eprintln!("osmium: {e}"); std::process::exit(1) }
+        Err(e) => {
+            eprintln!("osmium: {e}");
+            std::process::exit(1)
+        }
     }
 }

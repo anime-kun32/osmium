@@ -13,11 +13,21 @@ fn osu_star_ratings_match_stable() {
         let f: Vec<&str> = line.split('\t').collect();
         let (mods, want): (i32, f32) = (f[2].parse().unwrap(), f[3].parse().unwrap());
         if last.as_ref().is_none_or(|(p, _)| p != f[1]) {
-            last = Some((f[1].to_string(), osm_beatmap::decode(&fs::read(songs.join(f[0]).join(f[1])).unwrap())));
+            last = Some((
+                f[1].to_string(),
+                osm_beatmap::decode(&fs::read(songs.join(f[0]).join(f[1])).unwrap()),
+            ));
         }
         let ours = osm_beatmap::stars::osu_from_text(&last.as_ref().unwrap().1, mods, 480) as f32;
         n += 1;
-        if ours != want { bad.push(format!("{} mods {mods}: {ours} vs {want}", f[1])) }
+        if ours != want {
+            bad.push(format!("{} mods {mods}: {ours} vs {want}", f[1]))
+        }
     }
-    assert!(n > 1000 && bad.is_empty(), "{n} ratings, {} differ:\n{}", bad.len(), bad.join("\n"));
+    assert!(
+        n > 1000 && bad.is_empty(),
+        "{n} ratings, {} differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
 }

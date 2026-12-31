@@ -16,19 +16,33 @@ pub fn claim(file: Option<&str>) -> Option<UnixListener> {
     let path = socket_path();
     if let Ok(mut s) = UnixStream::connect(&path) {
         // the running game has another working directory
-        let file = file.map(|f| std::path::absolute(f).map_or_else(|_| f.to_string(), |p| p.to_string_lossy().into_owned()));
+        let file = file.map(|f| {
+            std::path::absolute(f)
+                .map_or_else(|_| f.to_string(), |p| p.to_string_lossy().into_owned())
+        });
         let _ = s.write_all(file.unwrap_or_default().as_bytes());
         std::process::exit(0)
     }
     // nobody answers: a socket left by a game that didn't exit cleanly
     let _ = std::fs::remove_file(&path);
-    UnixListener::bind(&path).map_err(|e| eprintln!("osmium: no single-instance socket at {} ({e})", path.display())).ok()
+    UnixListener::bind(&path)
+        .map_err(|e| {
+            eprintln!(
+                "osmium: no single-instance socket at {} ({e})",
+                path.display()
+            )
+        })
+        .ok()
 }
 
 /// Passes what later launches send to `open` (an empty message is a launch without a file).
 pub fn serve(l: UnixListener, open: impl Fn(PathBuf) + Send + 'static) {
-    std::thread::spawn(move || for s in l.incoming().flatten() {
-        let mut msg = String::new();
-        if (&s).read_to_string(&mut msg).is_ok() && !msg.is_empty() { open(PathBuf::from(msg)) }
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut msg = String::new();
+            if (&s).read_to_string(&mut msg).is_ok() && !msg.is_empty() {
+                open(PathBuf::from(msg))
+            }
+        }
     });
 }

@@ -9,8 +9,13 @@ use osm_assets::Image;
 use std::{path::Path, sync::Arc};
 
 /// The files the intro needs (from `intro_triangles::SOURCE`; `Tracks/welcome.osz` is unpacked into `welcome/`).
-pub const FILES: &[&str] = &["Tracks/welcome.osz", "Textures/Intro/Welcome/welcome_text.png", "Samples/Intro/Welcome/welcome.mp3",
-    "Samples/Intro/Welcome/welcome_piano.mp3", "Samples/Intro/Welcome/seeya.mp3"];
+pub const FILES: &[&str] = &[
+    "Tracks/welcome.osz",
+    "Textures/Intro/Welcome/welcome_text.png",
+    "Samples/Intro/Welcome/welcome.mp3",
+    "Samples/Intro/Welcome/welcome_piano.mp3",
+    "Samples/Intro/Welcome/seeya.mp3",
+];
 
 /// The sequence ends: the menu appears (fading in over `FADE_MS`) and the theme starts.
 pub const LIFT_MS: f64 = 2142.0;
@@ -26,10 +31,19 @@ pub struct Welcome {
 impl Welcome {
     /// The intro from the files in `dir` (`Data/lazer`); `None` if any is missing or broken.
     pub fn load(dir: &Path) -> Option<Self> {
-        let text = osm_assets::decode_png(&std::fs::read(dir.join("Textures/Intro/Welcome/welcome_text.png")).ok()?)?;
-        let s = osm_audio::decode_compressed(&std::fs::read(dir.join("Samples/Intro/Welcome/welcome_piano.mp3")).ok()?)?;
-        let piano = Arc::new(osm_audio::Music::from_pcm(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect()));
-        Some(Self { text: (Arc::new(text), 2.0), piano })
+        let text = osm_assets::decode_png(
+            &std::fs::read(dir.join("Textures/Intro/Welcome/welcome_text.png")).ok()?,
+        )?;
+        let s = osm_audio::decode_compressed(
+            &std::fs::read(dir.join("Samples/Intro/Welcome/welcome_piano.mp3")).ok()?,
+        )?;
+        let piano = Arc::new(osm_audio::Music::from_pcm(
+            s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect(),
+        ));
+        Some(Self {
+            text: (Arc::new(text), 2.0),
+            piano,
+        })
     }
 
     /// Draw the sequence at `t` ms from its start (before `LIFT_MS`), over the black cover, on a `w` x `h` px screen: the text fades
@@ -41,7 +55,18 @@ impl Welcome {
         let (img, scale) = &self.text;
         let unfold = 1.0 - (1.0 - (t / 400.0).clamp(0.0, 1.0) as f32).powi(2);
         if unfold > 0.0 && alpha > 0.0 {
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: img.w as f32 / scale * k, h: img.h as f32 / scale * k * unfold, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
+            cv.cmds.push(Cmd::Sprite {
+                img: img.clone(),
+                cx: w as f32 / 2.0,
+                cy: h as f32 / 2.0,
+                w: img.w as f32 / scale * k,
+                h: img.h as f32 / scale * k * unfold,
+                ang: 0.0,
+                uv: [0.0, 0.0, 1.0, 1.0],
+                tint: [1.0; 3],
+                alpha,
+                additive: false,
+            });
         }
     }
 }

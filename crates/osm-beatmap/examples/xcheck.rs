@@ -8,9 +8,15 @@ fn p(s: &str) -> (f32, f32) {
     let (x, y) = s.split_once(',').expect("point is x,y");
     (x.parse().expect("x"), y.parse().expect("y"))
 }
-fn hf(f: f32) -> String { format!("{:08x}", f.to_bits()) }
-fn hd(d: f64) -> String { format!("{:016x}", d.to_bits()) }
-fn hv((x, y): (f32, f32)) -> String { format!("{} {}", hf(x), hf(y)) }
+fn hf(f: f32) -> String {
+    format!("{:08x}", f.to_bits())
+}
+fn hd(d: f64) -> String {
+    format!("{:016x}", d.to_bits())
+}
+fn hv((x, y): (f32, f32)) -> String {
+    format!("{} {}", hf(x), hf(y))
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,17 +24,36 @@ fn main() -> ExitCode {
     let pts = || rest.iter().map(|s| p(s)).collect::<Vec<_>>();
     match args[0].as_str() {
         "ease" => {
-            let n: Vec<f64> = rest[1..].iter().map(|s| s.parse().expect("number")).collect();
-            println!("{}", hd(ease(rest[0].parse().expect("type"), n[0], n[1], n[2], n[3])));
+            let n: Vec<f64> = rest[1..]
+                .iter()
+                .map(|s| s.parse().expect("number"))
+                .collect();
+            println!(
+                "{}",
+                hd(ease(rest[0].parse().expect("type"), n[0], n[1], n[2], n[3]))
+            );
         }
-        "bezier" => raw::bezier_adaptive(&pts()).into_iter().for_each(|v| println!("{}", hv(v))),
-        "bezier-wrong" => raw::bezier_fixed(&pts()).into_iter().for_each(|v| println!("{}", hv(v))),
-        "catmull" => println!("{}", hv(raw::catmull_rom([p(&rest[0]), p(&rest[1]), p(&rest[2]), p(&rest[3])], rest[4].parse().expect("t")))),
+        "bezier" => raw::bezier_adaptive(&pts())
+            .into_iter()
+            .for_each(|v| println!("{}", hv(v))),
+        "bezier-wrong" => raw::bezier_fixed(&pts())
+            .into_iter()
+            .for_each(|v| println!("{}", hv(v))),
+        "catmull" => println!(
+            "{}",
+            hv(raw::catmull_rom(
+                [p(&rest[0]), p(&rest[1]), p(&rest[2]), p(&rest[3])],
+                rest[4].parse().expect("t")
+            ))
+        ),
         "circle" => {
             let (o, r, s, e) = raw::circle_through(p(&rest[0]), p(&rest[1]), p(&rest[2]));
             println!("{} {} {} {}", hv(o), hf(r), hd(s), hd(e));
         }
-        _ => { eprintln!("unknown command"); return ExitCode::from(2) }
+        _ => {
+            eprintln!("unknown command");
+            return ExitCode::from(2);
+        }
     }
     ExitCode::SUCCESS
 }
