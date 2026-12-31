@@ -5058,7 +5058,7 @@ impl SongSelect {
                     (0.0, oy),
                     1.0,
                     WHITE,
-                    self.over_alpha(i, now),
+                    self.over_alpha(i, now).max(self.nxui_button_lit(i)),
                     r,
                 )
             }

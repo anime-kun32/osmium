@@ -519,6 +519,15 @@ impl SongSelect {
         }
     }
 
+    /// How lit bottom button `i` stays by itself: the Mods one while its panel is up, coming and going with it.
+    pub(super) fn nxui_button_lit(&self, i: usize) -> f32 {
+        if i == 1 {
+            self.nxui_drop
+        } else {
+            0.0
+        }
+    }
+
     /// The Mode button's reel of modes: its place and speed.
     pub(super) fn nxui_reel(&self, now: f64) -> (f32, f32) {
         let to = self.play_mode as f32;
