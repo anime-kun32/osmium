@@ -200,7 +200,13 @@ impl SongSelect {
         let from = live.unwrap_or(from);
         let (sx, sy) = ((vw - 40.0) * r, self.cookie_y() * r);
         let s = ts / 0.45 + (1.0 - ts / 0.45) * k;
-        let to = (tx + (sx - tx) * k, ty + (sy - ty) * k);
+        // (coming in, it drops faster than it goes right: a curve into the corner)
+        let ky = if self.nxui_leave.is_none() {
+            1.0 - (1.0 - k).powf(1.6)
+        } else {
+            k
+        };
+        let to = (tx + (sx - tx) * k, ty + (sy - ty) * ky);
         zoom(&mut cv.cmds[cookie.clone()], (sx, sy), to, s);
         // the title screen's shockwaves and visualiser (under the cookie) and ghost logo (over it), flying with it and fading out
         // (in, going back)
