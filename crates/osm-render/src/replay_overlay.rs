@@ -3,7 +3,7 @@
 //! - Marquee (replay mode only): "REPLAY MODE - Watching <player> play <Artist - Title [Version]>", text 13 white with its shadow, field 6
 //!   (x from the left), TopLeft at y 60, moving from the right edge (x = virtual width) to −text width over text width × 52 ms, linear,
 //!   looping; fades in over 4000 ms. Both start when the player is created. Not drawn with Cinema or after H.
-//! - `play-unranked` (Autoplay / Target, as stable's ranking rule for std): field 7 (top centre) at (0, 45), Centre, fades in over 2000 ms
+//! - `play-unranked` (the mods can't rank): field 7 (top centre) at (0, 45), Centre, fades in over 2000 ms
 //!   from the player's creation, in the HUD layer (its alpha; gone with Cinema).
 //!   Both draw from the load on (stable draws the player only once its skip is set up).
 //! - Buttons (replay mode only), built-in textures, field 8 (from the right), Centre at x 40, y 85 + 20 per button: `overlay-collections`,
@@ -266,6 +266,10 @@ pub struct CommentSetup {
 pub struct ReplayOverlay {
     marquee: Option<Marquee>,
     unranked: Option<Sp>,
+    /// osmium's: the unranked sprite fades out again (`unranked_briefly`)
+    brief: bool,
+    /// when the overlay was first drawn
+    drawn: Option<f64>,
     start: f64,
     hidden: bool,
     buttons: Vec<OverlayButton>,
@@ -415,6 +419,8 @@ impl ReplayOverlay {
         let mut o = Self {
             marquee,
             unranked,
+            brief: false,
+            drawn: None,
             start: now,
             hidden: false,
             buttons,
@@ -690,6 +696,21 @@ impl ReplayOverlay {
                 .unwrap_or(0) as f32
     }
 
+    /// osmium's: `play-unranked` fades out over 2000 ms once it has been on screen for 5000 (its own unranked plays; stable's keep it up).
+    pub fn unranked_briefly(&mut self) {
+        self.brief = true
+    }
+
+    /// The unranked sprite's alpha at `now` (first drawn at `drawn`).
+    fn unranked_alpha(&self, now: f64, drawn: f64) -> f32 {
+        let gone = if self.brief {
+            (now - drawn - 5000.0) / 2000.0
+        } else {
+            0.0
+        };
+        (((now - self.start) / 2000.0).clamp(0.0, 1.0) - gone.clamp(0.0, 1.0)) as f32
+    }
+
     /// Under the cursor (`cv.cursor`), above everything else. `hud`: the HUD layer's alpha; `cinema`: everything here is hidden.
     /// `song`: the song time (the comments run on it); `at`: the command index to draw at (stable's replay overlay is under the
     /// HUD and the key overlay, above the scoreboard), else under the cursor.
@@ -708,6 +729,7 @@ impl ReplayOverlay {
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
         let el = now - self.start;
+        let drawn = *self.drawn.get_or_insert(now);
         let mut cmds = vec![];
         if let Some(m) = self.marquee.as_mut().filter(|_| !self.hidden) {
             if m.img.as_ref().is_none_or(|(at, _)| *at != cv.h) {
@@ -757,7 +779,7 @@ impl ReplayOverlay {
                 ang: 0.0,
                 uv: [0.0, 0.0, 1.0, 1.0],
                 tint: [1.0; 3],
-                alpha: (el / 2000.0).clamp(0.0, 1.0) as f32 * hud,
+                alpha: self.unranked_alpha(now, drawn) * hud,
                 additive: false,
             });
         }
@@ -1495,4 +1517,23 @@ fn titles_like_stable() {
     );
     assert_eq!(display_title("", "t", "", "x.osu"), "t");
     assert_eq!(display_title("", "", "Hard", "x.osu"), "x.osu");
+}
+
+/// Stable's unranked sprite stays up for the whole play; osmium's own unranked plays fade it out after 5 s on screen, however long the load was.
+#[test]
+fn unranked_sprite_fades_out_only_when_brief() {
+    let skin = SkinLookup {
+        beatmap_dir: None,
+        skin_dir: None,
+        builtin: &[],
+        hires: false,
+    };
+    let mut o = ReplayOverlay::new(&skin, &[], None, "t", true, None, false, 0.0);
+    let at = |o: &ReplayOverlay| {
+        [1000.0, 10_000.0, 14_000.0, 16_000.0, 17_000.0, 90_000.0]
+            .map(|t| o.unranked_alpha(t, 10_000.0))
+    };
+    assert_eq!(at(&o), [0.5, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    o.unranked_briefly();
+    assert_eq!(at(&o), [0.5, 1.0, 1.0, 0.5, 0.0, 0.0]);
 }

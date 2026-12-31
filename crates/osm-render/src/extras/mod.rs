@@ -10,6 +10,8 @@
 //! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
 //! - HDR output and its option (half-float frame shown as scRGB, additive light past SDR white): 8-bit SDR output (`window`, `gpu`, `hdr_output`)
 //! - custom Double Time / Nightcore / Half Time speeds and their options (such plays unsubmitted, unsaved), the map info's star rating at that speed: stable's 1.5x / 0.75x (`user_rates`, `score::rate`, `speed_stars`)
+//! - the unranked sprite in a custom speed or Lazer mod play, fading out after 5 s (`ReplayOverlay::unranked_briefly`): no such plays, and stable's
+//!   own unrankable mods keep it up for the whole play
 //! - the hit object brightness option (below 100 %: objects dimmed; past it the screen's brightness raised during gameplay and the frame drawn darker
 //!   by as much, so only the hit objects and the cursor get brighter): stable's colours, the screen untouched (`skinned`, `gpu::set_frame_dim`, `brightness`)
 //! - instafade (hit circles / slider heads / ends vanish when hit) and its option: stable's 240 ms hit animation (`skinned::set_instafade`)

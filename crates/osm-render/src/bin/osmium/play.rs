@@ -1544,8 +1544,14 @@ pub(crate) fn game(
         .filter(|_| osm_render::extras::enabled());
     // Auto renders too: its .osr (made on demand) carries no frames, the exporter plays Auto again
     let auto_render = generated && osm_render::extras::enabled();
+    // a converted mania map ranks with 4 to 9 columns only
+    let convert_keys =
+        (mania && !osm_beatmap::mania::is_native(&bm)).then(|| osm_beatmap::mania::keys(&bm, mods));
     let mut replay_overlay = {
-        use osm_render::modselect::{AUTO, TARGET};
+        let cant_rank = unrankable(mods, mania, convert_keys);
+        // (osmium's own: a custom speed or the Lazer mod)
+        let osmium_only =
+            osm_beatmap::score::custom_rate(mods) || mods & osm_render::modselect::LAZER != 0;
         let name = replay_player.clone();
         let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
         let title = osm_render::replay_overlay::display_title(
@@ -1566,16 +1572,20 @@ pub(crate) fn game(
                 supporter: osm_render::bancho::supporter(),
                 show: ctx.opts.borrow().cfg.bool("ShowReplayComments", false),
             });
-        osm_render::replay_overlay::ReplayOverlay::new(
+        let mut o = osm_render::replay_overlay::ReplayOverlay::new(
             &skin,
             ctx.builtin,
             (replaying || generated).then_some(name.as_str()),
             &title,
-            mods & (AUTO | TARGET) != 0 || osm_beatmap::score::custom_rate(mods),
+            cant_rank || osmium_only,
             comments,
             export_osr.is_some() || auto_render,
             now0,
-        )
+        );
+        if !cant_rank && osmium_only && osm_render::extras::enabled() {
+            o.unranked_briefly()
+        }
+        o
     };
     // the comment server's answers: the fetched comments, a posted one answered, a picked colour
     let (comment_tx, comment_rx) = mpsc::channel::<CommentReply>();
@@ -5124,9 +5134,6 @@ pub(crate) fn game(
                 visual,
                 osb_md5.clone(),
             );
-            // a converted mania map ranks with 4 to 9 columns only
-            let convert_keys = (mania && !osm_beatmap::mania::is_native(&bm))
-                .then(|| osm_beatmap::mania::keys(&bm, mods));
             ctx.submitting
                 .set(submit_play(ctx, map_path, mania, convert_keys, sub));
         }
@@ -5356,8 +5363,17 @@ pub(crate) fn local_play(
     }
 }
 
+/// Stable's rule for mods that can't rank: Auto, Target Practice; in mania Hard Rock, Random and co-op, and converts (`convert_keys`: their
+/// columns) outside 4 to 9 columns.
+fn unrankable(mods: i32, mania: bool, convert_keys: Option<usize>) -> bool {
+    use osm_render::modselect::{AUTO, COOP, HR, RANDOM, TARGET};
+    mods & (AUTO | TARGET) != 0
+        || (mania && mods & (HR | RANDOM | COOP) != 0)
+        || convert_keys.is_some_and(|k| !(4..=9).contains(&k))
+}
+
 /// Sends a finished play to the server (stable's `Score.Submit`) when signed in, unless the map is known as not submitted (status 1),
-/// or the mods can't rank (Auto, Target Practice; in mania Hard Rock, Random and co-op, and converts outside 4 to 9 columns).
+/// or the mods can't rank (`unrankable`).
 /// Returns whether it was submitted (stable's `Score.Submit` ran, even without a sign-in: its ranking then waits for results that never come).
 pub(crate) fn submit_play(
     ctx: &Ctx,
@@ -5366,7 +5382,6 @@ pub(crate) fn submit_play(
     convert_keys: Option<usize>,
     sub: osm_render::submit::Submission,
 ) -> bool {
-    use osm_render::modselect::{AUTO, COOP, HR, RANDOM, TARGET};
     let ui = ctx.online.borrow();
     let not_submitted = ctx
         .sets
@@ -5379,9 +5394,8 @@ pub(crate) fn submit_play(
     // (osmium's custom speed never submits)
     // (nor does a play an add-on changed)
     // (nor does a Lazer mod play: stable's servers rank stable's rules)
-    let unranked = mods & (AUTO | TARGET | osm_render::modselect::LAZER) != 0
-        || (mania && mods & (HR | RANDOM | COOP) != 0)
-        || convert_keys.is_some_and(|k| !(4..=9).contains(&k))
+    let unranked = unrankable(mods, mania, convert_keys)
+        || mods & osm_render::modselect::LAZER != 0
         || osm_beatmap::score::custom_rate(mods)
         || osm_render::extras::addons::altered();
     if not_submitted || unranked {
