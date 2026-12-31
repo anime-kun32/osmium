@@ -8,6 +8,10 @@ use std::sync::mpsc::{Receiver, Sender};
 /// osu!'s Discord application.
 const CLIENT_ID: &str = "367827983903490050";
 
+/// osmium!'s logo for the large image: not an asset of osu!'s application, so Discord fetches it from the public repository
+/// (posted builds point here too: keep the file where it is).
+const LOGO_URL: &str = "https://raw.githubusercontent.com/nmac101/osmium/master/crates/osm-render/assets/osmium-logo/menu-osu.png";
+
 enum Cmd {
     /// the activity's JSON
     Set(String),
@@ -146,7 +150,12 @@ pub fn activity(st: &Status, title: &str, p: &Player, party: Option<&Party>) -> 
     field(&mut j, "state", &state);
     field(&mut j, "details", &truncate(&details));
     j.push_str("\"assets\":{");
-    field(&mut j, "large_image", "osu_logo");
+    let logo = if osm_render::extras::enabled() {
+        LOGO_URL
+    } else {
+        "osu_logo"
+    };
+    field(&mut j, "large_image", logo);
     field(&mut j, "large_text", &large_text);
     field(&mut j, "small_image", &format!("mode_{mode}"));
     field(
@@ -570,7 +579,7 @@ mod tests {
             },
             None,
         );
-        assert_eq!(a, format!("{{\"state\":\"Smashing keys\",\"details\":\"Artist - Title [Hard]\",\"assets\":{{\"large_image\":\"osu_logo\",\"large_text\":\"Tester (rank #12,345)\",\"small_image\":\"mode_3\",\"small_text\":\"osu!mania\"}},\"secrets\":{{\"match\":\"{}\"}},\"instance\":false,\"name\":\"osmium!({})\"}}", encrypt("solo-7"), option_env!("OSMIUM_CHANNEL").unwrap_or("dev")));
+        assert_eq!(a, format!("{{\"state\":\"Smashing keys\",\"details\":\"Artist - Title [Hard]\",\"assets\":{{\"large_image\":\"{LOGO_URL}\",\"large_text\":\"Tester (rank #12,345)\",\"small_image\":\"mode_3\",\"small_text\":\"osu!mania\"}},\"secrets\":{{\"match\":\"{}\"}},\"instance\":false,\"name\":\"osmium!({})\"}}", encrypt("solo-7"), option_env!("OSMIUM_CHANNEL").unwrap_or("dev")));
         let w = Status {
             action: action::WATCHING,
             ..Status::default()
@@ -585,7 +594,7 @@ mod tests {
             },
             None,
         );
-        assert!(a.starts_with("{\"state\":\"Spectating\",\"details\":\"A - \\\"B\\\" [C]\",\"assets\":{\"large_image\":\"osu_logo\",\"small_image\":\"mode_0\""), "{a}");
+        assert!(a.starts_with(&format!("{{\"state\":\"Spectating\",\"details\":\"A - \\\"B\\\" [C]\",\"assets\":{{\"large_image\":\"{LOGO_URL}\",\"small_image\":\"mode_0\"")), "{a}");
         assert!(a.contains(&encrypt("solo-00000000-0000-0000-0000-000000000000")));
         // in a match: its name and map, the party, the join secret "<id>|<password less //private>|<hash>"
         let m = Status {
