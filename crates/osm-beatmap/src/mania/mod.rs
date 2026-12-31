@@ -151,7 +151,7 @@ pub fn mod_multiplier_with(native: bool, own: usize, mods: i32) -> f64 {
         (0x2000, 0.0),
     ] {
         if mods & m != 0 {
-            n *= f
+            n *= crate::score::at_speed(m, f)
         }
     }
     let played = keys_with(native, own, mods);

@@ -54,7 +54,7 @@ pub fn mod_multiplier(mods: i32, score_v2: bool) -> f64 {
         }
         if has(Mods::DOUBLE_TIME) {
             rest &= !Mods::DOUBLE_TIME;
-            n *= 1.2;
+            n *= at_speed(Mods::DOUBLE_TIME, 1.2);
         }
         rest &= !Mods::NO_FAIL;
         return n * mod_multiplier(rest, false);
@@ -71,7 +71,7 @@ pub fn mod_multiplier(mods: i32, score_v2: bool) -> f64 {
         (Mods::SPUN_OUT, 0.9),
     ] {
         if has(m) {
-            n *= f;
+            n *= at_speed(m, f);
         }
     }
     if has(Mods::RELAX) || has(Mods::RELAX2) {
@@ -126,6 +126,24 @@ pub fn rates_with(mods: i32, speed: f64) -> (f64, f64) {
         (STABLE_RATES.0, speed)
     } else {
         (speed, STABLE_RATES.1)
+    }
+}
+
+static SPEED_SCORING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether Double Time's / Half Time's score multiplier follows a custom speed (off: stable's fixed ones at any speed).
+pub fn set_speed_scoring(on: bool) {
+    SPEED_SCORING.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Mod `m`'s score multiplier `f` at the speed it's set to: `f` at stable's 1.5x / 0.75x, nearing 1 towards normal speed and going
+/// on past `f` beyond (1.12 at 1.5x: 1.05 at 1.2x, 1.25 at 2x). Never negative.
+pub(crate) fn at_speed(m: i32, f: f64) -> f64 {
+    let speeds = m & (Mods::DOUBLE_TIME | Mods::HALF_TIME) != 0;
+    if speeds && custom_rate(m) && SPEED_SCORING.load(std::sync::atomic::Ordering::Relaxed) {
+        f.powf((rate(m) - 1.0) / (stable_rate(m) - 1.0))
+    } else {
+        f
     }
 }
 

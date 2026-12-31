@@ -31,8 +31,27 @@ fn custom_rates_scale_timing_and_mark_the_play() {
         osm_beatmap::difficulty::mania_windows(8.0, Mods::DOUBLE_TIME, false).w300,
         (40.0f64 * 1.2) as i32
     );
+    // the score multiplier is stable's fixed one, unless it's set to follow the speed
+    let mult = |m| score::mod_multiplier(m, false);
+    assert_eq!(
+        (mult(Mods::DOUBLE_TIME), mult(Mods::HALF_TIME)),
+        (1.12, 0.3)
+    );
+    score::set_speed_scoring(true);
+    assert!((1.04..1.05).contains(&mult(Mods::DOUBLE_TIME)) && mult(Mods::HALF_TIME) < 0.2);
+    let catch = osm_beatmap::catch::judge::mod_multiplier(Mods::HALF_TIME);
+    assert_eq!(catch, mult(Mods::HALF_TIME));
+    assert_eq!(mult(Mods::HIDDEN), 1.06);
+    score::set_rates(2.0, 0.99);
+    assert!((mult(Mods::DOUBLE_TIME) - 1.12 * 1.12).abs() < 1e-9);
+    assert!((0.94..1.0).contains(&mult(Mods::HALF_TIME)));
     score::set_rates(score::STABLE_RATES.0, score::STABLE_RATES.1);
     assert!(!score::custom_rate(Mods::DOUBLE_TIME));
+    assert_eq!(
+        (mult(Mods::DOUBLE_TIME), mult(Mods::HALF_TIME)),
+        (1.12, 0.3)
+    );
+    score::set_speed_scoring(false);
 }
 
 /// A map rated at a custom speed: stable's own rating at 1.5x, and harder the faster it plays, in every play mode.

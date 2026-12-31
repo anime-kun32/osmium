@@ -44,7 +44,9 @@ static ON: AtomicBool = AtomicBool::new(false);
 
 /// Set by the game from the option each frame.
 pub fn set(on: bool) {
-    ON.store(on, Relaxed)
+    ON.store(on, Relaxed);
+    // Double Time's / Half Time's score multiplier goes by the speed set
+    osm_beatmap::score::set_speed_scoring(self::on())
 }
 
 pub fn on() -> bool {

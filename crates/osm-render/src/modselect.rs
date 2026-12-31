@@ -1504,14 +1504,7 @@ impl ModSelect {
             }
             s.set(now, if on { b } else { 0 });
         }
-        let k = self.mode_multiplier(*mods);
-        let c = if k > 1.0 {
-            [173.0, 255.0, 47.0]
-        } else if k < 1.0 {
-            [255.0, 69.0, 0.0]
-        } else {
-            [255.0; 3]
-        };
+        let c = self.mult_colour(*mods);
         let ms = if crate::extras::nxui::on() {
             120.0
         } else {
@@ -1529,6 +1522,18 @@ impl ModSelect {
             return osm_beatmap::judge::lazer::mod_multiplier(mods);
         }
         osm_beatmap::score::mod_multiplier(mods, mods & SCORE_V2 != 0)
+    }
+
+    /// The multiplier text's colour: green above 1, orange-red below.
+    fn mult_colour(&self, mods: i32) -> [f32; 3] {
+        let k = self.mode_multiplier(mods);
+        if k > 1.0 {
+            [173.0, 255.0, 47.0]
+        } else if k < 1.0 {
+            [255.0, 69.0, 0.0]
+        } else {
+            [255.0; 3]
+        }
     }
 
     /// The multiplier shown for the dialog's mode: mania's ignores the score-increase mods and weighs the key count against the map's.
@@ -1709,6 +1714,7 @@ impl ModSelect {
                 sounds.push("click-short")
             }
         }
+        self.nxui_recolour(now, *mods);
         if self.speed_input(now, i, m, y0, vw, h, press, *mods, &mut sounds) {
             return sounds;
         }

@@ -29,6 +29,9 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .map(|v| (v, v));
+    if let Some((dt, ht)) = ms.rates {
+        osm_beatmap::score::set_rates(dt, ht)
+    }
     let mut mods = a
         .get(4)
         .and_then(|m| m.parse().ok())

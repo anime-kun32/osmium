@@ -835,7 +835,7 @@ pub fn mod_multiplier(mods: i32) -> f64 {
         (0x1000, 0.9),
     ] {
         if mods & m != 0 {
-            n *= f
+            n *= crate::score::at_speed(m, f)
         }
     }
     if mods & (0x80 | 0x2000) != 0 {

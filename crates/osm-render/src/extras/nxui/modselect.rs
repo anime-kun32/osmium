@@ -122,6 +122,19 @@ impl ModSelect {
         }
     }
 
+    /// The multiplier's colour kept on what it is at the speed the slider has set (it only follows the mods otherwise).
+    pub(super) fn nxui_recolour(&mut self, now: f64, mods: i32) {
+        if !crate::extras::nxui::on() {
+            return;
+        }
+        let c = self.mult_colour(mods);
+        for (t, c) in self.mult.iter_mut().zip(c) {
+            if t.to != c / 255.0 {
+                t.go(now, c / 255.0, 120.0, false)
+            }
+        }
+    }
+
     /// One of the bottom bar's buttons was clicked: the panel closes.
     pub fn nxui_dismiss(&mut self, now: f64) {
         if self.active() {
