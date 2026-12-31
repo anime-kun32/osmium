@@ -1512,8 +1512,13 @@ impl ModSelect {
         } else {
             [255.0; 3]
         };
+        let ms = if crate::extras::nxui::on() {
+            120.0
+        } else {
+            400.0
+        };
         for (t, c) in self.mult.iter_mut().zip(c) {
-            t.go(now, c / 255.0, 400.0, false)
+            t.go(now, c / 255.0, ms, false)
         }
     }
 
