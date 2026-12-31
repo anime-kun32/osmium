@@ -45,6 +45,7 @@ fn empty_dbs() {
 fn keep(e: &osm_db::BeatmapEntry) -> osm_db::EntryPatch {
     osm_db::EntryPatch {
         unplayed: e.unplayed,
+        last_played: e.last_played,
         visual: [
             e.ignore_sound,
             e.ignore_skin,
@@ -83,6 +84,7 @@ fn osu_db_patch_roundtrip() {
                 e,
                 osm_db::EntryPatch {
                     unplayed: false,
+                    last_played: 7,
                     visual: [
                         e.ignore_sound,
                         e.ignore_skin,
@@ -105,6 +107,7 @@ fn osu_db_patch_roundtrip() {
         (78, db.folder_count - 1)
     );
     assert!(db2.beatmaps.iter().all(|e| !e.unplayed
+        && e.last_played == 7
         && e.mania_scroll_speed == 20
         && e.grades == [3, 9, 9, 0]
         && e.star_ratings == stars));

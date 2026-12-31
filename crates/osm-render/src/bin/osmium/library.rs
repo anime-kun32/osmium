@@ -928,8 +928,8 @@ pub(crate) fn osu_db_player(inst: &Path) -> String {
     osm_db::osu_db_player(&b).unwrap_or_default()
 }
 
-/// osu!.db with the session's library changes, saved whole like stable's: each map's played flag, mania scroll speed, grades and star
-/// ratings, maps the file doesn't list added in file-name order (a new file when there is none, `player` its user), entries in
+/// osu!.db with the session's library changes, saved whole like stable's: each map's played flag, last played date, mania scroll speed,
+/// grades and star ratings, maps the file doesn't list added in file-name order (a new file when there is none, `player` its user), entries in
 /// `deleted` folders (and deleted .osu files) left out, the folder count lowered by the folders.
 /// `folders`: Songs/' folder + file count to store (`None`: osu!.db's, or the folder's own for a new file); returns the count written.
 pub(crate) fn save_db(
@@ -1000,6 +1000,7 @@ pub(crate) fn save_db(
                 match by.get(&k) {
                     None => osm_db::EntryPatch {
                         unplayed: e.unplayed,
+                        last_played: e.last_played,
                         visual: [
                             e.ignore_sound,
                             e.ignore_skin,
@@ -1015,6 +1016,7 @@ pub(crate) fn save_db(
                     // ratings calculated this session replace the file's
                     Some(d) => osm_db::EntryPatch {
                         unplayed: !d.played,
+                        last_played: d.last_played,
                         visual: d.db_visual,
                         mania_scroll_speed: d.mania_speed,
                         grades: d.grades,

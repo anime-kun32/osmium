@@ -309,11 +309,12 @@ pub fn parse_osu_db(b: &[u8]) -> R<OsuDb> {
     Ok(db)
 }
 
-/// What `patch_osu_db` writes into a kept entry: its unplayed flag, mania scroll speed, grades (osu!, catch, taiko, mania) and star
-/// ratings (osu!, taiko, catch, mania).
+/// What `patch_osu_db` writes into a kept entry: its unplayed flag, last played date, mania scroll speed, grades (osu!, catch, taiko,
+/// mania) and star ratings (osu!, taiko, catch, mania).
 /// `visual`: the visual-settings flags (ignore hitsounds, ignore skin, no storyboard, no video, the map has its own settings).
 pub struct EntryPatch {
     pub unplayed: bool,
+    pub last_played: i64,
     pub visual: [bool; 5],
     pub mania_scroll_speed: u8,
     pub grades: [u8; 4],
@@ -382,8 +383,15 @@ pub fn patch_osu_db(b: &[u8], db: &OsuDb, entries: &[Entry], folder_count: i32) 
             {
                 let o = p.online.clone().unwrap_or_default();
                 let mut e = (*e).clone();
-                (e.unplayed, e.mania_scroll_speed, e.grades, e.star_ratings) = (
+                (
+                    e.unplayed,
+                    e.last_played,
+                    e.mania_scroll_speed,
+                    e.grades,
+                    e.star_ratings,
+                ) = (
                     p.unplayed,
+                    p.last_played,
                     p.mania_scroll_speed,
                     p.grades,
                     p.star_ratings.clone(),
@@ -426,6 +434,8 @@ pub fn patch_osu_db(b: &[u8], db: &OsuDb, entries: &[Entry], folder_count: i32) 
                 let end = out.len();
                 let at = |off: usize| end - (e.at.end - off);
                 out[at(e.at.unplayed)] = p.unplayed as u8;
+                // (the date follows the flag)
+                out[at(e.at.unplayed) + 1..][..8].copy_from_slice(&p.last_played.to_le_bytes());
                 out[at(e.at.visual)..][..5].copy_from_slice(&p.visual.map(u8::from));
                 out[at(e.at.mania_scroll_speed)] = p.mania_scroll_speed;
                 out[at(e.at.grades)..][..4].copy_from_slice(&p.grades);
@@ -1398,6 +1408,7 @@ mod tests {
         let db = parse_osu_db(&b).unwrap();
         let keep = |e: &BeatmapEntry, online| EntryPatch {
             unplayed: e.unplayed,
+            last_played: 1234,
             visual: [false, true, false, false, true],
             mania_scroll_speed: 7,
             grades: e.grades,
@@ -1443,6 +1454,7 @@ mod tests {
         );
         // the visual-settings flags, in both the rewritten and the patched entry
         for e in [a, c] {
+            assert_eq!(e.last_played, 1234);
             assert_eq!(
                 [
                     e.ignore_sound,

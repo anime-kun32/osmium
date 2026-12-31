@@ -949,7 +949,7 @@ impl Diff {
 
 /// What a leaderboard reply says about its map (stable sets these on the beatmap as it reads the reply): the submission status, beatmap and
 /// set ids, a featured artist's licence text, the online offset (a change while you have your own offset resets yours, and says so:
-/// returned) and the display title string.
+/// returned), the display title string and, for a map never played here, the personal best's date as its last played one.
 pub fn apply_reply(d: &mut Diff, b: &crate::leaderboard::Board) -> Option<String> {
     d.replied = true;
     if b.has_status {
@@ -974,6 +974,10 @@ pub fn apply_reply(d: &mut Diff, b: &crate::leaderboard::Board) -> Option<String
     }
     if let Some(t) = &b.title {
         d.title_font = t.clone()
+    }
+    // a map with no last played date takes the online personal best's
+    if let Some(p) = b.personal.as_ref().filter(|_| d.last_played == 0) {
+        d.last_played = p.score.timestamp_ticks
     }
     msg
 }
@@ -10043,6 +10047,28 @@ mod tests {
             ((0, 10), "Ar - Ti (CC)")
         );
         assert_eq!(apply_reply(&mut d, &b), None);
+    }
+
+    /// The personal best's date fills an empty last played date, never replaces one.
+    #[test]
+    fn reply_dates_a_never_played_map() {
+        let mut d = map("a", "1", "Ar", "Ti", 1.0);
+        let mut b = crate::leaderboard::Board::default();
+        apply_reply(&mut d, &b);
+        assert_eq!(d.last_played, 0);
+        for ticks in [TICKS_1999, TICKS_1999 + 1] {
+            b.personal = Some(crate::leaderboard::Entry {
+                score: osm_db::Score {
+                    timestamp_ticks: ticks,
+                    ..Default::default()
+                },
+                user_id: 1,
+                rank: 1,
+                has_replay: false,
+            });
+            apply_reply(&mut d, &b);
+            assert_eq!(d.last_played, TICKS_1999);
+        }
     }
 
     #[test]

@@ -2330,6 +2330,13 @@ mod tests {
             ),
             (Some(1.25), 3, 32)
         );
+        // a map played since has its date saved into the entry it already has
+        let mut again = again;
+        again[0][0].last_played = 638_000_000_000_000_000;
+        super::save_db(&inst, &again, &[], "me", None).unwrap();
+        // (read straight from the file: a rewrite this quick can keep its modified time, which `scan` goes by)
+        let db = osm_db::parse_osu_db(&std::fs::read(inst.join("osu!.db")).unwrap()).unwrap();
+        assert_eq!(db.beatmaps[0].last_played, 638_000_000_000_000_000);
         // nothing changed: the file stays as it is
         let before = std::fs::read(inst.join("osu!.db")).unwrap();
         super::save_db(&inst, &again, &[], "me", None).unwrap();

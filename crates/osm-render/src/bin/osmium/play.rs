@@ -651,6 +651,22 @@ pub(crate) fn game(
             .set(ctx.mods.get() | osm_render::modselect::SCORE_V2)
     }
     let mods = ctx.mods.get();
+    let replaying = replay.is_some();
+    // the Auto mod plays the same inputs
+    let generated = replay.is_none()
+        && (std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0);
+    // every play dates its map as it loads, retries and test plays too, however it ends (Auto and watched replays don't)
+    if !(replaying || generated) {
+        if let Some(d) = ctx
+            .sets
+            .borrow_mut()
+            .iter_mut()
+            .flatten()
+            .find(|d| d.path == map_path)
+        {
+            d.last_played = scores::now_ticks()
+        }
+    }
     // AutomaticCursorSizing (osu! plays): 1 − 0.7 · (CS after Easy / Hard Rock − 4) / 5
     let cs = osm_beatmap::difficulty::adjust(
         bm.difficulty.get("CircleSize").copied().unwrap_or(5.0),
@@ -1453,10 +1469,6 @@ pub(crate) fn game(
         }))
     };
 
-    let replaying = replay.is_some();
-    // the Auto mod plays the same inputs
-    let generated = replay.is_none()
-        && (std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0);
     // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // who plays: Auto's "osu!", a watched score's player, else the cfg name (a replay of this session's own play)
