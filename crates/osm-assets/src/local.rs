@@ -1,9 +1,10 @@
 //! The game files osmium needs from the user's own osu!(stable) install, copied into an `assets` folder next to the binary on the first
 //! launch and again whenever the install's files change: `osu!gameplay.dll` / `osu!ui.dll` as they are, plus the English table, the
 //! game's build and the pictures of the crash window (`osu_crash.png`) and the editor's dialogs read out of `osu!.exe` by the embedded helper `locdump` (written out next to them and run there), which runs the
-//! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere a .NET 8+ runtime: `DOTNET`, else `dotnet`). Nothing from the game is in the binary itself.
+//! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere with the .NET inside the helper). Nothing from the game is in the binary itself.
 use std::{
     env, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -188,51 +189,48 @@ fn make(inst: &Path, dir: &Path, src: &str) -> Result<(), String> {
     fs::rename(&tmp, dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// The helper's files, built by `build.rs`: on Windows a .NET Framework 4 exe, elsewhere a framework-dependent .NET app (its code and its runtime config).
+/// The helper, built by `build.rs`: on Windows a .NET Framework 4 exe, elsewhere (gzipped) one file with the .NET it needs inside.
 #[cfg(all(locdump, windows))]
-const HELPER: [(&str, &[u8]); 1] = [(
+const HELPER: Option<(&str, &[u8])> = Some((
     "locdump.exe",
     include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.exe")),
-)];
+));
 #[cfg(all(locdump, not(windows)))]
-const HELPER: [(&str, &[u8]); 2] = [
-    (
-        "locdump.dll",
-        include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.dll")),
-    ),
-    (
-        "locdump.runtimeconfig.json",
-        include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/locdump/locdump.runtimeconfig.json"
-        )),
-    ),
-];
+const HELPER: Option<(&str, &[u8])> = Some((
+    "osmium-locdump",
+    include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.gz")),
+));
 #[cfg(not(locdump))]
-const HELPER: [(&str, &[u8]); 0] = [];
+const HELPER: Option<(&str, &[u8])> = None;
 
-fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
-    let Some(&(main, _)) = HELPER.first() else {
+/// Write the helper into `dir`, ready to run.
+fn write_helper(dir: &Path) -> Result<PathBuf, String> {
+    let Some((name, data)) = HELPER else {
         return Err("this osmium was built without locdump (no .NET SDK at build time)".into());
     };
+    let path = dir.join(name);
+    let write = || -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let mut f = fs::File::create(&path)?;
+        if cfg!(windows) {
+            return f.write_all(data);
+        }
+        io::copy(&mut flate2::read::GzDecoder::new(data), &mut f)?;
+        #[cfg(unix)]
+        f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        Ok(())
+    };
+    write().map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
     let hdir = tmp.join("locdump");
-    fs::create_dir_all(&hdir).map_err(|e| format!("{}: {e}", hdir.display()))?;
-    for (f, b) in HELPER {
-        fs::write(hdir.join(f), b).map_err(|e| format!("{}: {e}", hdir.join(f).display()))?;
-    }
-    let helper = hdir.join(main);
+    let helper = write_helper(&hdir)?;
     for f in ["osu!gameplay.dll", "osu!ui.dll"] {
         fs::copy(inst.join(f), tmp.join(f)).map_err(|e| format!("copying {f}: {e}"))?;
     }
-    let dotnet = env::var_os("DOTNET").unwrap_or("dotnet".into());
-    let mut cmd = if cfg!(windows) {
-        crate::command(&helper)
-    } else {
-        let mut c = crate::command(&dotnet);
-        c.arg(&helper);
-        c
-    };
-    let ok = cmd
+    let ok = crate::command(&helper)
         .arg(inst.join("osu!.exe"))
         .arg(tmp.join("en.txt"))
         .arg(tmp.join("version.txt"))
@@ -245,12 +243,7 @@ fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
                 "can't run locdump ({e}); it needs the .NET Framework 4 osu! uses"
             ))
         }
-        Err(e) => {
-            return Err(format!(
-                "can't run {} ({e}); osmium needs a .NET 8 or newer runtime once to read osu!.exe",
-                Path::new(&dotnet).display()
-            ))
-        }
+        Err(e) => return Err(format!("can't run {} ({e})", helper.display())),
     }
     let _ = fs::remove_dir_all(&hdir);
     fs::write(tmp.join(SOURCE), src).map_err(|e| e.to_string())
@@ -324,6 +317,20 @@ pub fn game_build() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(locdump, not(windows)))]
+    #[test]
+    fn helper_runs_without_an_installed_dotnet() {
+        let d = env::temp_dir().join(format!("osm-locdump-{}", std::process::id()));
+        // no arguments: its own code runs and fails on the first one
+        let ran = std::process::Command::new(write_helper(&d).unwrap())
+            .env_clear()
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        let err = String::from_utf8_lossy(&ran.stderr);
+        assert!(err.contains("IndexOutOfRangeException"), "{err}");
+    }
 
     #[test]
     fn source_changes_with_the_install() {

@@ -34,12 +34,15 @@ embedded in `runtime.rs` there) are examples. Use them for whatever you like, no
 | `third_party/winit/` | Apache-2.0, see its `LICENSE` |
 | `third_party/pipewire-sys/` | MIT, see its `LICENSE` |
 | `crates/osm-render/assets/fonts/` (Liberation Sans) | SIL Open Font License 1.1, see `LiberationSans-LICENSE.txt` |
+| .NET runtime (inside the Linux and macOS builds) | MIT, below; its own [third-party notices](https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT) |
 | Cargo dependencies | their own licences, all compatible with the GPL version 3 |
 
 The osu!(lazer) behaviour (such as `lazer_curve.rs` and `judge_lazer.rs` in `crates/osm-beatmap/src/`, and `logo_triangles.lua`)
-follows osu! and osu-framework, which are under the MIT licence:
+follows osu! and osu-framework, which are under the MIT licence, as is the .NET runtime:
 
 > Copyright (c) 2024 ppy Pty Ltd <contact@ppy.sh>.
+>
+> Copyright (c) .NET Foundation and Contributors.
 >
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
 > (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,

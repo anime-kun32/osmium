@@ -1,5 +1,6 @@
 //! Builds the .NET helper `tools/locdump`, which the binary embeds and runs to read the English table and build version out of
-//! the user's `osu!.exe` (see `src/local.rs`); for Windows targets as a .NET Framework 4 exe. Needs a .NET 8+ SDK: `DOTNET`, else the repo's `tools/dotnet/dotnet`, else `dotnet`; without
+//! the user's `osu!.exe` (see `src/local.rs`); for Windows targets as a .NET Framework 4 exe, for Linux and macOS as one file with the
+//! parts of .NET it needs inside (gzipped; the first build downloads them from NuGet). Needs a .NET 10+ SDK: `DOTNET`, else the repo's `tools/dotnet/dotnet`, else `dotnet`; without
 //! one the build still succeeds, but the game can then only use an existing `assets` folder. No game files are read here.
 use std::{
     env, fs,
@@ -18,6 +19,32 @@ fn main() {
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     embed_ffmpeg(&root);
+    // Windows gets a .NET Framework 4 exe (what osu! runs on, part of Windows); elsewhere .NET comes inside the helper
+    let var = |k| env::var(k).unwrap_or_default();
+    let os = var("CARGO_CFG_TARGET_OS");
+    let rid = match os.as_str() {
+        "windows" => None,
+        "linux" | "macos" => {
+            let os = match os.as_str() {
+                "macos" => "osx",
+                _ if var("CARGO_CFG_TARGET_ENV") == "musl" => "linux-musl",
+                _ => "linux",
+            };
+            let arch = match var("CARGO_CFG_TARGET_ARCH").as_str() {
+                "x86_64" => "x64",
+                "aarch64" => "arm64",
+                a => {
+                    println!(
+                        "cargo:warning=no .NET for {a}; this osmium can't make its assets folder"
+                    );
+                    return;
+                }
+            };
+            Some(format!("{os}-{arch}"))
+        }
+        // Android and the Wii U get a ready assets folder, like the browser
+        _ => return,
+    };
     let proj = root.join("tools/locdump");
     for f in ["Program.cs", "locdump.csproj"] {
         println!("cargo:rerun-if-changed={}", proj.join(f).display())
@@ -29,24 +56,38 @@ fn main() {
     } else {
         "dotnet".into()
     });
-    // Windows gets a .NET Framework 4 exe (what osu! runs on, part of Windows); elsewhere a .NET 8 app run by `dotnet`
-    let tfm = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        "net40"
-    } else {
-        "net8.0"
+    let mut cmd = Command::new(&dotnet);
+    let tfm = match &rid {
+        None => {
+            cmd.arg("build");
+            "net40"
+        }
+        Some(rid) => {
+            cmd.args(["publish", "--self-contained", "-r", rid]);
+            "net10.0"
+        }
     };
-    let built = Command::new(&dotnet)
-        .args([
-            "build", "-c", "Release", "--nologo", "-v", "q", "-f", tfm, "-o",
-        ])
+    let built = cmd
+        .args(["-c", "Release", "--nologo", "-v", "q", "-f", tfm, "-o"])
         .arg(&out)
         .arg(&proj)
         .status();
     match built {
-        Ok(s) if s.success() => println!("cargo:rustc-cfg=locdump"),
+        Ok(s) if s.success() => {
+            if rid.is_some() {
+                fs::write(out.join("locdump.gz"), gzip(&out.join("locdump"))).unwrap();
+            }
+            println!("cargo:rustc-cfg=locdump")
+        }
         Ok(_) => println!("cargo:warning=tools/locdump ({tfm}) failed to compile (errors in this build script's stderr); this osmium can't make its assets folder"),
-        Err(e) => println!("cargo:warning=couldn't run {} ({e}; needs a .NET 8+ SDK); this osmium can't make its assets folder", dotnet.to_string_lossy()),
+        Err(e) => println!("cargo:warning=couldn't run {} ({e}; needs a .NET 10+ SDK); this osmium can't make its assets folder", dotnet.to_string_lossy()),
     }
+}
+
+fn gzip(file: &Path) -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    gz.write_all(&fs::read(file).unwrap()).unwrap();
+    gz.finish().unwrap()
 }
 
 /// The FFmpeg `ffmpeg/build.sh` made for this target (`target/ffmpeg/<target>/`), gzipped into `OUT_DIR` with a list for
@@ -80,9 +121,7 @@ fn embed_ffmpeg(root: &Path) {
         flate2::Crc::new(),
     );
     for f in &files {
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-        gz.write_all(&fs::read(dir.join(f)).unwrap()).unwrap();
-        let gz = gz.finish().unwrap();
+        let gz = gzip(&dir.join(f));
         crc.update(&gz);
         fs::write(out.join(format!("{f}.gz")), &gz).unwrap();
         list += &format!("    ({f:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{f}.gz\"))),\n");

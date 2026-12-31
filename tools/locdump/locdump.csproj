@@ -1,11 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- net40 for Windows (the .NET Framework 4 that osu! itself runs on, part of Windows), net8.0 elsewhere -->
-    <TargetFrameworks>net8.0;net40</TargetFrameworks>
+    <!-- net40 for Windows (the .NET Framework 4 that osu! itself runs on, part of Windows), net10.0 elsewhere -->
+    <TargetFrameworks>net10.0;net40</TargetFrameworks>
     <RollForward>LatestMajor</RollForward>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
+  <!-- published as one file with the parts of .NET it needs inside, so players need no .NET of their own -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishTrimmed>true</PublishTrimmed>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <!-- what osu!.exe's startup code loads: the trimmer can't see that, so these are kept whole -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <TrimmerRootAssembly Include="mscorlib;System;System.Core;System.Drawing;System.Collections;System.Collections.Concurrent;System.ComponentModel.TypeConverter;System.Diagnostics.TraceSource;System.Drawing.Primitives;System.Linq.Expressions;System.Memory;System.Net.Primitives;System.ObjectModel;System.Private.CoreLib;System.Runtime;System.Runtime.InteropServices;System.Runtime.Serialization.Formatters;System.Security.Cryptography;System.Text.RegularExpressions;System.Threading" />
+  </ItemGroup>
 </Project>

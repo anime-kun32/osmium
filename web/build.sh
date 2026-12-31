@@ -35,11 +35,11 @@ rm -rf "$out/assets"
 mkdir -p "$out/assets"
 cp "$assets/osu!gameplay.dll" "$assets/osu!ui.dll" "$assets/en.txt" "$assets/version.txt" "$assets/source.txt" "$out/assets/"
 # the start page's images (stable's updater window: its logo and background), read out of the install's osu!.exe by the locdump helper
-# (DOTNET, else the repo's tools/dotnet/dotnet, else dotnet; a .NET 8+ SDK), built here into target/web-locdump
+# (DOTNET, else the repo's tools/dotnet/dotnet, else dotnet; a .NET 10+ SDK), built here into target/web-locdump
 install=$(head -n 1 "$assets/source.txt")
 dotnet=${DOTNET:-$root/tools/dotnet/dotnet}
 [ -x "$dotnet" ] || dotnet=dotnet
-if "$dotnet" build tools/locdump -c Release --nologo -v q -f net8.0 -o target/web-locdump >/dev/null &&
+if "$dotnet" build tools/locdump -c Release --nologo -v q -f net10.0 -o target/web-locdump >/dev/null &&
     "$dotnet" target/web-locdump/locdump.dll "$install/osu!.exe" target/web-locdump/en.txt target/web-locdump/version.txt "$out/assets"; then
     # the crash window's picture, written next to the table
     cp target/web-locdump/osu_crash.png "$out/assets/" 2>/dev/null || echo "warning: no crash picture; the crash window goes without it" >&2
